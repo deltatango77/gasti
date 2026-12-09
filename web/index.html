@@ -34,7 +34,7 @@
 <div class="bar">${GASTI}<div class="sp"><h1 style="font-size:28px">Gasti</h1><div style="font-size:13px;opacity:.9" id="quien">Rendición de gastos</div></div><button id="salir" class="hide" type="button">Salir</button></div>
 <div class="wrap" id="main" style="max-width:640px"><p class="mut">Cargando…</p></div>
 <input type="file" id="cam" accept="image/*" capture="environment" class="hide">
-<input type="file" id="gal" accept="image/*" class="hide">
+<input type="file" id="gal" accept="image/*,application/pdf" class="hide">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="config.js"></script>
 <script src="common.js"></script>
@@ -66,7 +66,7 @@ const IGAL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-
 
 async function inicio() {
   main.innerHTML = `<div class="tot"><span>Tus gastos de este mes</span><b id="tMes">…</b></div>
-   <div class="hero"><button class="btn pri" id="bCam" type="button">${ICAM}Escanear ticket</button><button class="btn" id="bGal" type="button">${IGAL}Subir foto</button></div>
+   <div class="hero"><button class="btn pri" id="bCam" type="button">${ICAM}Escanear ticket</button><button class="btn" id="bGal" type="button">${IGAL}Subir foto o PDF</button></div>
    <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" id="bMan" type="button">Cargar un gasto sin foto</button></div>
    <h2 style="margin-top:22px">Mis gastos</h2><div id="lista"><p class="mut">Cargando…</p></div>`;
   $("bCam").onclick = () => $("cam").click();
@@ -110,12 +110,20 @@ function escanear(src) {
   x.putImageData(d, 0, 0);
   return new Promise((r) => c.toBlob((b) => r(b), "image/jpeg", .85));
 }
+let pdfLib = null;
+function script(src) { return new Promise((ok, ko) => { const s = document.createElement("script"); s.src = src; s.onload = ok; s.onerror = ko; document.head.appendChild(s); }); }
+async function pdfPagina(f) {
+  if (!pdfLib) { const b = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/"; await script(b + "pdf.min.js"); pdfLib = window.pdfjsLib; pdfLib.GlobalWorkerOptions.workerSrc = b + "pdf.worker.min.js"; }
+  const doc = await pdfLib.getDocument({ data: new Uint8Array(await f.arrayBuffer()), isEvalSupported: false }).promise;
+  const pg = await doc.getPage(1), v = pg.getViewport({ scale: 2.5 }), c = document.createElement("canvas"); c.width = v.width; c.height = v.height;
+  const x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height); await pg.render({ canvasContext: x, viewport: v }).promise; return c;
+}
 const aBase64 = (b) => new Promise((r) => { const f = new FileReader(); f.onload = () => r(String(f.result).split(",")[1]); f.readAsDataURL(b); });
 
 async function nuevaFoto(f) {
   if (!f) return;
   main.innerHTML = '<div class="leyendo"><span class="spin"></span>Preparando la foto…</div>';
-  try { foto = await escanear(await cargarImg(f)); } catch { toast("No pude abrir esa imagen."); return inicio(); }
+  try { foto = await escanear(/pdf$/i.test(f.type) || /\.pdf$/i.test(f.name) ? await pdfPagina(f) : await cargarImg(f)); } catch { toast("No pude abrir esa imagen."); return inicio(); }
   const url = URL.createObjectURL(foto);
   main.innerHTML = `<img class="prev" src="${url}" alt="Ticket escaneado"><div class="leyendo" id="ley"><span class="spin"></span>Gasti está leyendo el ticket…</div>`;
   let datos = {}, aviso = "";
