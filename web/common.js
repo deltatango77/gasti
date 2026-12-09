@@ -76,7 +76,7 @@ function crearClave(cont, listo) {
 }
 
 /* Gasti, el personaje */
-const GASTI_SVG = `<svg viewBox="0 0 200 200" aria-hidden="true"><path d="M40 190c0-38 27-58 60-58s60 20 60 58z" fill="#111"/><path d="M86 132h28l-14 22z" fill="#fff"/><rect x="44" y="24" width="112" height="118" rx="52" fill="#ffd9c7"/><path d="M44 78c0-36 22-58 56-58s56 22 56 58c-10-18-30-28-56-28S54 60 44 78z" fill="#111"/><ellipse cx="78" cy="88" rx="8" ry="10" fill="#111"/><ellipse cx="122" cy="88" rx="8" ry="10" fill="#111"/><circle cx="81" cy="84" r="3" fill="#fff"/><circle cx="125" cy="84" r="3" fill="#fff"/><path d="M84 112q16 12 32 0" stroke="#111" stroke-width="4" fill="none" stroke-linecap="round"/></svg>`;
+const GASTI_SVG = `<svg viewBox="0 0 200 200" aria-hidden="true"><path d="M40 190c0-38 27-58 60-58s60 20 60 58z" fill="#111"/><path d="M86 132h28l-14 22z" fill="#fff"/><rect x="44" y="24" width="112" height="118" rx="52" fill="#ffd9c7"/><path d="M44 78c0-36 22-58 56-58s56 22 56 58c-10-18-30-28-56-28S54 60 44 78z" fill="#111"/><ellipse cx="78" cy="88" rx="8" ry="10" fill="#111"/><ellipse cx="122" cy="88" rx="8" ry="10" fill="#111"/><circle cx="81" cy="84" r="3" fill="#fff"/><circle cx="125" cy="84" r="3" fill="#fff"/><g fill="none" stroke="#111" stroke-width="4"><circle cx="78" cy="88" r="15"/><circle cx="122" cy="88" r="15"/><path d="M93 86q7-5 14 0M63 84l-17-4M137 84l17-4"/></g><path d="M84 112q16 12 32 0" stroke="#111" stroke-width="4" fill="none" stroke-linecap="round"/></svg>`;
 
 /* Cuando la persona entra con el link del mail, la sesión llega después de cargar */
 function alCambiarSesion(fn) { if (sb) sb.auth.onAuthStateChange((ev) => { if (ev === "SIGNED_IN") setTimeout(fn, 0); }); }
