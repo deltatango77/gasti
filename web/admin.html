@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gasti · Central</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;600&family=Sofia+Sans+Condensed:wght@800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="app.css">
+<style>
+.tabs{display:flex;gap:6px;margin-bottom:16px;flex-wrap:wrap}
+.tabs button{font:600 15px "Instrument Sans";min-height:42px;padding:0 16px;border-radius:99px;border:1px solid var(--line);background:#fff;cursor:pointer}
+.tabs button.on{background:#111;color:#fff;border-color:#111}
+.filt{display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) auto;gap:10px;align-items:end}
+.filt label{margin-top:0}
+.kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:16px 0}
+.kpi{background:var(--card);border-radius:14px;padding:14px 16px}
+.kpi b{display:block;font:800 clamp(26px,4vw,38px)/1.1 "Sofia Sans Condensed",sans-serif}
+.kpi.main{background:var(--red);color:#fff}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;margin-bottom:20px}
+.bar2{display:grid;grid-template-columns:minmax(0,9em) minmax(0,1fr) auto;gap:10px;align-items:center;font-size:14px;padding:4px 0}
+.bar2 i{display:block;height:12px;border-radius:3px;background:var(--red)}
+.acc{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.selbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}
+td input[type=checkbox]{width:20px;height:20px;min-height:0}
+.rech{display:flex;gap:6px;margin-top:6px}.rech input{min-height:36px;font-size:14px}
+@media(max-width:860px){.filt{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.cols{grid-template-columns:1fr}.kpis{grid-template-columns:1fr 1fr}.kpi.main{grid-column:1/-1}}
+@media(max-width:600px){table.stack thead{display:none}table.stack tr{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;padding:10px 0;border-bottom:1px solid var(--line)}table.stack td{border:0;padding:2px 0}table.stack td.wide{grid-column:1/-1}}
+</style>
+</head>
+<body>
+<div class="bar"><span id="gs"></span><div class="sp"><h1 style="font-size:28px">Gasti · Central</h1><div style="font-size:13px;opacity:.9">Rendiciones de todas las empresas</div></div><button id="salir" class="hide" type="button">Salir</button></div>
+<div class="wrap" id="main"><p class="mut">Cargando…</p></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script>
+{
+$("gs").innerHTML = GASTI_SVG;
+const main = $("main");
+let ses = null, yo = null, empresas = [], perfiles = [], gastos = [], urls = {}, tab = "gastos", sel = new Set();
+const F = { mes: mesActual(), empresa: "", empleado: "", estado: "" };
+const nomEmp = (id) => empresas.find((e) => e.id === id)?.nombre || "Sin empresa";
+const nomPer = (id) => { const p = perfiles.find((x) => x.id === id); return p ? p.nombre || p.email : "?"; };
+
+async function iniciar() {
+  if (!sb) { main.innerHTML = '<div class="card"><h2>Falta configurar</h2><p>Completá el archivo config.js.</p></div>'; return; }
+  const { data } = await sb.auth.getSession(); ses = data.session;
+  if (!ses) return montarLogin(main, (s) => { ses = s; iniciar(); });
+  $("salir").classList.remove("hide");
+  const { data: p } = await sb.from("perfiles").select("*").eq("id", ses.user.id).maybeSingle(); yo = p;
+  if (!yo || yo.rol !== "admin") { main.innerHTML = `<div class="card"><h2>Sin permiso</h2><p>Tu usuario (${esc(ses.user.email)}) no es administrador. Si sos vos quien administra, seguí el paso para hacerte administrador.</p></div>`; return; }
+  await cargarBase(); render();
+}
+async function cargarBase() {
+  const [e, p] = await Promise.all([sb.from("empresas").select("*").order("nombre"), sb.from("perfiles").select("*").order("nombre")]);
+  empresas = e.data || []; perfiles = p.data || [];
+}
+async function cargarGastos() {
+  const [y, m] = F.mes.split("-").map(Number); const fin = new Date(y, m, 0).getDate();
+  let q = sb.from("gastos").select("*").gte("fecha", F.mes + "-01").lte("fecha", F.mes + "-" + String(fin).padStart(2, "0")).order("fecha").order("creado");
+  if (F.empresa) q = q.eq("empresa_id", Number(F.empresa));
+  if (F.empleado) q = q.eq("usuario_id", F.empleado);
+  if (F.estado) q = q.eq("estado", F.estado);
+  const { data, error } = await q; if (error) { toast("No se pudieron cargar los gastos."); gastos = []; return; }
+  gastos = data; sel.clear();
+  const paths = gastos.filter((g) => g.foto_path && !urls[g.foto_path]).map((g) => g.foto_path);
+  for (let i = 0; i < paths.length; i += 100) { const { data: s } = await sb.storage.from("tickets").createSignedUrls(paths.slice(i, i + 100), 7200); (s || []).forEach((x) => x.signedUrl && (urls[x.path] = x.signedUrl)); }
+}
+
+function render() {
+  main.innerHTML = `<div class="tabs"><button data-t="gastos" class="${tab === "gastos" ? "on" : ""}">Gastos</button><button data-t="empleados" class="${tab === "empleados" ? "on" : ""}">Empleados y empresas</button></div><div id="tab"></div>`;
+  main.querySelector(".tabs").onclick = (e) => { const t = e.target.dataset.t; if (t) { tab = t; render(); } };
+  tab === "gastos" ? vistaGastos() : vistaEmpleados();
+}
+
+/* ------------------------------ GASTOS ------------------------------ */
+async function vistaGastos() {
+  const T = $("tab");
+  T.innerHTML = `<div class="filt card">
+   <div><label for="qMes">Mes</label><input type="month" id="qMes" value="${esc(F.mes)}"></div>
+   <div><label for="qEmp">Empresa</label><select id="qEmp"><option value="">Todas</option>${empresas.map((e) => `<option value="${e.id}"${String(e.id) === F.empresa ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div>
+   <div><label for="qPer">Empleado</label><select id="qPer"><option value="">Todos</option>${perfiles.filter((p) => !F.empresa || String(p.empresa_id) === F.empresa).map((p) => `<option value="${esc(p.id)}"${p.id === F.empleado ? " selected" : ""}>${esc(p.nombre || p.email)}</option>`).join("")}</select></div>
+   <div><label for="qEst">Estado</label><select id="qEst"><option value="">Todos</option>${Object.entries(ESTADOS).map(([k, v]) => `<option value="${k}"${k === F.estado ? " selected" : ""}>${v}</option>`).join("")}</select></div>
+   <button class="btn dark" id="xls" type="button">Excel para la contadora</button></div>
+   <div id="res"><p class="mut" style="margin-top:16px">Cargando…</p></div>`;
+  const cambio = () => { F.mes = $("qMes").value || mesActual(); F.empresa = $("qEmp").value; F.empleado = $("qPer").value; F.estado = $("qEst").value; vistaGastos(); };
+  ["qMes", "qEmp", "qPer", "qEst"].forEach((i) => ($(i).onchange = cambio));
+  $("xls").onclick = excel;
+  await cargarGastos(); resultados();
+}
+function sumar(list) { const t = {}; list.forEach((g) => (t[g.moneda] = (t[g.moneda] || 0) + Number(g.monto))); return Object.keys(t).length ? Object.entries(t).map(([m, v]) => fmt(v, m)).join(" + ") : fmt(0); }
+function barras(list, key, nombre) {
+  const t = {}; list.forEach((g) => (t[g[key]] = (t[g[key]] || 0) + Number(g.monto)));
+  const arr = Object.entries(t).sort((a, b) => b[1] - a[1]); const mx = Math.max(1, ...arr.map((x) => x[1]));
+  return arr.length ? arr.map(([k, v]) => `<div class="bar2"><span>${esc(nombre(key === "empresa_id" ? Number(k) : k))}</span><i style="width:${(v / mx * 100).toFixed(1)}%"></i><span class="num">${esc(fmt(v))}</span></div>`).join("") : '<p class="mut">Sin datos.</p>';
+}
+function resultados() {
+  const vivos = gastos.filter((g) => g.estado !== "rechazado"), pend = gastos.filter((g) => g.estado === "pendiente"), apr = gastos.filter((g) => g.estado === "aprobado");
+  $("res").innerHTML = `<div class="kpis"><div class="kpi main">Total del mes (sin rechazados)<b>${esc(sumar(vivos))}</b></div>
+   <div class="kpi">Aprobado<b>${esc(sumar(apr))}</b></div><div class="kpi">Pendientes de revisar<b>${pend.length}</b></div></div>
+   <div class="cols"><div class="card"><h2 style="font-size:20px;margin-bottom:8px">Por empresa</h2>${barras(vivos, "empresa_id", nomEmp)}</div>
+   <div class="card"><h2 style="font-size:20px;margin-bottom:8px">Por empleado</h2>${barras(vivos, "usuario_id", nomPer)}</div></div>
+   <div class="selbar"><h2 style="font-size:22px;flex:1">Comprobantes (${gastos.length})</h2><button class="btn sm" id="apSel" type="button" disabled>Aprobar seleccionados</button></div>
+   ${gastos.length ? `<div class="scroll"><table class="stack"><thead><tr><th><input type="checkbox" id="all" aria-label="Seleccionar todos"></th><th>Ticket</th><th>Fecha</th><th>Empleado</th><th>Empresa</th><th>Comercio</th><th>Categoría</th><th class="num">Monto</th><th>Estado</th><th></th></tr></thead><tbody>
+   ${gastos.map((g) => `<tr data-id="${esc(g.id)}"><td>${g.estado === "pendiente" ? `<input type="checkbox" class="ck" aria-label="Seleccionar">` : ""}</td>
+    <td>${g.foto_path && urls[g.foto_path] ? `<img class="thumb" src="${esc(urls[g.foto_path])}" data-z="${esc(urls[g.foto_path])}" alt="Ticket">` : '<span class="mut">Sin foto</span>'}</td>
+    <td>${esc(fechaLinda(g.fecha))}</td><td>${esc(nomPer(g.usuario_id))}</td><td>${esc(nomEmp(g.empresa_id))}</td>
+    <td>${esc(g.comercio || "")}${g.nota ? `<div class="mut">${esc(g.nota)}</div>` : ""}${g.cuit ? `<div class="mut">CUIT ${esc(g.cuit)}</div>` : ""}</td><td>${esc(g.categoria)}</td>
+    <td class="num">${esc(fmt(g.monto, g.moneda))}</td><td>${badge(g.estado)}${g.motivo ? `<div class="mut">${esc(g.motivo)}</div>` : ""}</td>
+    <td class="wide"><div class="acc">${g.estado !== "aprobado" ? '<button class="btn sm" data-a="aprobado">Aprobar</button>' : ""}${g.estado !== "rechazado" ? '<button class="btn sm" data-a="rechazar">Rechazar</button>' : ""}${g.estado !== "pendiente" ? '<button class="btn sm" data-a="pendiente">Deshacer</button>' : ""}</div></td></tr>`).join("")}
+   </tbody></table></div>` : '<p class="mut">No hay comprobantes con estos filtros.</p>'}`;
+  const tb = $("res").querySelector("tbody"); if (!tb) return;
+  const upd = () => { $("apSel").disabled = !sel.size; $("apSel").textContent = sel.size ? `Aprobar seleccionados (${sel.size})` : "Aprobar seleccionados"; };
+  $("all").onchange = (e) => { tb.querySelectorAll(".ck").forEach((c) => { c.checked = e.target.checked; const id = c.closest("tr").dataset.id; e.target.checked ? sel.add(id) : sel.delete(id); }); upd(); };
+  $("apSel").onclick = async () => { await cambiar([...sel], "aprobado"); };
+  tb.onclick = async (e) => {
+    const z = e.target.closest("[data-z]"); if (z) return zoom(z.dataset.z);
+    const tr = e.target.closest("tr"); const id = tr?.dataset.id;
+    if (e.target.classList.contains("ck")) { e.target.checked ? sel.add(id) : sel.delete(id); return upd(); }
+    const a = e.target.dataset.a; if (!a) return;
+    if (a === "rechazar") {
+      if (tr.querySelector(".rech")) return;
+      const d = document.createElement("div"); d.className = "rech"; d.innerHTML = '<input placeholder="Motivo (ej: falta factura A)" aria-label="Motivo del rechazo"><button class="btn sm pri">Rechazar</button>';
+      e.target.closest(".acc").after(d); const inp = d.querySelector("input"); inp.focus();
+      d.querySelector("button").onclick = () => cambiar([id], "rechazado", inp.value.trim());
+      inp.onkeydown = (k) => { if (k.key === "Enter") cambiar([id], "rechazado", inp.value.trim()); };
+      return;
+    }
+    cambiar([id], a);
+  };
+}
+async function cambiar(ids, estado, motivo = null) {
+  if (!ids.length) return;
+  const { error } = await sb.from("gastos").update({ estado, motivo: estado === "rechazado" ? motivo || null : null, revisado_por: estado === "pendiente" ? null : ses.user.id, revisado_en: estado === "pendiente" ? null : new Date().toISOString() }).in("id", ids);
+  if (error) return toast("No se pudo actualizar: " + error.message);
+  toast(estado === "aprobado" ? "Aprobado." : estado === "rechazado" ? "Rechazado." : "Vuelto a pendiente.");
+  await cargarGastos(); resultados();
+}
+
+function excel() {
+  if (!window.XLSX) return toast("No se pudo cargar el generador de Excel. Revisá tu conexión.");
+  const X = window.XLSX, wb = X.utils.book_new();
+  const fila = (g) => [g.fecha, nomEmp(g.empresa_id), nomPer(g.usuario_id), g.comercio || "", g.cuit || "", g.tipo_comprobante || "", g.categoria, g.nota || "", g.moneda, Number(g.monto), ESTADOS[g.estado], g.motivo || "", g.foto_path ? "Sí" : "No"];
+  const cab = ["Fecha", "Empresa", "Empleado", "Comercio", "CUIT", "Comprobante", "Categoría", "Nota", "Moneda", "Monto", "Estado", "Motivo rechazo", "Foto"];
+  const anchos = [11, 20, 22, 26, 14, 13, 18, 28, 8, 14, 11, 22, 6].map((w) => ({ wch: w }));
+  const vivos = gastos.filter((g) => g.estado !== "rechazado");
+  // Resumen
+  const res = [["Rendición de gastos " + F.mes], ["Generado el " + fechaLinda(hoy())], [], ["Empresa", "Empleado", "Comprobantes", "Moneda", "Total", "Aprobado", "Pendiente"]];
+  const grupos = {}; vivos.forEach((g) => { const k = g.empresa_id + "|" + g.usuario_id + "|" + g.moneda; (grupos[k] = grupos[k] || []).push(g); });
+  Object.entries(grupos).sort(([a], [b]) => (nomEmp(+a.split("|")[0]) + nomPer(a.split("|")[1])).localeCompare(nomEmp(+b.split("|")[0]) + nomPer(b.split("|")[1]))).forEach(([k, l]) => {
+    const [e, u, m] = k.split("|"); const s = (f) => l.filter(f).reduce((a, g) => a + Number(g.monto), 0);
+    res.push([nomEmp(+e), nomPer(u), l.length, m, s(() => true), s((g) => g.estado === "aprobado"), s((g) => g.estado === "pendiente")]);
+  });
+  res.push([]); res.push(["Totales por empresa"]);
+  const pe = {}; vivos.forEach((g) => { const k = g.empresa_id + "|" + g.moneda; pe[k] = (pe[k] || 0) + Number(g.monto); });
+  Object.entries(pe).forEach(([k, v]) => { const [e, m] = k.split("|"); res.push([nomEmp(+e), "", "", m, v]); });
+  const s1 = X.utils.aoa_to_sheet(res); s1["!cols"] = [{ wch: 24 }, { wch: 24 }, { wch: 13 }, { wch: 8 }, { wch: 14 }, { wch: 14 }, { wch: 14 }];
+  X.utils.book_append_sheet(wb, s1, "Resumen");
+  const s2 = X.utils.aoa_to_sheet([cab, ...gastos.map(fila)]); s2["!cols"] = anchos; X.utils.book_append_sheet(wb, s2, "Todos los gastos");
+  empresas.forEach((e) => { const l = gastos.filter((g) => g.empresa_id === e.id); if (!l.length) return; const s = X.utils.aoa_to_sheet([cab, ...l.map(fila)]); s["!cols"] = anchos; X.utils.book_append_sheet(wb, s, e.nombre.slice(0, 31)); });
+  X.writeFile(wb, `gastos-${F.mes}${F.empresa ? "-" + nomEmp(+F.empresa).toLowerCase().replace(/\s+/g, "-") : ""}.xlsx`);
+}
+
+/* ---------------------------- EMPLEADOS ---------------------------- */
+function vistaEmpleados() {
+  const T = $("tab");
+  T.innerHTML = `<div class="card" style="margin-bottom:16px"><h2 style="font-size:20px">Cómo sumar empleados</h2>
+   <p>Mandales este link por WhatsApp: <b id="lnk"></b> <button class="btn sm" id="cp" type="button">Copiar</button></p>
+   <p class="mut">Entran con su mail, eligen su empresa y aparecen acá solos. En el celular: Android, menú ⋮ y "Instalar app"; iPhone, botón Compartir y "Agregar a inicio".</p></div>
+   <div class="scroll"><table class="stack"><thead><tr><th>Nombre</th><th>Mail</th><th>Empresa</th><th>Rol</th><th>Activo</th></tr></thead><tbody>
+   ${perfiles.map((p) => `<tr data-id="${esc(p.id)}"><td>${esc(p.nombre || "")}</td><td>${esc(p.email || "")}</td>
+    <td><select data-f="empresa_id" aria-label="Empresa">${empresas.map((e) => `<option value="${e.id}"${e.id === p.empresa_id ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></td>
+    <td><select data-f="rol" aria-label="Rol"${p.id === ses.user.id ? " disabled" : ""}><option value="empleado"${p.rol === "empleado" ? " selected" : ""}>Empleado</option><option value="admin"${p.rol === "admin" ? " selected" : ""}>Administrador</option></select></td>
+    <td><select data-f="activo" aria-label="Activo"${p.id === ses.user.id ? " disabled" : ""}><option value="true"${p.activo ? " selected" : ""}>Sí</option><option value="false"${!p.activo ? " selected" : ""}>No</option></select></td></tr>`).join("")}
+   </tbody></table></div>
+   <div class="card" style="margin-top:16px;max-width:520px"><h2 style="font-size:20px">Empresas</h2><p class="mut">${empresas.map((e) => esc(e.nombre)).join(" · ")}</p>
+   <div style="display:flex;gap:8px"><input id="nEmp" placeholder="Nombre de la nueva empresa" aria-label="Nueva empresa"><button class="btn sm pri" id="aEmp" type="button">Agregar</button></div></div>`;
+  const link = location.href.replace(/admin\.html.*$/, ""); $("lnk").textContent = link;
+  $("cp").onclick = async () => { try { await navigator.clipboard.writeText(link); toast("Link copiado."); } catch { toast("Copialo a mano."); } };
+  T.querySelector("tbody").onchange = async (e) => {
+    const f = e.target.dataset.f, id = e.target.closest("tr").dataset.id; if (!f) return;
+    const v = f === "empresa_id" ? Number(e.target.value) : f === "activo" ? e.target.value === "true" : e.target.value;
+    const { error } = await sb.from("perfiles").update({ [f]: v }).eq("id", id);
+    if (error) return toast("No se pudo guardar: " + error.message);
+    toast("Guardado."); await cargarBase();
+  };
+  $("aEmp").onclick = async () => {
+    const nombre = $("nEmp").value.trim(); if (!nombre) return;
+    const { error } = await sb.from("empresas").insert({ nombre }); if (error) return toast("No se pudo agregar: " + error.message);
+    await cargarBase(); vistaEmpleados(); toast("Empresa agregada.");
+  };
+}
+
+$("salir").onclick = async () => { await sb.auth.signOut(); location.reload(); };
+iniciar();
+}
+</script>
+</body>
+</html>

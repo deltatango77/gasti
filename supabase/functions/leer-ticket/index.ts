@@ -1,0 +1,81 @@
+// Función "leer-ticket": recibe la foto de un ticket y devuelve sus datos leídos por Claude.
+// Se despliega en Supabase > Edge Functions. Necesita el secreto ANTHROPIC_API_KEY.
+// Opcional: el secreto MODELO para elegir el modelo (por defecto claude-opus-5-5).
+import Anthropic from "npm:@anthropic-ai/sdk";
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+const cors = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
+
+const CATEGORIAS = ["Comida", "Transporte", "Alojamiento", "Combustible", "Peajes y estacionamiento", "Insumos", "Otros"];
+
+const esquema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["es_comprobante", "fecha", "comercio", "cuit", "tipo_comprobante", "categoria", "monto", "moneda", "legible", "observaciones"],
+  properties: {
+    es_comprobante: { type: "boolean", description: "true si la imagen es un ticket, factura o comprobante de pago" },
+    fecha: { type: "string", description: "Fecha del comprobante en formato AAAA-MM-DD, o vacío si no se lee" },
+    comercio: { type: "string", description: "Nombre del comercio o razón social" },
+    cuit: { type: "string", description: "CUIT del emisor si aparece, o vacío" },
+    tipo_comprobante: { type: "string", description: "Ej: Factura A, Factura B, Factura C, Ticket, Recibo, o vacío" },
+    categoria: { type: "string", enum: CATEGORIAS },
+    monto: { type: "number", description: "TOTAL final pagado (no subtotal, no propina sugerida). 0 si no se lee" },
+    moneda: { type: "string", description: "Código ISO, ej ARS, USD" },
+    legible: { type: "boolean", description: "false si la foto es borrosa o falta el total" },
+    observaciones: { type: "string", description: "Aviso breve en español si algo no se pudo leer bien, o vacío" },
+  },
+};
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  if (req.method !== "POST") return json({ error: "Método no permitido" }, 405);
+
+  // Solo usuarios que entraron a la app
+  const auth = req.headers.get("Authorization") ?? "";
+  const sb = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!, {
+    global: { headers: { Authorization: auth } },
+  });
+  const { data: u, error: ue } = await sb.auth.getUser();
+  if (ue || !u?.user) return json({ error: "Tenés que iniciar sesión" }, 401);
+
+  let body: { imagen?: string; tipo?: string };
+  try { body = await req.json(); } catch { return json({ error: "Pedido inválido" }, 400); }
+  const imagen = body.imagen ?? "";
+  const tipo = ["image/jpeg", "image/png", "image/webp"].includes(body.tipo ?? "") ? body.tipo! : "image/jpeg";
+  if (!imagen || imagen.length > 8_000_000) return json({ error: "Falta la imagen o es muy grande" }, 400);
+
+  const client = new Anthropic({ apiKey: Deno.env.get("ANTHROPIC_API_KEY") });
+  const hoy = new Date().toISOString().slice(0, 10);
+  try {
+    const r = await client.beta.messages.create({
+      model: Deno.env.get("MODELO") || "claude-opus-5-5",
+      max_tokens: 4000,
+      betas: ["server-side-fallback-2026-07-01"],
+      fallbacks: "default",
+      output_config: { effort: "low", format: { type: "json_schema", schema: esquema } },
+      messages: [{
+        role: "user",
+        content: [
+          { type: "image", source: { type: "base64", media_type: tipo, data: imagen } },
+          { type: "text", text:
+            `Leé este comprobante argentino de un gasto de un empleado (hoy es ${hoy}). ` +
+            `Extraé los datos pedidos. El monto es el TOTAL final. Si la fecha tiene formato DD/MM/AA, convertila a AAAA-MM-DD. ` +
+            `Categorías: ${CATEGORIAS.join(", ")}. Si no estás seguro de un dato, dejalo vacío y avisalo en observaciones.` },
+        ],
+      }],
+    } as any);
+    if (r.stop_reason === "refusal") return json({ error: "No se pudo leer este comprobante" }, 422);
+    const txt = r.content.filter((b: any) => b.type === "text").map((b: any) => b.text).join("");
+    const datos = JSON.parse(txt);
+    return json({ datos });
+  } catch (e) {
+    console.error(e);
+    return json({ error: "Falló la lectura del ticket. Probá de nuevo o cargalo a mano." }, 502);
+  }
+});
