@@ -33,7 +33,7 @@ $$;
 create or replace function public.proteger_rol() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
-  if (new.rol is distinct from old.rol or new.activo is distinct from old.activo) and not public.es_admin() then
+  if auth.uid() is not null and (new.rol is distinct from old.rol or new.activo is distinct from old.activo) and not public.es_admin() then
     raise exception 'Solo un administrador puede cambiar roles';
   end if;
   return new;
@@ -69,7 +69,7 @@ create index if not exists gastos_empresa on public.gastos (empresa_id, fecha de
 create or replace function public.proteger_estado() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
-  if not public.es_admin() then
+  if auth.uid() is not null and not public.es_admin() then
     if tg_op = 'INSERT' then new.estado := 'pendiente'; new.motivo := null; new.revisado_por := null; new.revisado_en := null;
     elsif new.estado is distinct from old.estado or new.revisado_por is distinct from old.revisado_por then
       raise exception 'Solo un administrador puede aprobar o rechazar';
