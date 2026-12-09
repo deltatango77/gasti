@@ -53,11 +53,9 @@ Deno.serve(async (req) => {
   const client = new Anthropic({ apiKey: Deno.env.get("ANTHROPIC_API_KEY") });
   const hoy = new Date().toISOString().slice(0, 10);
   try {
-    const r = await client.beta.messages.create({
-      model: Deno.env.get("MODELO") || "claude-opus-5-5",
+    const r = await client.messages.create({
+      model: (Deno.env.get("MODELO") || "claude-opus-5-5").trim(),
       max_tokens: 4000,
-      betas: ["server-side-fallback-2026-07-01"],
-      fallbacks: "default",
       output_config: { effort: "low", format: { type: "json_schema", schema: esquema } },
       messages: [{
         role: "user",
@@ -72,10 +70,18 @@ Deno.serve(async (req) => {
     } as any);
     if (r.stop_reason === "refusal") return json({ error: "No se pudo leer este comprobante" }, 422);
     const txt = r.content.filter((b: any) => b.type === "text").map((b: any) => b.text).join("");
-    const datos = JSON.parse(txt);
+    let datos;
+    try { datos = JSON.parse(txt); } catch { console.error("Respuesta no JSON:", txt.slice(0, 500)); return json({ error: "La respuesta de Claude no se pudo interpretar" }, 502); }
     return json({ datos });
-  } catch (e) {
+  } catch (e: any) {
     console.error(e);
-    return json({ error: "Falló la lectura del ticket. Probá de nuevo o cargalo a mano." }, 502);
+    const st = e?.status ? "Claude " + e.status : "error";
+    const msg = e?.error?.error?.message || e?.message || String(e);
+    let ayuda = "";
+    if (e?.status === 401) ayuda = " (la clave ANTHROPIC_API_KEY no es válida)";
+    else if (e?.status === 400 && /credit|balance|billing/i.test(msg)) ayuda = " (falta cargar crédito en console.anthropic.com)";
+    else if (e?.status === 404) ayuda = " (revisá el nombre del modelo en el secreto MODELO)";
+    else if (!Deno.env.get("ANTHROPIC_API_KEY")) ayuda = " (falta el secreto ANTHROPIC_API_KEY)";
+    return json({ error: st + ": " + msg.slice(0, 300) + ayuda }, 502);
   }
 });
