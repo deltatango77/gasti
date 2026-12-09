@@ -50,6 +50,7 @@ async function iniciar() {
   const { data } = await sb.auth.getSession(); ses = data.session;
   if (!ses) return montarLogin(main, (s) => { ses = s; iniciar(); });
   $("salir").classList.remove("hide");
+  if (necesitaClave(ses)) return crearClave(main, async () => { const r = await sb.auth.getSession(); ses = r.data.session; iniciar(); });
   const { data: p } = await sb.from("perfiles").select("*").eq("id", ses.user.id).maybeSingle(); yo = p;
   if (!yo || yo.rol !== "admin") { main.innerHTML = `<div class="card"><h2>Sin permiso</h2><p>Tu usuario (${esc(ses.user.email)}) no es administrador. Si sos vos quien administra, seguí el paso para hacerte administrador.</p></div>`; return; }
   await cargarBase(); render();
@@ -165,27 +166,55 @@ function excel() {
 }
 
 /* ---------------------------- EMPLEADOS ---------------------------- */
-function vistaEmpleados() {
+let autorizados = [];
+async function vistaEmpleados() {
   const T = $("tab");
-  T.innerHTML = `<div class="card" style="margin-bottom:16px"><h2 style="font-size:20px">Cómo sumar empleados</h2>
-   <p>Mandales este link por WhatsApp: <b id="lnk"></b> <button class="btn sm" id="cp" type="button">Copiar</button></p>
-   <p class="mut">Entran con su mail, eligen su empresa y aparecen acá solos. En el celular: Android, menú ⋮ y "Instalar app"; iPhone, botón Compartir y "Agregar a inicio".</p></div>
-   <div class="scroll"><table class="stack"><thead><tr><th>Nombre</th><th>Cargo</th><th>Mail</th><th>Empresa</th><th>Rol</th><th>Activo</th></tr></thead><tbody>
-   ${perfiles.map((p) => `<tr data-id="${esc(p.id)}"><td>${esc(p.nombre || "")}</td><td><input data-f="cargo" aria-label="Cargo" value="${esc(p.cargo || "")}" style="min-height:38px"></td><td>${esc(p.email || "")}</td>
-    <td><select data-f="empresa_id" aria-label="Empresa">${empresas.map((e) => `<option value="${e.id}"${e.id === p.empresa_id ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></td>
-    <td><select data-f="rol" aria-label="Rol"${p.id === ses.user.id ? " disabled" : ""}><option value="empleado"${p.rol === "empleado" ? " selected" : ""}>Empleado</option><option value="admin"${p.rol === "admin" ? " selected" : ""}>Administrador</option></select></td>
-    <td><select data-f="activo" aria-label="Activo"${p.id === ses.user.id ? " disabled" : ""}><option value="true"${p.activo ? " selected" : ""}>Sí</option><option value="false"${!p.activo ? " selected" : ""}>No</option></select></td></tr>`).join("")}
+  const { data, error } = await sb.from("autorizados").select("*").order("nombre");
+  if (error) { T.innerHTML = '<div class="card"><p class="err">No se pudo cargar la lista de empleados. ¿Corriste el SQL de identidad?</p></div>'; return; }
+  autorizados = data; await cargarBase();
+  const opEmp = (sel) => empresas.map((e) => `<option value="${e.id}"${e.id === sel ? " selected" : ""}>${esc(e.nombre)}</option>`).join("");
+  const reg = (m) => perfiles.find((p) => (p.email || "").toLowerCase() === m);
+  T.innerHTML = `<div class="card" style="margin-bottom:16px"><h2 style="font-size:20px">Habilitar un empleado</h2>
+   <p class="mut">Solo pueden entrar los mails que agregues acá. El nombre, cargo y empresa los fijás vos y el empleado no los puede cambiar.</p>
+   <div class="grid2"><div><label for="nMail">Mail</label><input id="nMail" type="email" placeholder="nombre@empresa.com"></div><div><label for="nNom">Nombre y apellido</label><input id="nNom"></div>
+   <div><label for="nCar">Cargo</label><input id="nCar" placeholder="Ej: Vendedor"></div><div><label for="nEmp2">Empresa</label><select id="nEmp2">${opEmp()}</select></div></div>
+   <label for="nRol">Rol</label><select id="nRol" style="max-width:260px"><option value="empleado">Empleado</option><option value="admin">Administrador</option></select>
+   <div style="margin-top:14px"><button class="btn pri" id="nOk" type="button">Habilitar</button></div><p class="err" id="nErr"></p></div>
+   <div class="card" style="margin-bottom:16px"><p style="margin:0">Después mandale este link por WhatsApp: <b id="lnk"></b> <button class="btn sm" id="cp" type="button">Copiar</button></p>
+   <p class="mut" style="margin:6px 0 0">Entra con su mail. En el celular: Android, menú ⋮ y "Instalar app"; iPhone, botón Compartir y "Agregar a inicio".</p></div>
+   <div class="scroll"><table class="stack"><thead><tr><th>Nombre</th><th>Cargo</th><th>Mail</th><th>Empresa</th><th>Rol</th><th>Estado</th><th></th></tr></thead><tbody>
+   ${autorizados.map((a) => `<tr data-m="${esc(a.email)}"><td><input data-f="nombre" aria-label="Nombre" value="${esc(a.nombre)}" style="min-height:38px"></td>
+    <td><input data-f="cargo" aria-label="Cargo" value="${esc(a.cargo || "")}" style="min-height:38px"></td><td>${esc(a.email)}</td>
+    <td><select data-f="empresa_id" aria-label="Empresa">${opEmp(a.empresa_id)}</select></td>
+    <td><select data-f="rol" aria-label="Rol"${a.email === (ses.user.email || "").toLowerCase() ? " disabled" : ""}><option value="empleado"${a.rol === "empleado" ? " selected" : ""}>Empleado</option><option value="admin"${a.rol === "admin" ? " selected" : ""}>Administrador</option></select></td>
+    <td>${reg(a.email) ? '<span class="badge b-aprobado">Ya entró</span>' : '<span class="badge b-pendiente">Todavía no entró</span>'}</td>
+    <td>${a.email === (ses.user.email || "").toLowerCase() ? "" : '<button class="btn sm" data-q="1">Quitar acceso</button>'}</td></tr>`).join("")}
    </tbody></table></div>
    <div class="card" style="margin-top:16px;max-width:520px"><h2 style="font-size:20px">Empresas</h2><p class="mut">${empresas.map((e) => esc(e.nombre)).join(" · ")}</p>
    <div style="display:flex;gap:8px"><input id="nEmp" placeholder="Nombre de la nueva empresa" aria-label="Nueva empresa"><button class="btn sm pri" id="aEmp" type="button">Agregar</button></div></div>`;
   const link = location.href.replace(/admin\.html.*$/, ""); $("lnk").textContent = link;
   $("cp").onclick = async () => { try { await navigator.clipboard.writeText(link); toast("Link copiado."); } catch { toast("Copialo a mano."); } };
-  T.querySelector("tbody").onchange = async (e) => {
-    const f = e.target.dataset.f, id = e.target.closest("tr").dataset.id; if (!f) return;
-    const v = f === "empresa_id" ? Number(e.target.value) : f === "activo" ? e.target.value === "true" : e.target.value;
-    const { error } = await sb.from("perfiles").update({ [f]: v }).eq("id", id);
+  $("nOk").onclick = async () => {
+    const email = $("nMail").value.trim().toLowerCase(), nombre = $("nNom").value.trim();
+    if (!/^\S+@\S+\.\S+$/.test(email) || !nombre) return ($("nErr").textContent = "Completá el mail y el nombre.");
+    const { error } = await sb.from("autorizados").upsert({ email, nombre, cargo: $("nCar").value.trim(), empresa_id: Number($("nEmp2").value), rol: $("nRol").value });
+    if (error) return ($("nErr").textContent = "No se pudo guardar: " + error.message);
+    toast(nombre + " ya puede entrar."); vistaEmpleados();
+  };
+  const tb = T.querySelector("tbody");
+  tb.onchange = async (e) => {
+    const f = e.target.dataset.f, m = e.target.closest("tr").dataset.m; if (!f) return;
+    const v = f === "empresa_id" ? Number(e.target.value) : e.target.value.trim();
+    const { error } = await sb.from("autorizados").update({ [f]: v }).eq("email", m);
     if (error) return toast("No se pudo guardar: " + error.message);
     toast("Guardado."); await cargarBase();
+  };
+  tb.onclick = async (e) => {
+    const b = e.target.closest("[data-q]"); if (!b) return;
+    if (b.dataset.ok !== "1") { b.dataset.ok = "1"; b.textContent = "¿Seguro? Tocá de nuevo"; return; }
+    const { error } = await sb.from("autorizados").delete().eq("email", b.closest("tr").dataset.m);
+    if (error) return toast("No se pudo quitar: " + error.message);
+    toast("Acceso quitado. Sus gastos anteriores se conservan."); vistaEmpleados();
   };
   $("aEmp").onclick = async () => {
     const nombre = $("nEmp").value.trim(); if (!nombre) return;

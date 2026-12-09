@@ -51,31 +51,14 @@ async function iniciar() {
   const { data } = await sb.auth.getSession(); ses = data.session;
   if (!ses) { $("salir").classList.add("hide"); montarLogin(main, (s) => { ses = s; iniciar(); }); return; }
   $("salir").classList.remove("hide");
+  if (necesitaClave(ses)) return crearClave(main, async () => { const r = await sb.auth.getSession(); ses = r.data.session; iniciar(); });
   const [p, e] = await Promise.all([sb.from("perfiles").select("*").eq("id", ses.user.id).maybeSingle(), sb.from("empresas").select("*").order("nombre")]);
   perfil = p.data; empresas = e.data || [];
-  if (!perfil || !perfil.empresa_id || !perfil.nombre || !perfil.cargo) return alta();
+  if (!perfil) { main.innerHTML = `<div class="card"><h2>Mail no habilitado</h2><p>Tu mail (${esc(ses.user.email)}) todavía no está habilitado en Gasti. Pedile a administración que te agregue.</p></div>`; return; }
   if (perfil.activo === false) { main.innerHTML = '<div class="card"><h2>Usuario desactivado</h2><p>Hablá con administración.</p></div>'; return; }
   const emp = empresas.find((x) => x.id === perfil.empresa_id);
-  $("quien").textContent = perfil.nombre + " · " + perfil.cargo + (emp ? " · " + emp.nombre : "");
+  $("quien").textContent = [perfil.nombre, perfil.cargo, emp && emp.nombre].filter(Boolean).join(" · ");
   inicio();
-}
-
-function alta() {
-  main.innerHTML = `<div class="card"><h2>¡Bienvenido!</h2><p class="mut">Contanos quién sos. Esto se pide una sola vez.</p>
-   <label for="aNom">Nombre y apellido</label><input id="aNom" autocomplete="name" value="${esc(perfil?.nombre || "")}">
-   <label for="aCar">Tu cargo en la empresa</label><input id="aCar" autocomplete="organization-title" placeholder="Ej: Vendedor, Gerente comercial, Chofer" value="${esc(perfil?.cargo || "")}">
-   <label for="aEmp">Empresa en la que trabajás</label><select id="aEmp"><option value="">Elegí tu empresa</option>${empresas.map((x) => `<option value="${x.id}"${perfil?.empresa_id === x.id ? " selected" : ""}>${esc(x.nombre)}</option>`).join("")}</select>
-   <button class="btn pri" id="aOk" style="width:100%;margin-top:16px">Listo</button><p class="err" id="aErr"></p></div>`;
-  $("aOk").onclick = async () => {
-    const nombre = $("aNom").value.trim(), cargo = $("aCar").value.trim(), empresa_id = Number($("aEmp").value);
-    if (!nombre || !cargo || !empresa_id) return ($("aErr").textContent = "Completá tu nombre, tu cargo y elegí la empresa.");
-    $("aOk").disabled = true;
-    const fila = { id: ses.user.id, email: ses.user.email, nombre, cargo, empresa_id };
-    const { error } = perfil ? await sb.from("perfiles").update({ nombre, cargo, empresa_id }).eq("id", ses.user.id) : await sb.from("perfiles").insert(fila);
-    $("aOk").disabled = false;
-    if (error) return ($("aErr").textContent = "No se pudo guardar: " + error.message);
-    iniciar();
-  };
 }
 
 const ICAM = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3"/><path d="M7 12h10"/></svg>';
@@ -84,12 +67,11 @@ const IGAL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-
 async function inicio() {
   main.innerHTML = `<div class="tot"><span>Tus gastos de este mes</span><b id="tMes">…</b></div>
    <div class="hero"><button class="btn pri" id="bCam" type="button">${ICAM}Escanear ticket</button><button class="btn" id="bGal" type="button">${IGAL}Subir foto</button></div>
-   <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" id="bMan" type="button">Cargar un gasto sin foto</button><button class="btn sm" id="bDat" type="button">Mis datos</button></div>
+   <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" id="bMan" type="button">Cargar un gasto sin foto</button></div>
    <h2 style="margin-top:22px">Mis gastos</h2><div id="lista"><p class="mut">Cargando…</p></div>`;
   $("bCam").onclick = () => $("cam").click();
   $("bGal").onclick = () => $("gal").click();
   $("bMan").onclick = () => { foto = null; formulario({}); };
-  $("bDat").onclick = () => alta();
   const { data, error } = await sb.from("gastos").select("*").eq("usuario_id", ses.user.id).order("fecha", { ascending: false }).order("creado", { ascending: false }).limit(80);
   if (error) { $("lista").innerHTML = '<p class="err">No se pudieron cargar tus gastos.</p>'; return; }
   const mes = mesActual(), delMes = data.filter((g) => (g.fecha || "").startsWith(mes) && g.estado !== "rechazado");
