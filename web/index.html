@@ -133,7 +133,11 @@ async function nuevaFoto(f) {
     datos = data.datos;
     if (!datos.es_comprobante) aviso = "Esto no parece un comprobante. Revisá la foto o completá los datos a mano.";
     else if (!datos.legible || datos.observaciones) aviso = datos.observaciones || "Algunos datos no se leyeron bien. Revisalos antes de guardar.";
-  } catch (e) { aviso = "No pude leer el ticket automáticamente. Completá los datos a mano."; }
+  } catch (e) {
+    let det = "";
+    try { const r = e && e.context; if (r && typeof r.status === "number") { det = "código " + r.status; try { const j = await r.clone().json(); if (j && (j.error || j.msg || j.message)) det += ": " + (j.error || j.msg || j.message); } catch {} } else if (e && e.message) det = e.message; } catch {}
+    aviso = "No pude leer el ticket automáticamente. Completá los datos a mano." + (det ? " (Detalle para soporte: " + det + ")" : "");
+  }
   formulario(datos, aviso, url);
 }
 $("cam").onchange = (e) => { nuevaFoto(e.target.files[0]); e.target.value = ""; };
