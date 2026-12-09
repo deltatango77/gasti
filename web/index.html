@@ -184,6 +184,7 @@ async function guardar() {
 }
 
 $("salir").onclick = async () => { await sb.auth.signOut(); location.reload(); };
+alCambiarSesion(() => { if (!ses) iniciar(); });
 iniciar();
 }
 </script>
