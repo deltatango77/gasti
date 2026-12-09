@@ -123,6 +123,13 @@ drop policy if exists tickets_borrar on storage.objects;
 create policy tickets_borrar on storage.objects for delete to authenticated
   using (bucket_id = 'tickets' and ((storage.foldername(name))[1] = auth.uid()::text or public.es_admin()));
 
+-- Permisos para que la app pueda leer y escribir las tablas (proyectos nuevos de Supabase no los dan solos)
+grant usage on schema public to anon, authenticated;
+grant select, insert, update, delete on public.empresas, public.perfiles, public.gastos to authenticated;
+grant usage, select on all sequences in schema public to authenticated;
+grant execute on function public.es_admin() to authenticated;
+notify pgrst, 'reload schema';
+
 -- =====================================================================
 -- DESPUÉS de entrar una vez a la app con tu mail, correr esto
 -- (cambiando el mail) para convertirte en administrador:
