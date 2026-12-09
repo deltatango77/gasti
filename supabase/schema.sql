@@ -18,6 +18,7 @@ create table if not exists public.perfiles (
   email text,
   nombre text,
   empresa_id int references public.empresas,
+  cargo text,
   rol text not null default 'empleado' check (rol in ('empleado','admin')),
   activo boolean not null default true,
   creado timestamptz not null default now()

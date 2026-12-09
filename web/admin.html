@@ -43,6 +43,7 @@ let ses = null, yo = null, empresas = [], perfiles = [], gastos = [], urls = {},
 const F = { mes: mesActual(), empresa: "", empleado: "", estado: "" };
 const nomEmp = (id) => empresas.find((e) => e.id === id)?.nombre || "Sin empresa";
 const nomPer = (id) => { const p = perfiles.find((x) => x.id === id); return p ? p.nombre || p.email : "?"; };
+const carPer = (id) => perfiles.find((x) => x.id === id)?.cargo || "";
 
 async function iniciar() {
   if (!sb) { main.innerHTML = '<div class="card"><h2>Falta configurar</h2><p>Completá el archivo config.js.</p></div>'; return; }
@@ -106,7 +107,7 @@ function resultados() {
    ${gastos.length ? `<div class="scroll"><table class="stack"><thead><tr><th><input type="checkbox" id="all" aria-label="Seleccionar todos"></th><th>Ticket</th><th>Fecha</th><th>Empleado</th><th>Empresa</th><th>Comercio</th><th>Categoría</th><th class="num">Monto</th><th>Estado</th><th></th></tr></thead><tbody>
    ${gastos.map((g) => `<tr data-id="${esc(g.id)}"><td>${g.estado === "pendiente" ? `<input type="checkbox" class="ck" aria-label="Seleccionar">` : ""}</td>
     <td>${g.foto_path && urls[g.foto_path] ? `<img class="thumb" src="${esc(urls[g.foto_path])}" data-z="${esc(urls[g.foto_path])}" alt="Ticket">` : '<span class="mut">Sin foto</span>'}</td>
-    <td>${esc(fechaLinda(g.fecha))}</td><td>${esc(nomPer(g.usuario_id))}</td><td>${esc(nomEmp(g.empresa_id))}</td>
+    <td>${esc(fechaLinda(g.fecha))}</td><td>${esc(nomPer(g.usuario_id))}${carPer(g.usuario_id) ? `<div class="mut">${esc(carPer(g.usuario_id))}</div>` : ""}</td><td>${esc(nomEmp(g.empresa_id))}</td>
     <td>${esc(g.comercio || "")}${g.nota ? `<div class="mut">${esc(g.nota)}</div>` : ""}${g.cuit ? `<div class="mut">CUIT ${esc(g.cuit)}</div>` : ""}</td><td>${esc(g.categoria)}</td>
     <td class="num">${esc(fmt(g.monto, g.moneda))}</td><td>${badge(g.estado)}${g.motivo ? `<div class="mut">${esc(g.motivo)}</div>` : ""}</td>
     <td class="wide"><div class="acc">${g.estado !== "aprobado" ? '<button class="btn sm" data-a="aprobado">Aprobar</button>' : ""}${g.estado !== "rechazado" ? '<button class="btn sm" data-a="rechazar">Rechazar</button>' : ""}${g.estado !== "pendiente" ? '<button class="btn sm" data-a="pendiente">Deshacer</button>' : ""}</div></td></tr>`).join("")}
@@ -142,21 +143,21 @@ async function cambiar(ids, estado, motivo = null) {
 function excel() {
   if (!window.XLSX) return toast("No se pudo cargar el generador de Excel. Revisá tu conexión.");
   const X = window.XLSX, wb = X.utils.book_new();
-  const fila = (g) => [g.fecha, nomEmp(g.empresa_id), nomPer(g.usuario_id), g.comercio || "", g.cuit || "", g.tipo_comprobante || "", g.categoria, g.nota || "", g.moneda, Number(g.monto), ESTADOS[g.estado], g.motivo || "", g.foto_path ? "Sí" : "No"];
-  const cab = ["Fecha", "Empresa", "Empleado", "Comercio", "CUIT", "Comprobante", "Categoría", "Nota", "Moneda", "Monto", "Estado", "Motivo rechazo", "Foto"];
-  const anchos = [11, 20, 22, 26, 14, 13, 18, 28, 8, 14, 11, 22, 6].map((w) => ({ wch: w }));
+  const fila = (g) => [g.fecha, nomEmp(g.empresa_id), nomPer(g.usuario_id), carPer(g.usuario_id), g.comercio || "", g.cuit || "", g.tipo_comprobante || "", g.categoria, g.nota || "", g.moneda, Number(g.monto), ESTADOS[g.estado], g.motivo || "", g.foto_path ? "Sí" : "No"];
+  const cab = ["Fecha", "Empresa", "Empleado", "Cargo", "Comercio", "CUIT", "Comprobante", "Categoría", "Nota", "Moneda", "Monto", "Estado", "Motivo rechazo", "Foto"];
+  const anchos = [11, 20, 22, 20, 26, 14, 13, 18, 28, 8, 14, 11, 22, 6].map((w) => ({ wch: w }));
   const vivos = gastos.filter((g) => g.estado !== "rechazado");
   // Resumen
-  const res = [["Rendición de gastos " + F.mes], ["Generado el " + fechaLinda(hoy())], [], ["Empresa", "Empleado", "Comprobantes", "Moneda", "Total", "Aprobado", "Pendiente"]];
+  const res = [["Rendición de gastos " + F.mes], ["Generado el " + fechaLinda(hoy())], [], ["Empresa", "Empleado", "Cargo", "Comprobantes", "Moneda", "Total", "Aprobado", "Pendiente"]];
   const grupos = {}; vivos.forEach((g) => { const k = g.empresa_id + "|" + g.usuario_id + "|" + g.moneda; (grupos[k] = grupos[k] || []).push(g); });
   Object.entries(grupos).sort(([a], [b]) => (nomEmp(+a.split("|")[0]) + nomPer(a.split("|")[1])).localeCompare(nomEmp(+b.split("|")[0]) + nomPer(b.split("|")[1]))).forEach(([k, l]) => {
     const [e, u, m] = k.split("|"); const s = (f) => l.filter(f).reduce((a, g) => a + Number(g.monto), 0);
-    res.push([nomEmp(+e), nomPer(u), l.length, m, s(() => true), s((g) => g.estado === "aprobado"), s((g) => g.estado === "pendiente")]);
+    res.push([nomEmp(+e), nomPer(u), carPer(u), l.length, m, s(() => true), s((g) => g.estado === "aprobado"), s((g) => g.estado === "pendiente")]);
   });
   res.push([]); res.push(["Totales por empresa"]);
   const pe = {}; vivos.forEach((g) => { const k = g.empresa_id + "|" + g.moneda; pe[k] = (pe[k] || 0) + Number(g.monto); });
-  Object.entries(pe).forEach(([k, v]) => { const [e, m] = k.split("|"); res.push([nomEmp(+e), "", "", m, v]); });
-  const s1 = X.utils.aoa_to_sheet(res); s1["!cols"] = [{ wch: 24 }, { wch: 24 }, { wch: 13 }, { wch: 8 }, { wch: 14 }, { wch: 14 }, { wch: 14 }];
+  Object.entries(pe).forEach(([k, v]) => { const [e, m] = k.split("|"); res.push([nomEmp(+e), "", "", "", m, v]); });
+  const s1 = X.utils.aoa_to_sheet(res); s1["!cols"] = [{ wch: 24 }, { wch: 24 }, { wch: 20 }, { wch: 13 }, { wch: 8 }, { wch: 14 }, { wch: 14 }, { wch: 14 }];
   X.utils.book_append_sheet(wb, s1, "Resumen");
   const s2 = X.utils.aoa_to_sheet([cab, ...gastos.map(fila)]); s2["!cols"] = anchos; X.utils.book_append_sheet(wb, s2, "Todos los gastos");
   empresas.forEach((e) => { const l = gastos.filter((g) => g.empresa_id === e.id); if (!l.length) return; const s = X.utils.aoa_to_sheet([cab, ...l.map(fila)]); s["!cols"] = anchos; X.utils.book_append_sheet(wb, s, e.nombre.slice(0, 31)); });
@@ -169,8 +170,8 @@ function vistaEmpleados() {
   T.innerHTML = `<div class="card" style="margin-bottom:16px"><h2 style="font-size:20px">Cómo sumar empleados</h2>
    <p>Mandales este link por WhatsApp: <b id="lnk"></b> <button class="btn sm" id="cp" type="button">Copiar</button></p>
    <p class="mut">Entran con su mail, eligen su empresa y aparecen acá solos. En el celular: Android, menú ⋮ y "Instalar app"; iPhone, botón Compartir y "Agregar a inicio".</p></div>
-   <div class="scroll"><table class="stack"><thead><tr><th>Nombre</th><th>Mail</th><th>Empresa</th><th>Rol</th><th>Activo</th></tr></thead><tbody>
-   ${perfiles.map((p) => `<tr data-id="${esc(p.id)}"><td>${esc(p.nombre || "")}</td><td>${esc(p.email || "")}</td>
+   <div class="scroll"><table class="stack"><thead><tr><th>Nombre</th><th>Cargo</th><th>Mail</th><th>Empresa</th><th>Rol</th><th>Activo</th></tr></thead><tbody>
+   ${perfiles.map((p) => `<tr data-id="${esc(p.id)}"><td>${esc(p.nombre || "")}</td><td><input data-f="cargo" aria-label="Cargo" value="${esc(p.cargo || "")}" style="min-height:38px"></td><td>${esc(p.email || "")}</td>
     <td><select data-f="empresa_id" aria-label="Empresa">${empresas.map((e) => `<option value="${e.id}"${e.id === p.empresa_id ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></td>
     <td><select data-f="rol" aria-label="Rol"${p.id === ses.user.id ? " disabled" : ""}><option value="empleado"${p.rol === "empleado" ? " selected" : ""}>Empleado</option><option value="admin"${p.rol === "admin" ? " selected" : ""}>Administrador</option></select></td>
     <td><select data-f="activo" aria-label="Activo"${p.id === ses.user.id ? " disabled" : ""}><option value="true"${p.activo ? " selected" : ""}>Sí</option><option value="false"${!p.activo ? " selected" : ""}>No</option></select></td></tr>`).join("")}
