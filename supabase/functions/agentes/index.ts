@@ -98,11 +98,11 @@ Deno.serve(async (req) => {
     `${agente.rol}\n\n${GRUPO}\n\nHoy es ${hoy}. Respondés en español rioplatense, como en un chat de WhatsApp: ` +
     `claro, directo y breve (unos pocos párrafos cortos o una lista corta). Usá **negrita** solo para lo clave. ` +
     `Buscá en la web SOLO si la respuesta depende de algo que puede haber cambiado hace poco (precios, cotizaciones, ` +
-    `normas nuevas, noticias, lanzamientos, fechas de eventos); en ese caso hacé una o dos búsquedas y decí la fecha del dato. ` +
+    `normas nuevas, noticias, lanzamientos, fechas de eventos); en ese caso hacé UNA sola búsqueda (dos solo si la primera no alcanza) y decí la fecha del dato. ` +
     `Para saludos, charla, conceptos, ideas, planes o redacción, respondé directo sin buscar. Si no sabés algo, decilo; no inventes.`;
 
   const client = new Anthropic({ apiKey: Deno.env.get("ANTHROPIC_API_KEY") });
-  const MODELO = (Deno.env.get("MODELO") || "claude-opus-5-5").trim();
+  const MODELO = (Deno.env.get("MODELO") || "claude-sonnet-5-5").trim();
   const RAPIDO = (Deno.env.get("MODELO_RAPIDO") || "claude-haiku-5-5").trim();
 
   // ¿Pregunta simple o compleja? Un modelo rápido decide en un instante. Si falla, va el modelo potente.
@@ -110,7 +110,7 @@ Deno.serve(async (req) => {
   try {
     const ultima = mensajes[mensajes.length - 1].content.slice(0, 2000);
     const c: any = await client.messages.create({
-      model: RAPIDO, max_tokens: 300,
+      model: RAPIDO, max_tokens: 300, thinking: { type: "disabled" },
       output_config: { effort: "low", format: { type: "json_schema", schema: {
         type: "object", additionalProperties: false, required: ["simple"], properties: { simple: { type: "boolean" } } } } },
       messages: [{ role: "user", content:
@@ -127,13 +127,13 @@ Deno.serve(async (req) => {
     max_tokens: 16000,
     system,
     output_config: { effort: "low" },
+    // Sin pensar antes de responder: empieza a escribir enseguida
+    thinking: { type: (simple ? RAPIDO : MODELO).includes("sonnet-5-5") ? "between_tools" : (simple ? RAPIDO : MODELO).includes("haiku") ? "disabled" : "adaptive" },
     tools: [{
       type: "web_search_20260318", name: "web_search", max_uses: 2,
       user_location: { type: "approximate", country: "AR", city: "Buenos Aires", timezone: "America/Argentina/Buenos_Aires" },
     }],
   };
-  // Si el modelo potente rechaza por seguridad, el servidor reintenta con otro modelo
-  if (!simple) { params.betas = ["server-side-fallback-2026-07-01"]; params.fallbacks = "default"; }
 
   // La respuesta se manda de a pedacitos (una línea JSON por evento) para que se vea mientras se escribe
   const enc = new TextEncoder();
