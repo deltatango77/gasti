@@ -75,9 +75,13 @@ Deno.serve(async (req) => {
   const { data: esAdmin } = await sb.rpc("es_admin");
   if (!esAdmin) return json({ error: "Solo para administradores" }, 403);
 
-  let body: { agente?: string; mensajes?: Msg[] };
+  let body: { agente?: string; mensajes?: Msg[]; personalizado?: { nombre?: string; rol?: string } };
   try { body = await req.json(); } catch { return json({ error: "Pedido inválido" }, 400); }
-  const agente = AGENTES[body.agente ?? ""];
+  // Agentes que crea el administrador desde la app: llegan con su nombre y sus instrucciones
+  const p = body.personalizado;
+  const agente = AGENTES[body.agente ?? ""] ?? (p?.nombre && p?.rol
+    ? { nombre: String(p.nombre).slice(0, 60), rol: `Sos ${String(p.nombre).slice(0, 60)}. ${String(p.rol).slice(0, 4000)}` }
+    : undefined);
   if (!agente) return json({ error: "Agente desconocido" }, 400);
 
   // Últimos mensajes de la charla, texto plano, empezando por el usuario
