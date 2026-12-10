@@ -24,6 +24,7 @@ body{overflow:hidden}
 .item .prev{font-size:14px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .av{width:50px;height:50px;border-radius:50%;display:grid;place-items:center;font-size:26px;flex:none;color:#fff}
 .av.sm{width:40px;height:40px;font-size:21px}
+.av svg{width:100%;height:100%;border-radius:50%}
 .conv{display:flex;flex-direction:column;min-height:0;background:#efeae2}
 .conv .cab{background:var(--red);color:#fff;display:flex;align-items:center;gap:10px;padding:10px 14px;padding-top:max(10px,env(safe-area-inset-top))}
 .conv .cab>div{min-width:0}.conv .cab b{display:block;font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.conv .cab small{display:block;opacity:.85;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -74,6 +75,7 @@ body{overflow:hidden}
 <script>
 {
 const AGENTES = [
+  { id: "chief", nombre: "Marco Aurelio", desc: "Chief of Staff · tu mano derecha", emoji: "🏛️", svg: `<svg viewBox="0 0 200 200" aria-hidden="true"><circle cx="100" cy="100" r="100" fill="#1b2a4a"/><path d="M38 200c0-34 28-50 62-50s62 16 62 50z" fill="#f4efe6"/><path d="M70 160l30 40 30-40" fill="#c9a227" opacity=".9"/><ellipse cx="100" cy="100" rx="44" ry="52" fill="#f1c7a8"/><g fill="#5a3a22"><circle cx="60" cy="62" r="11"/><circle cx="76" cy="46" r="11"/><circle cx="96" cy="38" r="11"/><circle cx="116" cy="40" r="11"/><circle cx="134" cy="50" r="11"/><circle cx="146" cy="66" r="11"/><circle cx="52" cy="82" r="11"/><circle cx="150" cy="86" r="11"/><circle cx="54" cy="102" r="11"/><circle cx="148" cy="106" r="11"/><circle cx="66" cy="128" r="9"/><circle cx="78" cy="142" r="9"/><circle cx="92" cy="150" r="9"/><circle cx="108" cy="150" r="9"/><circle cx="122" cy="142" r="9"/><circle cx="134" cy="128" r="9"/><path d="M64 126q36 34 72 0q-4 26-36 32q-32-6-36-32z"/></g><path d="M84 128q16 6 32 0" stroke="#3a2414" stroke-width="5" fill="none" stroke-linecap="round"/><ellipse cx="84" cy="98" rx="5" ry="6" fill="#222"/><ellipse cx="116" cy="98" rx="5" ry="6" fill="#222"/><path d="M74 86q10-6 20 0M106 86q10-6 20 0" stroke="#5a3a22" stroke-width="4" fill="none" stroke-linecap="round"/><path d="M100 100q-4 12 0 16" stroke="#c98f6e" stroke-width="3" fill="none"/></svg>`, color: "#1b2a4a", hola: "Hola, soy **Marco Aurelio**, tu **Chief of Staff**. Contame qué tenés en la cabeza y te ayudo a ordenar prioridades, armar planes, redactar mensajes y seguir los temas de las cuatro empresas." },
   { id: "leyes", nombre: "Leyes", desc: "Derecho argentino, normas nuevas, AFIP/ARCA", emoji: "⚖️", color: "#5b4bb7", hola: "Hola, soy tu asesor de **leyes**. Preguntame por normas nuevas, temas laborales, societarios o impositivos." },
   { id: "economia", nombre: "Economía y finanzas", desc: "Dólar, inflación, tasas, mercados", emoji: "📈", color: "#1f8a4c", hola: "Hola, soy tu analista de **economía y finanzas**. ¿Querés saber cómo está el dólar, las tasas o el mercado hoy?" },
   { id: "ia", nombre: "Inteligencia artificial", desc: "Novedades de IA y cómo usarlas", emoji: "🧠", color: "#1f5fd6", hola: "Hola, soy tu especialista en **inteligencia artificial**. Te cuento las novedades y cómo aprovecharlas en tus empresas." },
@@ -92,7 +94,7 @@ const diaTxt = (t) => { const d = new Date(t), h = new Date(); const a = new Dat
   if (d.toDateString() === h.toDateString()) return "Hoy"; if (d.toDateString() === a.toDateString()) return "Ayer";
   return d.toLocaleDateString("es-AR", { day: "numeric", month: "long", year: "numeric" }); };
 const horaLista = (t) => new Date(t).toDateString() === new Date().toDateString() ? hora(t) : new Date(t).toLocaleDateString("es-AR", { day: "2-digit", month: "2-digit" });
-const av = (a, sm) => `<span class="av${sm ? " sm" : ""}" style="background:${a.color}" aria-hidden="true">${a.emoji}</span>`;
+const av = (a, sm) => `<span class="av${sm ? " sm" : ""}" style="background:${a.color}" aria-hidden="true">${a.svg || a.emoji}</span>`;
 
 // Formato simple: **negrita**, listas con "- ", links y párrafos
 function md(t) {
