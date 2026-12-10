@@ -24,6 +24,7 @@ body{overflow:hidden}
 .item .prev{font-size:14px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .av{width:50px;height:50px;border-radius:50%;display:grid;place-items:center;font-size:26px;flex:none;color:#fff}
 .av.sm{width:40px;height:40px;font-size:21px}
+.av svg{width:100%;height:100%;border-radius:50%}
 .conv{display:flex;flex-direction:column;min-height:0;background:#efeae2}
 .conv .cab{background:var(--red);color:#fff;display:flex;align-items:center;gap:10px;padding:10px 14px;padding-top:max(10px,env(safe-area-inset-top))}
 .conv .cab>div{min-width:0}.conv .cab b{display:block;font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.conv .cab small{display:block;opacity:.85;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -49,6 +50,11 @@ body{overflow:hidden}
 .pie textarea{flex:1;min-height:44px;max-height:140px;border-radius:22px;border:0;padding:11px 16px;resize:none;font-size:16px}
 .pie button{width:46px;height:46px;border-radius:50%;border:0;background:var(--red);color:#fff;font-size:20px;cursor:pointer;flex:none}
 .pie button:disabled{opacity:.5}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:grid;place-items:center;z-index:30;padding:16px}
+.modal .caja{background:#fff;width:min(480px,100%);max-height:92dvh;overflow-y:auto}
+.opc{display:flex;flex-wrap:wrap;gap:6px}
+.opc button{width:42px;height:42px;border-radius:50%;border:2px solid var(--line);background:#fff;font-size:22px;cursor:pointer;padding:0}
+.opc button.on{border-color:#111;box-shadow:0 0 0 2px #fff inset}
 .vacio{margin:auto;text-align:center;color:var(--mut);padding:20px}
 .vacio svg{width:110px;height:110px}
 @media(max-width:760px){
@@ -73,7 +79,8 @@ body{overflow:hidden}
 <script src="common.js"></script>
 <script>
 {
-const AGENTES = [
+const FIJOS = [
+  { id: "chief", nombre: "Marco Aurelio", desc: "Chief of Staff · tu mano derecha", emoji: "🏛️", svg: `<svg viewBox="0 0 200 200" aria-hidden="true"><circle cx="100" cy="100" r="100" fill="#1b2a4a"/><path d="M38 200c0-34 28-50 62-50s62 16 62 50z" fill="#f4efe6"/><path d="M70 160l30 40 30-40" fill="#c9a227" opacity=".9"/><ellipse cx="100" cy="100" rx="44" ry="52" fill="#f1c7a8"/><g fill="#5a3a22"><circle cx="60" cy="62" r="11"/><circle cx="76" cy="46" r="11"/><circle cx="96" cy="38" r="11"/><circle cx="116" cy="40" r="11"/><circle cx="134" cy="50" r="11"/><circle cx="146" cy="66" r="11"/><circle cx="52" cy="82" r="11"/><circle cx="150" cy="86" r="11"/><circle cx="54" cy="102" r="11"/><circle cx="148" cy="106" r="11"/><circle cx="66" cy="128" r="9"/><circle cx="78" cy="142" r="9"/><circle cx="92" cy="150" r="9"/><circle cx="108" cy="150" r="9"/><circle cx="122" cy="142" r="9"/><circle cx="134" cy="128" r="9"/><path d="M64 126q36 34 72 0q-4 26-36 32q-32-6-36-32z"/></g><path d="M84 128q16 6 32 0" stroke="#3a2414" stroke-width="5" fill="none" stroke-linecap="round"/><ellipse cx="84" cy="98" rx="5" ry="6" fill="#222"/><ellipse cx="116" cy="98" rx="5" ry="6" fill="#222"/><path d="M74 86q10-6 20 0M106 86q10-6 20 0" stroke="#5a3a22" stroke-width="4" fill="none" stroke-linecap="round"/><path d="M100 100q-4 12 0 16" stroke="#c98f6e" stroke-width="3" fill="none"/></svg>`, color: "#1b2a4a", hola: "Hola, soy **Marco Aurelio**, tu **Chief of Staff**. Contame qué tenés en la cabeza y te ayudo a ordenar prioridades, armar planes, redactar mensajes y seguir los temas de las cuatro empresas." },
   { id: "leyes", nombre: "Leyes", desc: "Derecho argentino, normas nuevas, AFIP/ARCA", emoji: "⚖️", color: "#5b4bb7", hola: "Hola, soy tu asesor de **leyes**. Preguntame por normas nuevas, temas laborales, societarios o impositivos." },
   { id: "economia", nombre: "Economía y finanzas", desc: "Dólar, inflación, tasas, mercados", emoji: "📈", color: "#1f8a4c", hola: "Hola, soy tu analista de **economía y finanzas**. ¿Querés saber cómo está el dólar, las tasas o el mercado hoy?" },
   { id: "ia", nombre: "Inteligencia artificial", desc: "Novedades de IA y cómo usarlas", emoji: "🧠", color: "#1f5fd6", hola: "Hola, soy tu especialista en **inteligencia artificial**. Te cuento las novedades y cómo aprovecharlas en tus empresas." },
@@ -81,6 +88,14 @@ const AGENTES = [
   { id: "turismo", nombre: "Turismo y experiencias", desc: "Destinos, aviación, hotelería", emoji: "✈️", color: "#0e8fb0", hola: "Hola, soy tu experto en **turismo y experiencias**. Destinos, tendencias de viaje y novedades de aviación." },
   { id: "moda", nombre: "Tendencias de moda", desc: "Pasarelas, marcas y consumo", emoji: "👗", color: "#c2417a", hola: "Hola, soy tu analista de **tendencias de moda**. Te cuento qué se viene en el mundo y en Argentina." },
 ];
+const KEYA = "gasti-agentes-v1";
+let propios = []; try { propios = JSON.parse(localStorage.getItem(KEYA) || "[]"); } catch {}
+const guardarPropios = () => { try { localStorage.setItem(KEYA, JSON.stringify(propios)); } catch {} };
+let AGENTES = [];
+const armar = () => { AGENTES = [...FIJOS, ...propios.map((a) => ({ ...a, propio: true, hola: `Hola, soy **${a.nombre}**. ${a.desc}. ¿En qué te ayudo?` }))]; };
+armar();
+const EMOJIS = ["🧑‍💼", "👩‍💼", "📊", "🏗️", "🚚", "🍽️", "🏥", "🎨", "📣", "🛒", "🌱", "⚙️", "💡", "🎓", "🏆", "🌎"];
+const COLORES = ["#1f5fd6", "#1f8a4c", "#c2417a", "#b7791f", "#5b4bb7", "#0e8fb0", "#c0260a", "#4a5568"];
 const KEY = "gasti-chats-v1";
 let datos = {}; try { datos = JSON.parse(localStorage.getItem(KEY) || "{}"); } catch {}
 const guardar = () => { try { localStorage.setItem(KEY, JSON.stringify(datos)); } catch {} };
@@ -92,7 +107,7 @@ const diaTxt = (t) => { const d = new Date(t), h = new Date(); const a = new Dat
   if (d.toDateString() === h.toDateString()) return "Hoy"; if (d.toDateString() === a.toDateString()) return "Ayer";
   return d.toLocaleDateString("es-AR", { day: "numeric", month: "long", year: "numeric" }); };
 const horaLista = (t) => new Date(t).toDateString() === new Date().toDateString() ? hora(t) : new Date(t).toLocaleDateString("es-AR", { day: "2-digit", month: "2-digit" });
-const av = (a, sm) => `<span class="av${sm ? " sm" : ""}" style="background:${a.color}" aria-hidden="true">${a.emoji}</span>`;
+const av = (a, sm) => `<span class="av${sm ? " sm" : ""}" style="background:${a.color}" aria-hidden="true">${a.svg || a.emoji}</span>`;
 
 // Formato simple: **negrita**, listas con "- ", links y párrafos
 function md(t) {
@@ -112,7 +127,9 @@ function pintarLista() {
     const prev = enviando[a.id] ? "escribiendo…" : u ? (u.role === "user" ? "Vos: " : "") + u.content.replace(/\*\*/g, "") : a.desc;
     return `<button class="item${actual === a.id ? " on" : ""}" data-id="${a.id}" type="button">${av(a)}<div class="tx"><div class="l1"><b>${esc(a.nombre)}</b><span class="hora">${u ? horaLista(u.t) : ""}</span></div><div class="prev">${esc(prev)}</div></div></button>`;
   }).join("");
-  $("lista").querySelectorAll(".item").forEach((b) => (b.onclick = () => abrir(b.dataset.id)));
+  $("lista").insertAdjacentHTML("beforeend", `<button class="item nuevo" id="nuevoAg" type="button"><span class="av" style="background:#e6e2df;color:#111;font-size:30px">+</span><div class="tx"><div class="l1"><b>Nuevo agente</b></div><div class="prev">Creá un asesor a tu medida</div></div></button>`);
+  $("lista").querySelectorAll(".item[data-id]").forEach((b) => (b.onclick = () => abrir(b.dataset.id)));
+  $("nuevoAg").onclick = () => editor();
 }
 
 function burbuja(m) {
@@ -134,10 +151,11 @@ function pintarConv() {
 function abrir(id) {
   actual = id; const a = AGENTES.find((x) => x.id === id);
   $("app").classList.add("abierto");
-  $("conv").innerHTML = `<div class="cab"><button class="volver" id="volver" type="button" aria-label="Volver">‹</button>${av(a, 1)}<div><b>${esc(a.nombre)}</b><small>${esc(a.desc)}</small></div><button class="borrar" id="borrar" type="button" aria-label="Vaciar chat" title="Vaciar chat">🗑</button></div>
+  $("conv").innerHTML = `<div class="cab"><button class="volver" id="volver" type="button" aria-label="Volver">‹</button>${av(a, 1)}<div><b>${esc(a.nombre)}</b><small>${esc(a.desc)}</small></div>${a.propio ? '<button class="borrar" id="editar" type="button" aria-label="Editar agente" title="Editar agente">✏️</button>' : ""}<button class="borrar" id="borrar" type="button" aria-label="Vaciar chat" title="Vaciar chat">🗑</button></div>
     <div class="msgs" id="msgs"></div>
     <div class="pie"><textarea id="txt" rows="1" placeholder="Escribí un mensaje" aria-label="Mensaje"></textarea><button id="env" type="button" aria-label="Enviar">➤</button></div>`;
   $("volver").onclick = () => { actual = null; $("app").classList.remove("abierto"); pintarLista(); };
+  if (a.propio) $("editar").onclick = () => editor(a.id);
   $("borrar").onclick = () => { if (!hist(id).length) return; if (confirm("¿Vaciar este chat?")) { datos[id] = []; guardar(); pintarConv(); pintarLista(); } };
   const txt = $("txt");
   txt.oninput = () => { txt.style.height = "auto"; txt.style.height = Math.min(txt.scrollHeight, 140) + "px"; };
@@ -155,7 +173,7 @@ async function enviar() {
   enviando[id] = true; pintarConv(); pintarLista();
   try {
     const mensajes = hist(id).slice(-20).map((m) => ({ role: m.role, content: m.content }));
-    const { data, error } = await sb.functions.invoke("agentes", { body: { agente: id, mensajes } });
+    const { data, error } = await sb.functions.invoke("agentes", { body: { agente: id, mensajes, personalizado: (() => { const p = propios.find((x) => x.id === id); return p ? { nombre: p.nombre, rol: `Tu especialidad: ${p.desc}. ${p.instrucciones || ""}` } : undefined; })() } });
     let err = data?.error;
     if (error) { try { err = (await error.context.json()).error; } catch { err = error.message; } }
     if (err) throw new Error(err);
@@ -168,6 +186,36 @@ async function enviar() {
   enviando[id] = false;
   if (actual === id) pintarConv();
   pintarLista();
+}
+
+function editor(id) {
+  const a = propios.find((x) => x.id === id) || { nombre: "", desc: "", instrucciones: "", emoji: EMOJIS[0], color: COLORES[0] };
+  let emo = a.emoji, col = a.color;
+  const d = document.createElement("div"); d.className = "modal";
+  d.innerHTML = `<div class="card caja" role="dialog" aria-modal="true" aria-labelledby="edT"><h2 id="edT">${id ? "Editar agente" : "Nuevo agente"}</h2>
+    <label for="edN">Nombre</label><input id="edN" maxlength="40" placeholder="Ej: Sofía, Logística" value="${esc(a.nombre)}">
+    <label for="edD">¿De qué sabe?</label><input id="edD" maxlength="120" placeholder="Ej: logística y distribución en Argentina" value="${esc(a.desc)}">
+    <label for="edI">Cómo querés que te responda (opcional)</label><textarea id="edI" maxlength="2000" placeholder="Ej: Respondeme corto, con números y siempre pensando en Distribuidora Craso.">${esc(a.instrucciones)}</textarea>
+    <label>Cara</label><div class="opc" id="edE">${EMOJIS.map((e) => `<button type="button" data-e="${e}" class="${e === emo ? "on" : ""}">${e}</button>`).join("")}</div>
+    <label>Color</label><div class="opc" id="edC">${COLORES.map((c) => `<button type="button" data-c="${c}" class="${c === col ? "on" : ""}" style="background:${c}" aria-label="Color ${c}"></button>`).join("")}</div>
+    <p class="err" id="edErr"></p>
+    <div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap">${id ? '<button class="btn" id="edDel" type="button" style="color:#c0260a">Eliminar</button>' : ""}<span style="flex:1"></span><button class="btn" id="edX" type="button">Cancelar</button><button class="btn pri" id="edOk" type="button">${id ? "Guardar" : "Crear"}</button></div></div>`;
+  document.body.appendChild(d);
+  const cerrar = () => d.remove();
+  d.onclick = (e) => { if (e.target === d) cerrar(); };
+  $("edX").onclick = cerrar;
+  d.querySelectorAll("[data-e]").forEach((b) => (b.onclick = () => { emo = b.dataset.e; d.querySelectorAll("[data-e]").forEach((x) => x.classList.toggle("on", x === b)); }));
+  d.querySelectorAll("[data-c]").forEach((b) => (b.onclick = () => { col = b.dataset.c; d.querySelectorAll("[data-c]").forEach((x) => x.classList.toggle("on", x === b)); }));
+  $("edOk").onclick = () => {
+    const nombre = $("edN").value.trim(), desc = $("edD").value.trim();
+    if (!nombre) return ($("edErr").textContent = "Ponele un nombre.");
+    if (!desc) return ($("edErr").textContent = "Contá de qué sabe.");
+    const nuevo = { id: id || "p_" + Date.now().toString(36), nombre, desc, instrucciones: $("edI").value.trim(), emoji: emo, color: col };
+    if (id) propios = propios.map((x) => (x.id === id ? nuevo : x)); else propios.push(nuevo);
+    guardarPropios(); armar(); cerrar(); abrir(nuevo.id); toast(id ? "Agente guardado" : "¡Listo! Ya podés chatear con " + nombre);
+  };
+  if (id) $("edDel").onclick = () => { if (!confirm("¿Eliminar a " + a.nombre + " y su chat?")) return; propios = propios.filter((x) => x.id !== id); delete datos[id]; guardar(); guardarPropios(); armar(); cerrar(); actual = null; $("app").classList.remove("abierto"); $("conv").innerHTML = '<div class="vacio" id="bienv"></div>'; pintarLista(); };
+  $("edN").focus();
 }
 
 async function iniciar() {
