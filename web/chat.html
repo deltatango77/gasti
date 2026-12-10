@@ -124,7 +124,7 @@ function md(t) {
 function pintarLista() {
   $("lista").innerHTML = AGENTES.map((a) => {
     const h = hist(a.id), u = h[h.length - 1];
-    const prev = enviando[a.id] ? "escribiendo…" : u ? (u.role === "user" ? "Vos: " : "") + u.content.replace(/\*\*/g, "") : a.desc;
+    const prev = enviando[a.id] && enviando[a.id] !== "escribiendo" ? "escribiendo…" : u ? (u.role === "user" ? "Vos: " : "") + u.content.replace(/\*\*/g, "") : a.desc;
     return `<button class="item${actual === a.id ? " on" : ""}" data-id="${a.id}" type="button">${av(a)}<div class="tx"><div class="l1"><b>${esc(a.nombre)}</b><span class="hora">${u ? horaLista(u.t) : ""}</span></div><div class="prev">${esc(prev)}</div></div></button>`;
   }).join("");
   $("lista").insertAdjacentHTML("beforeend", `<button class="item nuevo" id="nuevoAg" type="button"><span class="av" style="background:#e6e2df;color:#111;font-size:30px">+</span><div class="tx"><div class="l1"><b>Nuevo agente</b></div><div class="prev">Creá un asesor a tu medida</div></div></button>`);
@@ -143,7 +143,7 @@ function pintarConv() {
   let html = "", dia = "";
   const todos = [{ role: "assistant", content: a.hola, t: h[0]?.t || Date.now(), intro: true }, ...h];
   for (const m of todos) { const d = diaTxt(m.t); if (d !== dia) { html += `<div class="dia">${d}</div>`; dia = d; } html += burbuja(m); }
-  if (enviando[a.id]) html += `<div class="esc"><i></i><i></i><i></i> buscando y escribiendo…</div>`;
+  if (enviando[a.id] && enviando[a.id] !== "escribiendo") html += `<div class="esc"><i></i><i></i><i></i> ${enviando[a.id] === "buscando" ? "buscando en internet…" : "pensando…"}</div>`;
   $("msgs").innerHTML = html;
   $("msgs").scrollTop = $("msgs").scrollHeight;
 }
@@ -170,18 +170,47 @@ async function enviar() {
   if (!t || enviando[id]) return;
   hist(id).push({ role: "user", content: t, t: Date.now() }); guardar();
   txt.value = ""; txt.oninput();
-  enviando[id] = true; pintarConv(); pintarLista();
+  enviando[id] = "pensando"; pintarConv(); pintarLista();
+  const mensajes = hist(id).slice(-20).map((m) => ({ role: m.role, content: m.content }));
+  const p = propios.find((x) => x.id === id);
+  let resp = null, pinta = 0;
+  const repintar = () => { if (pinta) return; pinta = requestAnimationFrame(() => { pinta = 0; if (actual === id) pintarConv(); pintarLista(); }); };
   try {
-    const mensajes = hist(id).slice(-20).map((m) => ({ role: m.role, content: m.content }));
-    const { data, error } = await sb.functions.invoke("agentes", { body: { agente: id, mensajes, personalizado: (() => { const p = propios.find((x) => x.id === id); return p ? { nombre: p.nombre, rol: `Tu especialidad: ${p.desc}. ${p.instrucciones || ""}` } : undefined; })() } });
-    let err = data?.error;
-    if (error) { try { err = (await error.context.json()).error; } catch { err = error.message; } }
-    if (err) throw new Error(err);
-    hist(id).push({ role: "assistant", content: data.texto, fuentes: data.fuentes || [], t: Date.now() }); guardar();
+    const { data: { session } } = await sb.auth.getSession();
+    const r = await fetch(window.CONFIG.SUPABASE_URL + "/functions/v1/agentes", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", apikey: window.CONFIG.SUPABASE_ANON_KEY, Authorization: "Bearer " + (session?.access_token || window.CONFIG.SUPABASE_ANON_KEY) },
+      body: JSON.stringify({ agente: id, mensajes, personalizado: p ? { nombre: p.nombre, rol: `Tu especialidad: ${p.desc}. ${p.instrucciones || ""}` } : undefined }),
+    });
+    if (r.status === 404) throw new Error("404");
+    if (!(r.headers.get("content-type") || "").includes("ndjson")) {
+      // Versión anterior de la función (responde todo junto)
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || d.error) throw new Error(d.error || d.message || "Error " + r.status);
+      hist(id).push({ role: "assistant", content: d.texto, fuentes: d.fuentes || [], t: Date.now() });
+    } else {
+      const lector = r.body.getReader(), dec = new TextDecoder(); let buf = "";
+      for (;;) {
+        const { value, done } = await lector.read(); if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let n; while ((n = buf.indexOf("\n")) >= 0) {
+          const linea = buf.slice(0, n).trim(); buf = buf.slice(n + 1); if (!linea) continue;
+          const ev = JSON.parse(linea);
+          if (ev.error) throw new Error(ev.error);
+          if (ev.estado === "buscando") { enviando[id] = "buscando"; repintar(); }
+          if (ev.t) { if (!resp) { resp = { role: "assistant", content: "", t: Date.now() }; hist(id).push(resp); } resp.content += ev.t; enviando[id] = "escribiendo"; repintar(); }
+          if (ev.fin && resp) resp.fuentes = ev.fuentes || [];
+        }
+      }
+      if (!resp) throw new Error("La respuesta llegó vacía");
+    }
+    guardar();
   } catch (e) {
     const m = String(e.message || e);
-    toast(/failed to send|not found|404/i.test(m) ? "Falta activar los agentes en Supabase (función \"agentes\")." : "No se pudo responder: " + m, 6000);
-    const h = hist(id); if (h[h.length - 1]?.role === "user" && h[h.length - 1].content === t) { h.pop(); guardar(); if (actual === id) { $("txt").value = t; } }
+    toast(/^404$|failed to fetch|load failed/i.test(m) ? "No se pudo conectar con los agentes. Revisá tu internet o la función \"agentes\" en Supabase." : "No se pudo responder: " + m, 6000);
+    const h = hist(id);
+    if (resp && resp.content) { resp.content += "\n\n(la respuesta se cortó)"; guardar(); }
+    else if (h[h.length - 1]?.role === "user" && h[h.length - 1].content === t) { h.pop(); guardar(); if (actual === id) { $("txt").value = t; } }
   }
   enviando[id] = false;
   if (actual === id) pintarConv();

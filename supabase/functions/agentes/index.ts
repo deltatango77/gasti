@@ -1,6 +1,7 @@
 // Función "agentes": chat estilo WhatsApp con agentes temáticos que buscan info actual en la web.
 // Se despliega en Supabase > Edge Functions con el nombre "agentes". Usa el mismo secreto ANTHROPIC_API_KEY
-// que "leer-ticket" (y el opcional MODELO). Solo la pueden usar administradores.
+// que "leer-ticket" (y los opcionales MODELO y MODELO_RAPIDO). Solo la pueden usar administradores.
+// Las preguntas simples van a un modelo rápido; la respuesta se manda de a pedacitos (NDJSON).
 import Anthropic from "npm:@anthropic-ai/sdk";
 import { createClient } from "npm:@supabase/supabase-js@2";
 
@@ -96,52 +97,84 @@ Deno.serve(async (req) => {
   const system =
     `${agente.rol}\n\n${GRUPO}\n\nHoy es ${hoy}. Respondés en español rioplatense, como en un chat de WhatsApp: ` +
     `claro, directo y breve (unos pocos párrafos cortos o una lista corta). Usá **negrita** solo para lo clave. ` +
-    `Cuando la pregunta dependa de algo que puede haber cambiado (precios, cotizaciones, leyes, noticias, lanzamientos), ` +
-    `buscá en la web antes de responder y decí la fecha del dato. Si no encontrás algo, decilo; no inventes.`;
+    `Buscá en la web SOLO si la respuesta depende de algo que puede haber cambiado hace poco (precios, cotizaciones, ` +
+    `normas nuevas, noticias, lanzamientos, fechas de eventos); en ese caso hacé una o dos búsquedas y decí la fecha del dato. ` +
+    `Para saludos, charla, conceptos, ideas, planes o redacción, respondé directo sin buscar. Si no sabés algo, decilo; no inventes.`;
 
   const client = new Anthropic({ apiKey: Deno.env.get("ANTHROPIC_API_KEY") });
+  const MODELO = (Deno.env.get("MODELO") || "claude-opus-5-5").trim();
+  const RAPIDO = (Deno.env.get("MODELO_RAPIDO") || "claude-haiku-5-5").trim();
+
+  // ¿Pregunta simple o compleja? Un modelo rápido decide en un instante. Si falla, va el modelo potente.
+  let simple = false;
+  try {
+    const ultima = mensajes[mensajes.length - 1].content.slice(0, 2000);
+    const c: any = await client.messages.create({
+      model: RAPIDO, max_tokens: 300,
+      output_config: { effort: "low", format: { type: "json_schema", schema: {
+        type: "object", additionalProperties: false, required: ["simple"], properties: { simple: { type: "boolean" } } } } },
+      messages: [{ role: "user", content:
+        `Clasificá este mensaje que recibe un asesor de "${agente.nombre}". simple=true si es un saludo, charla, ` +
+        `agradecimiento, una pregunta corta de un dato puntual (ej: cotización de hoy, una fecha, una definición). ` +
+        `simple=false si pide análisis, comparar opciones, un plan, consejo para decidir, redactar algo largo, cálculos ` +
+        `o un tema legal o financiero con consecuencias.\n\nMensaje: """${ultima}"""` }],
+    } as any);
+    if (c.stop_reason !== "refusal") simple = !!JSON.parse(c.content.filter((b: any) => b.type === "text").map((b: any) => b.text).join("")).simple;
+  } catch (e) { console.error("clasificador:", e); }
+
   const params: any = {
-    model: (Deno.env.get("MODELO") || "claude-opus-5-5").trim(),
+    model: simple ? RAPIDO : MODELO,
     max_tokens: 16000,
     system,
     output_config: { effort: "low" },
-    betas: ["server-side-fallback-2026-07-01"],
-    fallbacks: "default",
     tools: [{
-      type: "web_search_20260318", name: "web_search", max_uses: 4,
+      type: "web_search_20260318", name: "web_search", max_uses: 2,
       user_location: { type: "approximate", country: "AR", city: "Buenos Aires", timezone: "America/Argentina/Buenos_Aires" },
     }],
   };
+  // Si el modelo potente rechaza por seguridad, el servidor reintenta con otro modelo
+  if (!simple) { params.betas = ["server-side-fallback-2026-07-01"]; params.fallbacks = "default"; }
 
-  try {
-    const conv: any[] = [...mensajes];
-    let r: any;
-    // La búsqueda web puede pausar el turno; se continúa hasta 3 veces
-    for (let i = 0; i < 4; i++) {
-      r = await client.beta.messages.stream({ ...params, messages: conv }).finalMessage();
-      if (r.stop_reason !== "pause_turn") break;
-      conv.push({ role: "assistant", content: r.content });
-    }
-    if (r.stop_reason === "refusal") return json({ texto: "Perdón, sobre eso no puedo ayudarte. Probá preguntarlo de otra forma.", fuentes: [] });
-
-    const texto = r.content.filter((b: any) => b.type === "text").map((b: any) => b.text).join("").trim();
-    const fuentes: { url: string; titulo: string }[] = [];
-    const vistos = new Set<string>();
-    for (const b of r.content) {
-      if (b.type !== "text" || !Array.isArray(b.citations)) continue;
-      for (const c of b.citations) {
-        if (c.url && !vistos.has(c.url)) { vistos.add(c.url); fuentes.push({ url: c.url, titulo: c.title || c.url }); }
+  // La respuesta se manda de a pedacitos (una línea JSON por evento) para que se vea mientras se escribe
+  const enc = new TextEncoder();
+  const salida = new ReadableStream({
+    async start(ctrl) {
+      const enviar = (o: unknown) => ctrl.enqueue(enc.encode(JSON.stringify(o) + "\n"));
+      try {
+        const conv: any[] = [...mensajes];
+        const fuentes: { url: string; titulo: string }[] = [];
+        const vistos = new Set<string>();
+        let algo = false;
+        // La búsqueda web puede pausar el turno; se continúa hasta 3 veces
+        for (let i = 0; i < 4; i++) {
+          const st = client.beta.messages.stream({ ...params, messages: conv });
+          st.on("streamEvent", (ev: any) => {
+            if (ev.type === "content_block_start" && ev.content_block?.type === "server_tool_use") enviar({ estado: "buscando" });
+            if (ev.type === "content_block_delta" && ev.delta?.type === "text_delta" && ev.delta.text) { algo = true; enviar({ t: ev.delta.text }); }
+          });
+          const r: any = await st.finalMessage();
+          for (const b of r.content) {
+            if (b.type !== "text" || !Array.isArray(b.citations)) continue;
+            for (const c of b.citations) if (c.url && !vistos.has(c.url)) { vistos.add(c.url); fuentes.push({ url: c.url, titulo: c.title || c.url }); }
+          }
+          if (r.stop_reason === "refusal") { enviar({ t: (algo ? "\n\n" : "") + "Perdón, sobre eso no puedo ayudarte. Probá preguntarlo de otra forma." }); algo = true; break; }
+          if (r.stop_reason !== "pause_turn") break;
+          conv.push({ role: "assistant", content: r.content });
+        }
+        if (!algo) enviar({ t: "No tengo una respuesta para eso. ¿Me lo preguntás de otra forma?" });
+        enviar({ fin: true, fuentes: fuentes.slice(0, 6), rapido: simple });
+      } catch (e: any) {
+        console.error(e);
+        const msg = e?.error?.error?.message || e?.message || String(e);
+        let ayuda = "";
+        if (e?.status === 401) ayuda = " (la clave ANTHROPIC_API_KEY no es válida)";
+        else if (e?.status === 400 && /credit|balance|billing/i.test(msg)) ayuda = " (falta cargar crédito en console.anthropic.com)";
+        else if (e?.status === 400 && /web.?search/i.test(msg)) ayuda = " (hay que activar la búsqueda web en console.anthropic.com > Settings > Privacy)";
+        else if (e?.status === 429) ayuda = " (demasiados pedidos seguidos, esperá un minuto)";
+        enviar({ error: (e?.status ? "Claude " + e.status + ": " : "") + msg.slice(0, 300) + ayuda });
       }
-    }
-    return json({ texto: texto || "No tengo una respuesta para eso. ¿Me lo preguntás de otra forma?", fuentes: fuentes.slice(0, 6) });
-  } catch (e: any) {
-    console.error(e);
-    const msg = e?.error?.error?.message || e?.message || String(e);
-    let ayuda = "";
-    if (e?.status === 401) ayuda = " (la clave ANTHROPIC_API_KEY no es válida)";
-    else if (e?.status === 400 && /credit|balance|billing/i.test(msg)) ayuda = " (falta cargar crédito en console.anthropic.com)";
-    else if (e?.status === 400 && /web.?search/i.test(msg)) ayuda = " (hay que activar la búsqueda web en console.anthropic.com > Settings > Privacy)";
-    else if (e?.status === 429) ayuda = " (demasiados pedidos seguidos, esperá un minuto)";
-    return json({ error: (e?.status ? "Claude " + e.status + ": " : "") + msg.slice(0, 300) + ayuda }, 502);
-  }
+      ctrl.close();
+    },
+  });
+  return new Response(salida, { headers: { ...cors, "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-cache" } });
 });
