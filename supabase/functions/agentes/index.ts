@@ -106,34 +106,48 @@ Deno.serve(async (req) => {
   const RAPIDO = (Deno.env.get("MODELO_RAPIDO") || "claude-haiku-5-5").trim();
 
   // ¿Pregunta simple o compleja? Un modelo rápido decide en un instante. Si falla, va el modelo potente.
-  let simple = false;
+  let simple = false, archivo = false;
   try {
     const ultima = mensajes[mensajes.length - 1].content.slice(0, 2000);
     const c: any = await client.messages.create({
       model: RAPIDO, max_tokens: 300, thinking: { type: "disabled" },
       output_config: { effort: "low", format: { type: "json_schema", schema: {
-        type: "object", additionalProperties: false, required: ["simple"], properties: { simple: { type: "boolean" } } } } },
+        type: "object", additionalProperties: false, required: ["simple", "archivo"], properties: { simple: { type: "boolean" }, archivo: { type: "boolean" } } } } },
       messages: [{ role: "user", content:
         `Clasificá este mensaje que recibe un asesor de "${agente.nombre}". simple=true si es un saludo, charla, ` +
         `agradecimiento, una pregunta corta de un dato puntual (ej: cotización de hoy, una fecha, una definición). ` +
         `simple=false si pide análisis, comparar opciones, un plan, consejo para decidir, redactar algo largo, cálculos ` +
-        `o un tema legal o financiero con consecuencias.\n\nMensaje: """${ultima}"""` }],
+        `o un tema legal o financiero con consecuencias. archivo=true si pide crear, armar o descargar un archivo ` +
+        `(Excel, planilla, Word, documento, PDF, PowerPoint, presentación, CSV); si no, false.\n\nMensaje: """${ultima}"""` }],
     } as any);
-    if (c.stop_reason !== "refusal") simple = !!JSON.parse(c.content.filter((b: any) => b.type === "text").map((b: any) => b.text).join("")).simple;
+    if (c.stop_reason !== "refusal") {
+      const j = JSON.parse(c.content.filter((b: any) => b.type === "text").map((b: any) => b.text).join(""));
+      archivo = !!j.archivo; simple = !!j.simple && !archivo;
+    }
   } catch (e) { console.error("clasificador:", e); }
 
+  const modelo = simple ? RAPIDO : MODELO;
   const params: any = {
-    model: simple ? RAPIDO : MODELO,
-    max_tokens: 16000,
-    system,
-    output_config: { effort: "low" },
-    // Sin pensar antes de responder: empieza a escribir enseguida
-    thinking: { type: (simple ? RAPIDO : MODELO).includes("sonnet-5-5") ? "between_tools" : (simple ? RAPIDO : MODELO).includes("haiku") ? "disabled" : "adaptive" },
+    model: modelo,
+    max_tokens: archivo ? 32000 : 16000,
+    system: archivo
+      ? system + `\n\nTe pidieron un archivo. Armalo con tus herramientas (skills de Excel, Word, PDF y PowerPoint), ` +
+        `con buen formato, títulos y, si suma, gráficos. Ponele un nombre de archivo claro en español. ` +
+        `Generá un solo archivo salvo que pidan más. En el chat contá en 2 o 3 líneas qué contiene; no pegues su contenido.`
+      : system,
+    output_config: { effort: archivo ? "medium" : "low" },
+    // Para charlar, sin pensar antes de responder: empieza a escribir enseguida
+    thinking: { type: archivo ? "adaptive" : modelo.includes("sonnet-5-5") ? "between_tools" : modelo.includes("haiku") ? "disabled" : "adaptive" },
     tools: [{
       type: "web_search_20260318", name: "web_search", max_uses: 2,
       user_location: { type: "approximate", country: "AR", city: "Buenos Aires", timezone: "America/Argentina/Buenos_Aires" },
     }],
   };
+  const SKILLS = ["xlsx", "docx", "pdf", "pptx"].map((skill_id) => ({ type: "anthropic", skill_id, version: "latest" }));
+  if (archivo) {
+    params.container = { skills: SKILLS };
+    params.tools.push({ type: "code_execution_20260521", name: "code_execution" });
+  }
 
   // La respuesta se manda de a pedacitos (una línea JSON por evento) para que se vea mientras se escribe
   const enc = new TextEncoder();
@@ -145,11 +159,47 @@ Deno.serve(async (req) => {
         const fuentes: { url: string; titulo: string }[] = [];
         const vistos = new Set<string>();
         let algo = false;
+        // Archivos que generó Claude: se bajan y se guardan en la carpeta privada del usuario en Supabase
+        const vistosArch = new Set<string>();
+        const files: any = (client as any).files ?? client.beta.files;
+        const TIPOS: Record<string, string> = {
+          xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+          pdf: "application/pdf", csv: "text/csv", png: "image/png",
+        };
+        const ids = (x: any, out: string[]) => {
+          if (!x || typeof x !== "object") return out;
+          if (typeof x.file_id === "string") out.push(x.file_id);
+          for (const v of Object.values(x)) ids(v, out);
+          return out;
+        };
+        const juntarArchivos = async (content: any[]) => {
+          for (const b of content) {
+            if (!/_tool_result$/.test(b.type) || /web_(search|fetch)/.test(b.type)) continue;
+            for (const id of ids(b.content, [])) {
+              if (vistosArch.has(id)) continue; vistosArch.add(id);
+              try {
+                const meta = await files.retrieveMetadata(id);
+                const nombre = String(meta.filename || "archivo").split("/").pop()!.replace(/[^\w.\- ()áéíóúñÁÉÍÓÚÑ]/g, "_").slice(0, 100);
+                const ext = (nombre.split(".").pop() || "").toLowerCase();
+                if (!TIPOS[ext]) continue;
+                const bytes = new Uint8Array(await (await files.download(id)).arrayBuffer());
+                if (bytes.length > 20_000_000) continue;
+                const path = `${u.user.id}/asesores/${Date.now()}-${nombre.normalize("NFD").replace(/[^\w.\-]/g, "_")}`;
+                const { error } = await sb.storage.from("tickets").upload(path, bytes, { contentType: TIPOS[ext] });
+                if (error) { console.error("subir archivo:", error); continue; }
+                enviar({ archivo: { nombre, path } });
+              } catch (e) { console.error("archivo", id, e); }
+            }
+          }
+        };
         // La búsqueda web puede pausar el turno; se continúa hasta 3 veces
         for (let i = 0; i < 4; i++) {
           const st = client.beta.messages.stream({ ...params, messages: conv });
           st.on("streamEvent", (ev: any) => {
-            if (ev.type === "content_block_start" && ev.content_block?.type === "server_tool_use") enviar({ estado: "buscando" });
+            if (ev.type === "content_block_start" && ev.content_block?.type === "server_tool_use")
+              enviar({ estado: /web_(search|fetch)/.test(ev.content_block.name || "") ? "buscando" : "archivo" });
             if (ev.type === "content_block_delta" && ev.delta?.type === "text_delta" && ev.delta.text) { algo = true; enviar({ t: ev.delta.text }); }
           });
           const r: any = await st.finalMessage();
@@ -157,9 +207,11 @@ Deno.serve(async (req) => {
             if (b.type !== "text" || !Array.isArray(b.citations)) continue;
             for (const c of b.citations) if (c.url && !vistos.has(c.url)) { vistos.add(c.url); fuentes.push({ url: c.url, titulo: c.title || c.url }); }
           }
+          if (archivo) await juntarArchivos(r.content);
           if (r.stop_reason === "refusal") { enviar({ t: (algo ? "\n\n" : "") + "Perdón, sobre eso no puedo ayudarte. Probá preguntarlo de otra forma." }); algo = true; break; }
           if (r.stop_reason !== "pause_turn") break;
           conv.push({ role: "assistant", content: r.content });
+          if (archivo && r.container?.id) params.container = { id: r.container.id, skills: SKILLS };
         }
         if (!algo) enviar({ t: "No tengo una respuesta para eso. ¿Me lo preguntás de otra forma?" });
         enviar({ fin: true, fuentes: fuentes.slice(0, 6), rapido: simple });

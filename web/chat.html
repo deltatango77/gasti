@@ -39,6 +39,9 @@ body{overflow:hidden}
 .b.yo .h::after{content:" ✓✓";color:#53bdeb}
 .b p{margin:0 0 6px}.b p:last-child{margin:0}.b ul{margin:4px 0 6px;padding-left:20px}
 .b a{color:#027eb5}
+.ar{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+.arch{display:grid;grid-template-columns:auto 1fr;grid-template-rows:auto auto;column-gap:10px;align-items:center;text-align:left;background:#f0f2f5;border:0;border-radius:8px;padding:8px 10px;cursor:pointer;font:inherit;color:inherit;width:100%}
+.arch span{grid-row:1/3;font-size:28px}.arch b{font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.arch small{color:#027eb5}
 .fu{margin-top:6px;padding-top:6px;border-top:1px solid #eee;font-size:13px}
 .fu a{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dia{align-self:center;background:#fff;color:var(--mut);font-size:12px;padding:3px 10px;border-radius:8px;margin:6px 0}
@@ -132,9 +135,11 @@ function pintarLista() {
   $("nuevoAg").onclick = () => editor();
 }
 
+const ICONO = { xlsx: "📊", csv: "📊", docx: "📄", pdf: "📕", pptx: "📽️", png: "🖼️" };
 function burbuja(m) {
+  const ar = m.archivos?.length ? `<div class="ar">${m.archivos.map((f) => `<button type="button" class="arch" data-path="${esc(f.path)}" data-nombre="${esc(f.nombre)}"><span>${ICONO[(f.nombre.split(".").pop() || "").toLowerCase()] || "📎"}</span><b>${esc(f.nombre)}</b><small>Descargar</small></button>`).join("")}</div>` : "";
   const fu = m.fuentes?.length ? `<div class="fu"><b>Fuentes</b>${m.fuentes.map((f) => `<a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.titulo)}</a>`).join("")}</div>` : "";
-  return `<div class="b ${m.role === "user" ? "yo" : "el"}">${m.role === "user" ? esc(m.content).replace(/\n/g, "<br>") : md(m.content)}${fu}<span class="h">${hora(m.t)}</span></div>`;
+  return `<div class="b ${m.role === "user" ? "yo" : "el"}">${m.role === "user" ? esc(m.content).replace(/\n/g, "<br>") : md(m.content)}${ar}${fu}<span class="h">${hora(m.t)}</span></div>`;
 }
 
 function pintarConv() {
@@ -143,8 +148,13 @@ function pintarConv() {
   let html = "", dia = "";
   const todos = [{ role: "assistant", content: a.hola, t: h[0]?.t || Date.now(), intro: true }, ...h];
   for (const m of todos) { const d = diaTxt(m.t); if (d !== dia) { html += `<div class="dia">${d}</div>`; dia = d; } html += burbuja(m); }
-  if (enviando[a.id] && enviando[a.id] !== "escribiendo") html += `<div class="esc"><i></i><i></i><i></i> ${enviando[a.id] === "buscando" ? "buscando en internet…" : "pensando…"}</div>`;
+  if (enviando[a.id] && enviando[a.id] !== "escribiendo") html += `<div class="esc"><i></i><i></i><i></i> ${enviando[a.id] === "buscando" ? "buscando en internet…" : enviando[a.id] === "archivo" ? "armando el archivo… (puede tardar un par de minutos)" : "pensando…"}</div>`;
   $("msgs").innerHTML = html;
+  $("msgs").querySelectorAll(".arch").forEach((b) => (b.onclick = async () => {
+    const { data, error } = await sb.storage.from("tickets").createSignedUrl(b.dataset.path, 600, { download: b.dataset.nombre });
+    if (error || !data?.signedUrl) return toast("No se pudo bajar el archivo: " + (error?.message || ""));
+    location.href = data.signedUrl;
+  }));
   $("msgs").scrollTop = $("msgs").scrollHeight;
 }
 
@@ -197,8 +207,9 @@ async function enviar() {
           const linea = buf.slice(0, n).trim(); buf = buf.slice(n + 1); if (!linea) continue;
           const ev = JSON.parse(linea);
           if (ev.error) throw new Error(ev.error);
-          if (ev.estado === "buscando") { enviando[id] = "buscando"; repintar(); }
+          if (ev.estado === "buscando" || ev.estado === "archivo") { enviando[id] = ev.estado; repintar(); }
           if (ev.t) { if (!resp) { resp = { role: "assistant", content: "", t: Date.now() }; hist(id).push(resp); } resp.content += ev.t; enviando[id] = "escribiendo"; repintar(); }
+          if (ev.archivo) { if (!resp) { resp = { role: "assistant", content: "", t: Date.now() }; hist(id).push(resp); } (resp.archivos ||= []).push(ev.archivo); guardar(); repintar(); }
           if (ev.fin && resp) resp.fuentes = ev.fuentes || [];
         }
       }
