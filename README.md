@@ -5,6 +5,7 @@ para revisar todo por empresa, empleado y mes, y bajar el Excel para la contador
 
 - `web/index.html` – app del empleado (entrar con código al mail, escanear/subir ticket, ver sus gastos)
 - `web/admin.html` – central (filtros, aprobar/rechazar, Excel, empleados y empresas)
+- `web/chat.html` – chats estilo WhatsApp con 6 asesores (Leyes, Economía, IA, Robótica, Turismo, Moda); solo administradores
 - `supabase/schema.sql` – base de datos, permisos y carpeta privada de fotos
 - `supabase/functions/leer-ticket` – lee el ticket con Claude (necesita el secreto `ANTHROPIC_API_KEY`;
   opcional `MODELO`, por defecto `claude-opus-5-5`)
@@ -20,3 +21,9 @@ para revisar todo por empresa, empleado y mes, y bajar el Excel para la contador
 6. Entrar una vez a la app con tu mail y en el SQL Editor correr
    `update public.perfiles set rol = 'admin' where email = 'TU_MAIL';`
 7. La central queda en `<link>/admin.html`. A los empleados se les manda `<link>`.
+
+## Chats con asesores
+
+En Supabase → Edge Functions → *Deploy a new function* → *Via Editor*, nombre `agentes`, pegar
+`supabase/functions/agentes/index.ts` y *Deploy*. Usa el mismo secreto `ANTHROPIC_API_KEY`. Se entra desde la central (botón 💬 Chats) o en `<link>/chat.html`.
+El historial de cada chat se guarda en el dispositivo.

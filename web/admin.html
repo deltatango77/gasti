@@ -29,7 +29,7 @@ td input[type=checkbox]{width:20px;height:20px;min-height:0}
 </style>
 </head>
 <body>
-<div class="bar"><span id="gs"></span><div class="sp"><h1 style="font-size:28px">Gasti · Central</h1><div style="font-size:13px;opacity:.9">Rendiciones de todas las empresas</div></div><button id="salir" class="hide" type="button">Salir</button></div>
+<div class="bar"><span id="gs"></span><div class="sp"><h1 style="font-size:28px">Gasti · Central</h1><div style="font-size:13px;opacity:.9">Rendiciones de todas las empresas</div></div><a href="chat.html" id="chats" class="hide" style="color:#fff;font-weight:600;border:1px solid rgba(255,255,255,.6);border-radius:10px;padding:7px 12px;text-decoration:none;font-size:14px">💬 Chats</a><button id="salir" class="hide" type="button">Salir</button></div>
 <div class="wrap" id="main"><p class="mut">Cargando…</p></div>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
@@ -53,6 +53,7 @@ async function iniciar() {
   if (necesitaClave(ses)) return crearClave(main, async () => { const r = await sb.auth.getSession(); ses = r.data.session; iniciar(); });
   const { data: p } = await sb.from("perfiles").select("*").eq("id", ses.user.id).maybeSingle(); yo = p;
   if (!yo || yo.rol !== "admin") { main.innerHTML = `<div class="card"><h2>Sin permiso</h2><p>Tu usuario (${esc(ses.user.email)}) no es administrador. Si sos vos quien administra, seguí el paso para hacerte administrador.</p></div>`; return; }
+  $("chats").classList.remove("hide");
   await cargarBase(); render();
 }
 async function cargarBase() {

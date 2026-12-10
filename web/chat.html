@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#1f5fd6">
+<title>Gasti · Chats</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="manifest" href="manifest.webmanifest">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;600&family=Sofia+Sans+Condensed:wght@800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="app.css">
+<style>
+html,body{height:100%}
+body{overflow:hidden}
+#app{display:grid;grid-template-columns:minmax(300px,380px) minmax(0,1fr);height:100dvh}
+.lado{display:flex;flex-direction:column;border-right:1px solid var(--line);background:#fff;min-height:0}
+.lado .bar h1{font-size:26px}
+.lista{overflow-y:auto;flex:1}
+.item{display:flex;gap:12px;align-items:center;width:100%;padding:10px 14px;border:0;background:#fff;text-align:left;cursor:pointer;font:inherit;color:inherit}
+.item:hover,.item.on{background:#eef3fc}
+.item .tx{flex:1;border-bottom:1px solid var(--line);padding-bottom:10px;min-width:0}
+.item .l1{display:flex;gap:8px;align-items:baseline}.item .l1 b{flex:1;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.item .hora{font-size:12px;color:var(--mut)}
+.item .prev{font-size:14px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.av{width:50px;height:50px;border-radius:50%;display:grid;place-items:center;font-size:26px;flex:none;color:#fff}
+.av.sm{width:40px;height:40px;font-size:21px}
+.conv{display:flex;flex-direction:column;min-height:0;background:#efeae2}
+.conv .cab{background:var(--red);color:#fff;display:flex;align-items:center;gap:10px;padding:10px 14px;padding-top:max(10px,env(safe-area-inset-top))}
+.conv .cab>div{min-width:0}.conv .cab b{display:block;font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.conv .cab small{display:block;opacity:.85;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cab .volver{background:none;border:0;color:#fff;font-size:26px;cursor:pointer;padding:0 6px;display:none}
+.cab .borrar{margin-left:auto;flex:none;background:none;border:1px solid rgba(255,255,255,.6);color:#fff;border-radius:10px;min-height:34px;padding:0 10px;font:600 13px "Instrument Sans";cursor:pointer}
+.msgs{flex:1;overflow-y:auto;padding:14px 4vw;display:flex;flex-direction:column;gap:6px;
+  background-image:radial-gradient(rgba(0,0,0,.04) 1px,transparent 1px);background-size:18px 18px}
+.b{max-width:min(78%,640px);padding:7px 10px 18px;border-radius:10px;position:relative;font-size:15px;line-height:1.45;box-shadow:0 1px 1px rgba(0,0,0,.08);overflow-wrap:anywhere}
+.b.yo{align-self:flex-end;background:#d9fdd3;border-top-right-radius:2px}
+.b.el{align-self:flex-start;background:#fff;border-top-left-radius:2px}
+.b .h{position:absolute;right:8px;bottom:3px;font-size:11px;color:#667781}
+.b.yo .h::after{content:" ✓✓";color:#53bdeb}
+.b p{margin:0 0 6px}.b p:last-child{margin:0}.b ul{margin:4px 0 6px;padding-left:20px}
+.b a{color:#027eb5}
+.fu{margin-top:6px;padding-top:6px;border-top:1px solid #eee;font-size:13px}
+.fu a{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dia{align-self:center;background:#fff;color:var(--mut);font-size:12px;padding:3px 10px;border-radius:8px;margin:6px 0}
+.esc{align-self:flex-start;background:#fff;border-radius:10px;padding:10px 14px;font-size:14px;color:var(--mut)}
+.esc i{display:inline-block;width:7px;height:7px;border-radius:50%;background:#9aa;margin-right:3px;animation:p 1s infinite}
+.esc i:nth-child(2){animation-delay:.2s}.esc i:nth-child(3){animation-delay:.4s}
+@keyframes p{50%{opacity:.25}}
+.pie{display:flex;gap:8px;padding:8px 10px;padding-bottom:max(8px,env(safe-area-inset-bottom));background:#f0f2f5;align-items:flex-end}
+.pie textarea{flex:1;min-height:44px;max-height:140px;border-radius:22px;border:0;padding:11px 16px;resize:none;font-size:16px}
+.pie button{width:46px;height:46px;border-radius:50%;border:0;background:var(--red);color:#fff;font-size:20px;cursor:pointer;flex:none}
+.pie button:disabled{opacity:.5}
+.vacio{margin:auto;text-align:center;color:var(--mut);padding:20px}
+.vacio svg{width:110px;height:110px}
+@media(max-width:760px){
+  #app{grid-template-columns:1fr}
+  #app.abierto .lado{display:none}
+  #app:not(.abierto) .conv{display:none}
+  .cab .volver{display:block}
+  .b{max-width:88%}
+}
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="lado">
+    <div class="bar"><span id="gs"></span><div class="sp"><h1>Chats</h1><div style="font-size:13px;opacity:.9">Tus asesores</div></div><a href="admin.html" style="color:#fff;font-size:14px">Central</a></div>
+    <div class="lista" id="lista"></div>
+  </div>
+  <div class="conv" id="conv"><div class="vacio" id="bienv"></div></div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script>
+{
+const AGENTES = [
+  { id: "leyes", nombre: "Leyes", desc: "Derecho argentino, normas nuevas, AFIP/ARCA", emoji: "⚖️", color: "#5b4bb7", hola: "Hola, soy tu asesor de **leyes**. Preguntame por normas nuevas, temas laborales, societarios o impositivos." },
+  { id: "economia", nombre: "Economía y finanzas", desc: "Dólar, inflación, tasas, mercados", emoji: "📈", color: "#1f8a4c", hola: "Hola, soy tu analista de **economía y finanzas**. ¿Querés saber cómo está el dólar, las tasas o el mercado hoy?" },
+  { id: "ia", nombre: "Inteligencia artificial", desc: "Novedades de IA y cómo usarlas", emoji: "🧠", color: "#1f5fd6", hola: "Hola, soy tu especialista en **inteligencia artificial**. Te cuento las novedades y cómo aprovecharlas en tus empresas." },
+  { id: "robotica", nombre: "Robótica", desc: "Robots, drones y automatización", emoji: "🤖", color: "#4a5568", hola: "Hola, soy tu especialista en **robótica**. Preguntame por robots, drones o automatizar depósitos y logística." },
+  { id: "turismo", nombre: "Turismo y experiencias", desc: "Destinos, aviación, hotelería", emoji: "✈️", color: "#0e8fb0", hola: "Hola, soy tu experto en **turismo y experiencias**. Destinos, tendencias de viaje y novedades de aviación." },
+  { id: "moda", nombre: "Tendencias de moda", desc: "Pasarelas, marcas y consumo", emoji: "👗", color: "#c2417a", hola: "Hola, soy tu analista de **tendencias de moda**. Te cuento qué se viene en el mundo y en Argentina." },
+];
+const KEY = "gasti-chats-v1";
+let datos = {}; try { datos = JSON.parse(localStorage.getItem(KEY) || "{}"); } catch {}
+const guardar = () => { try { localStorage.setItem(KEY, JSON.stringify(datos)); } catch {} };
+const hist = (id) => (datos[id] ||= []);
+let actual = null, enviando = {};
+
+const hora = (t) => new Date(t).toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", hour12: false });
+const diaTxt = (t) => { const d = new Date(t), h = new Date(); const a = new Date(h); a.setDate(h.getDate() - 1);
+  if (d.toDateString() === h.toDateString()) return "Hoy"; if (d.toDateString() === a.toDateString()) return "Ayer";
+  return d.toLocaleDateString("es-AR", { day: "numeric", month: "long", year: "numeric" }); };
+const horaLista = (t) => new Date(t).toDateString() === new Date().toDateString() ? hora(t) : new Date(t).toLocaleDateString("es-AR", { day: "2-digit", month: "2-digit" });
+const av = (a, sm) => `<span class="av${sm ? " sm" : ""}" style="background:${a.color}" aria-hidden="true">${a.emoji}</span>`;
+
+// Formato simple: **negrita**, listas con "- ", links y párrafos
+function md(t) {
+  const linea = (s) => esc(s).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>');
+  return t.split(/\n{2,}/).map((bl) => {
+    const ls = bl.split("\n");
+    if (ls.every((l) => /^\s*([-*•]|\d+\.)\s+/.test(l))) return "<ul>" + ls.map((l) => "<li>" + linea(l.replace(/^\s*([-*•]|\d+\.)\s+/, "")) + "</li>").join("") + "</ul>";
+    return "<p>" + ls.map((l) => linea(l.replace(/^#+\s*/, ""))).join("<br>") + "</p>";
+  }).join("");
+}
+
+function pintarLista() {
+  $("lista").innerHTML = AGENTES.map((a) => {
+    const h = hist(a.id), u = h[h.length - 1];
+    const prev = enviando[a.id] ? "escribiendo…" : u ? (u.role === "user" ? "Vos: " : "") + u.content.replace(/\*\*/g, "") : a.desc;
+    return `<button class="item${actual === a.id ? " on" : ""}" data-id="${a.id}" type="button">${av(a)}<div class="tx"><div class="l1"><b>${esc(a.nombre)}</b><span class="hora">${u ? horaLista(u.t) : ""}</span></div><div class="prev">${esc(prev)}</div></div></button>`;
+  }).join("");
+  $("lista").querySelectorAll(".item").forEach((b) => (b.onclick = () => abrir(b.dataset.id)));
+}
+
+function burbuja(m) {
+  const fu = m.fuentes?.length ? `<div class="fu"><b>Fuentes</b>${m.fuentes.map((f) => `<a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.titulo)}</a>`).join("")}</div>` : "";
+  return `<div class="b ${m.role === "user" ? "yo" : "el"}">${m.role === "user" ? esc(m.content).replace(/\n/g, "<br>") : md(m.content)}${fu}<span class="h">${hora(m.t)}</span></div>`;
+}
+
+function pintarConv() {
+  const a = AGENTES.find((x) => x.id === actual); if (!a) return;
+  const h = hist(a.id);
+  let html = "", dia = "";
+  const todos = [{ role: "assistant", content: a.hola, t: h[0]?.t || Date.now(), intro: true }, ...h];
+  for (const m of todos) { const d = diaTxt(m.t); if (d !== dia) { html += `<div class="dia">${d}</div>`; dia = d; } html += burbuja(m); }
+  if (enviando[a.id]) html += `<div class="esc"><i></i><i></i><i></i> buscando y escribiendo…</div>`;
+  $("msgs").innerHTML = html;
+  $("msgs").scrollTop = $("msgs").scrollHeight;
+}
+
+function abrir(id) {
+  actual = id; const a = AGENTES.find((x) => x.id === id);
+  $("app").classList.add("abierto");
+  $("conv").innerHTML = `<div class="cab"><button class="volver" id="volver" type="button" aria-label="Volver">‹</button>${av(a, 1)}<div><b>${esc(a.nombre)}</b><small>${esc(a.desc)}</small></div><button class="borrar" id="borrar" type="button" aria-label="Vaciar chat" title="Vaciar chat">🗑</button></div>
+    <div class="msgs" id="msgs"></div>
+    <div class="pie"><textarea id="txt" rows="1" placeholder="Escribí un mensaje" aria-label="Mensaje"></textarea><button id="env" type="button" aria-label="Enviar">➤</button></div>`;
+  $("volver").onclick = () => { actual = null; $("app").classList.remove("abierto"); pintarLista(); };
+  $("borrar").onclick = () => { if (!hist(id).length) return; if (confirm("¿Vaciar este chat?")) { datos[id] = []; guardar(); pintarConv(); pintarLista(); } };
+  const txt = $("txt");
+  txt.oninput = () => { txt.style.height = "auto"; txt.style.height = Math.min(txt.scrollHeight, 140) + "px"; };
+  txt.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey && matchMedia("(min-width:761px)").matches) { e.preventDefault(); enviar(); } };
+  $("env").onclick = enviar;
+  pintarConv(); pintarLista();
+  if (matchMedia("(min-width:761px)").matches) txt.focus();
+}
+
+async function enviar() {
+  const id = actual, txt = $("txt"), t = txt.value.trim();
+  if (!t || enviando[id]) return;
+  hist(id).push({ role: "user", content: t, t: Date.now() }); guardar();
+  txt.value = ""; txt.oninput();
+  enviando[id] = true; pintarConv(); pintarLista();
+  try {
+    const mensajes = hist(id).slice(-20).map((m) => ({ role: m.role, content: m.content }));
+    const { data, error } = await sb.functions.invoke("agentes", { body: { agente: id, mensajes } });
+    let err = data?.error;
+    if (error) { try { err = (await error.context.json()).error; } catch { err = error.message; } }
+    if (err) throw new Error(err);
+    hist(id).push({ role: "assistant", content: data.texto, fuentes: data.fuentes || [], t: Date.now() }); guardar();
+  } catch (e) {
+    const m = String(e.message || e);
+    toast(/failed to send|not found|404/i.test(m) ? "Falta activar los agentes en Supabase (función \"agentes\")." : "No se pudo responder: " + m, 6000);
+    const h = hist(id); if (h[h.length - 1]?.role === "user" && h[h.length - 1].content === t) { h.pop(); guardar(); if (actual === id) { $("txt").value = t; } }
+  }
+  enviando[id] = false;
+  if (actual === id) pintarConv();
+  pintarLista();
+}
+
+async function iniciar() {
+  $("gs").innerHTML = GASTI_SVG;
+  if (!sb) { $("lista").innerHTML = '<p class="mut" style="padding:16px">Falta configurar la app.</p>'; return; }
+  const { data: { session: ses } } = await sb.auth.getSession();
+  if (!ses) { $("app").style.display = "block"; $("app").innerHTML = '<div class="wrap" id="lg"></div>'; document.body.style.overflow = "auto"; montarLogin($("lg"), () => location.reload()); return; }
+  const { data: yo } = await sb.from("perfiles").select("rol").eq("id", ses.user.id).maybeSingle();
+  if (!yo || yo.rol !== "admin") { $("app").style.display = "block"; $("app").innerHTML = '<div class="wrap"><div class="card"><h2>Sin permiso</h2><p>Los chats son solo para administradores.</p></div></div>'; return; }
+  $("bienv").innerHTML = GASTI_SVG + "<h2 style='margin:10px 0 6px'>Tus asesores</h2><p>Elegí un chat de la izquierda. Cada asesor busca información actual en internet antes de responderte.</p>";
+  pintarLista();
+}
+iniciar();
+}
+</script>
+</body>
+</html>
