@@ -71,18 +71,8 @@ drop policy if exists perfiles_editar on public.perfiles;
 create policy perfiles_editar on public.perfiles for update to authenticated
   using (public.es_admin()) with check (public.es_admin());
 
--- 5) Un gasto siempre queda a nombre de la empresa del empleado
-create or replace function public.empresa_del_gasto() returns trigger
-language plpgsql security definer set search_path = public as $$
-begin
-  if auth.uid() is not null and not public.es_admin() then
-    select empresa_id into new.empresa_id from public.perfiles where id = new.usuario_id;
-  end if;
-  return new;
-end $$;
+-- 5) El empleado elige a qué empresa del grupo corresponde cada gasto
 drop trigger if exists empresa_del_gasto on public.gastos;
-create trigger empresa_del_gasto before insert or update on public.gastos
-  for each row execute function public.empresa_del_gasto();
 
 -- 6) Un empleado desactivado no puede cargar gastos
 drop policy if exists gastos_crear on public.gastos;

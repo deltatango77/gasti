@@ -82,7 +82,7 @@ async function inicio() {
   const urls = {}; const paths = data.filter((g) => g.foto_path).map((g) => g.foto_path);
   if (paths.length) { const { data: s } = await sb.storage.from("tickets").createSignedUrls(paths, 3600); (s || []).forEach((x) => x.signedUrl && (urls[x.path] = x.signedUrl)); }
   $("lista").innerHTML = data.map((g) => `<div class="item">${g.foto_path && urls[g.foto_path] ? `<img class="thumb" src="${esc(urls[g.foto_path])}" data-z="${esc(urls[g.foto_path])}" alt="Ticket">` : '<span class="nt"></span>'}
-    <div>${esc(g.comercio || "Gasto")}<small>${esc(fechaLinda(g.fecha))} · ${esc(g.categoria)}</small>${g.estado === "rechazado" && g.motivo ? `<small style="color:#c0260a">Motivo: ${esc(g.motivo)}</small>` : ""}</div>
+    <div>${esc(g.comercio || "Gasto")}<small>${esc(fechaLinda(g.fecha))} · ${esc(g.categoria)}${g.empresa_id !== perfil.empresa_id ? " · " + esc(empresas.find((x) => x.id === g.empresa_id)?.nombre || "") : ""}</small>${g.estado === "rechazado" && g.motivo ? `<small style="color:#c0260a">Motivo: ${esc(g.motivo)}</small>` : ""}</div>
     <div class="r"><div class="num">${esc(fmt(g.monto, g.moneda))}</div>${badge(g.estado)}${g.estado === "pendiente" ? `<div><button class="btn sm" style="min-height:30px;margin-top:4px" data-del="${esc(g.id)}" data-p="${esc(g.foto_path || "")}">Borrar</button></div>` : ""}</div></div>`).join("");
   $("lista").onclick = async (e) => {
     const z = e.target.closest("[data-z]"); if (z) return zoom(z.dataset.z);
@@ -149,6 +149,7 @@ function formulario(d, aviso = "", url = "") {
    ${aviso ? `<div class="aviso">${esc(aviso)}</div>` : url ? '<div class="aviso" style="background:#e3f5ea;color:#145c33">Listo, revisá que los datos estén bien y guardá.</div>' : ""}
    <div class="grid2"><div><label for="fFecha">Fecha</label><input id="fFecha" type="date" value="${esc(/^\d{4}-\d{2}-\d{2}$/.test(d.fecha || "") ? d.fecha : hoy())}"></div>
    <div><label for="fMonto">Monto total</label><input id="fMonto" inputmode="decimal" value="${d.monto ? esc(String(d.monto).replace(".", ",")) : ""}" placeholder="0,00"></div></div>
+   <label for="fEmp">Empresa a la que corresponde el gasto</label><select id="fEmp">${empresas.map((x) => `<option value="${x.id}"${x.id === (d.empresa_id || perfil.empresa_id) ? " selected" : ""}>${esc(x.nombre)}</option>`).join("")}</select>
    <label for="fCom">Comercio</label><input id="fCom" value="${esc(d.comercio || "")}">
    <div class="grid2"><div><label for="fCat">Categoría</label><select id="fCat">${CATEGORIAS.map((c) => `<option${c === d.categoria ? " selected" : ""}>${c}</option>`).join("")}</select></div>
    <div><label for="fMon">Moneda</label><select id="fMon">${["ARS", "USD", "EUR", "BRL", "CLP", "UYU"].map((m) => `<option${m === (d.moneda || "ARS") ? " selected" : ""}>${m}</option>`).join("")}</select></div></div>
@@ -172,7 +173,7 @@ async function guardar() {
     if (error) { $("fOk").disabled = false; $("fOk").textContent = "Guardar gasto"; return ($("fErr").textContent = "No se pudo subir la foto. Revisá tu conexión y probá de nuevo."); }
   }
   const { error } = await sb.from("gastos").insert({
-    usuario_id: ses.user.id, empresa_id: perfil.empresa_id, fecha: $("fFecha").value || hoy(), monto,
+    usuario_id: ses.user.id, empresa_id: Number($("fEmp").value) || perfil.empresa_id, fecha: $("fFecha").value || hoy(), monto,
     comercio: $("fCom").value.trim(), categoria: $("fCat").value, moneda: $("fMon").value,
     tipo_comprobante: $("fTipo").value.trim(), cuit: $("fCuit").value.trim(), nota: $("fNota").value.trim(), foto_path,
   });
