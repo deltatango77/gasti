@@ -27,3 +27,15 @@ para revisar todo por empresa, empleado y mes, y bajar el Excel para la contador
 En Supabase → Edge Functions → *Deploy a new function* → *Via Editor*, nombre `agentes`, pegar
 `supabase/functions/agentes/index.ts` y *Deploy*. Usa el mismo secreto `ANTHROPIC_API_KEY`. Se entra desde la central (botón 💬 Chats) o en `<link>/chat.html`.
 El historial de cada chat se guarda en el dispositivo.
+
+## App en Google Play (Android)
+
+La app de Google Play es la misma web envuelta como *Trusted Web Activity* (TWA): abre
+`https://gasti-web.vercel.app` a pantalla completa, sin barra del navegador. Cada cambio que se publica
+en la web aparece solo en la app, sin subir versiones nuevas a Play.
+
+- Política de privacidad (la pide Play): `https://gasti-web.vercel.app/privacidad.html`
+  (la sección para borrar la cuenta está en `privacidad.html#borrar`).
+- El paquete Android se genera en pwabuilder.com con este link.
+- Cuando Play Console dé la huella SHA-256 de la clave de firma, se agrega
+  `web/.well-known/assetlinks.json` para que la app se abra sin barra del navegador.
