@@ -31,7 +31,7 @@
 </style>
 </head>
 <body>
-<div class="bar">${GASTI}<div class="sp"><h1 style="font-size:28px">Gasti</h1><div style="font-size:13px;opacity:.9" id="quien">Rendición de gastos</div></div><button id="salir" class="hide" type="button">Salir</button></div>
+<div class="bar">${GASTI}<div class="sp"><h1 style="font-size:28px">Gasti</h1><div style="font-size:13px;opacity:.9" id="quien">Rendición de gastos</div></div><a href="admin.html" id="central" class="hide" style="color:#fff;font-weight:600;border:1px solid rgba(255,255,255,.6);border-radius:10px;padding:7px 12px;text-decoration:none;font-size:14px">Central</a><button id="salir" class="hide" type="button">Salir</button></div>
 <div class="wrap" id="main" style="max-width:640px"><p class="mut">Cargando…</p></div>
 <input type="file" id="cam" accept="image/*" capture="environment" class="hide">
 <input type="file" id="gal" accept="image/*,application/pdf" class="hide">
@@ -57,6 +57,7 @@ async function iniciar() {
   if (!perfil) { main.innerHTML = `<div class="card"><h2>Mail no habilitado</h2><p>Tu mail (${esc(ses.user.email)}) todavía no está habilitado en Gasti. Pedile a administración que te agregue.</p></div>`; return; }
   if (perfil.activo === false) { main.innerHTML = '<div class="card"><h2>Usuario desactivado</h2><p>Hablá con administración.</p></div>'; return; }
   const emp = empresas.find((x) => x.id === perfil.empresa_id);
+  if (perfil.rol === "admin") $("central").classList.remove("hide");
   $("quien").textContent = [perfil.nombre, perfil.cargo, emp && emp.nombre].filter(Boolean).join(" · ");
   inicio();
 }

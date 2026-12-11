@@ -33,4 +33,4 @@ th{font-size:13px;color:var(--mut);font-weight:600}
 .scroll{overflow-x:auto}
 .thumb{width:44px;height:44px;object-fit:cover;border-radius:8px;border:1px solid var(--line);cursor:zoom-in;background:#fff}
 .zoom{position:fixed;inset:0;background:rgba(0,0,0,.85);display:grid;place-items:center;z-index:40;cursor:zoom-out}.zoom img{max-width:94vw;max-height:94vh;background:#fff}
-@media(max-width:600px){.grid2{grid-template-columns:1fr}h1{font-size:28px}}
+@media(max-width:600px){.grid2{grid-template-columns:1fr}h1{font-size:28px}.bar{flex-wrap:wrap}.bar .sp{min-width:55%}}
