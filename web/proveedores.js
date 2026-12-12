@@ -35,14 +35,14 @@ async function cargar() {
   provs = p.data || []; facts = f.data || [];
   const o = await sb.from("ordenes_compra").select("*").order("id", { ascending: false }).limit(2000);
   ocsFalta = !!o.error; ocs = o.data || [];
-  const paths = [...facts.map((x) => x.foto_path), ...ocs.map((x) => x.remito_path)].filter((x) => x && !urls[x]);
+  const paths = [...facts.map((x) => x.foto_path), ...ocs.map((x) => x.remito_path), ...provs.map((x) => x.constancia_path)].filter((x) => x && !urls[x]);
   for (let i = 0; i < paths.length; i += 100) { const { data: s } = await sb.storage.from("tickets").createSignedUrls(paths.slice(i, i + 100), 7200); (s || []).forEach((x) => x.signedUrl && (urls[x.path] = x.signedUrl)); }
 }
 function render() {
   const b = (t, n) => `<button data-t="${t}" class="${tab === t ? "on" : ""}">${n}</button>`;
-  main.innerHTML = `<div class="tabs">${b("facturas", "Facturas a pagar")}${b("compras", "Órdenes de compra")}${b("proveedores", "Proveedores")}</div><div id="tab"></div>`;
+  main.innerHTML = `<div class="tabs">${b("facturas", "Facturas a pagar")}${b("compras", "Órdenes de compra")}${b("proveedores", "Proveedores")}${esAdmin() ? b("arca", "🔌 Conexión ARCA") : ""}</div><div id="tab"></div>`;
   main.querySelector(".tabs").onclick = (e) => { const t = e.target.dataset.t; if (t) { tab = t; render(); } };
-  tab === "facturas" ? vistaFacturas() : tab === "compras" ? vistaCompras() : vistaProveedores();
+  tab === "facturas" ? vistaFacturas() : tab === "compras" ? vistaCompras() : tab === "arca" ? vistaArca() : vistaProveedores();
 }
 
 /* ------------------------------ FACTURAS ------------------------------ */
@@ -183,6 +183,7 @@ function formFactura(d, aviso = "", url = "") {
       const { data, error } = await sb.from("proveedores").insert({ nombre, cuit: $("nvCuit").value.trim() || null, condicion_iva: $("nvIva").value.trim() || null, cbu: esCbu ? cbu : null, alias: !esCbu && cbu ? cbu : null }).select().single();
       if (error) return ($("fErr").textContent = "No se pudo crear el proveedor: " + (/duplicate|unique/i.test(error.message) ? "ya existe uno con ese CUIT." : error.message));
       provs.push(data); proveedor_id = data.id;
+      if (data.cuit) arcaFn({ modo: "consultar", cuit: data.cuit, proveedor_id: data.id }).then((r) => r.estado === "problema" && toast("⚠️ " + data.nombre + " tiene problemas en ARCA: " + r.motivo, 7000));
     }
     if (!proveedor_id) return ($("fErr").textContent = "Elegí el proveedor.");
     $("fOk").disabled = true;
@@ -202,18 +203,92 @@ function vistaProveedores() {
   const fila = (p) => { const ab = facts.filter((f) => f.proveedor_id === p.id && ["pendiente", "aprobada"].includes(f.estado)); return { p, ab, deuda: sumaPorMon(ab, saldo), nAb: ab.length }; };
   const l = provs.map(fila).sort((a, b) => b.nAb - a.nAb || a.p.nombre.localeCompare(b.p.nombre));
   T.innerHTML = `${edita ? `<div class="card" style="margin-bottom:16px"><h2 style="font-size:20px">Agregar proveedor</h2>
-    <div class="grid2"><div><label for="aNom">Razón social</label><input id="aNom"></div><div><label for="aCuit">CUIT</label><input id="aCuit" placeholder="30-12345678-9"></div>
+    <div class="grid2"><div><label for="aNom">Razón social</label><input id="aNom"></div><div><label for="aCuit">CUIT</label><div style="display:flex;gap:6px"><input id="aCuit" placeholder="30-12345678-9"><button class="btn sm" id="aArca" type="button" style="white-space:nowrap">🔎 Buscar en ARCA</button></div></div>
     <div><label for="aIva">Condición IVA</label><select id="aIva"><option>Responsable Inscripto</option><option>Monotributo</option><option>Exento</option><option>Consumidor final</option></select></div><div><label for="aCbu">CBU</label><input id="aCbu" inputmode="numeric"></div>
     <div><label for="aAli">Alias</label><input id="aAli"></div><div><label for="aCon">Contacto (nombre, mail o teléfono)</label><input id="aCon"></div></div>
-    <div style="margin-top:12px"><button class="btn pri" id="aOk" type="button">Agregar</button></div><p class="err" id="aErr"></p></div>` : ""}
-   ${l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Proveedor</th><th>CUIT</th><th>Para pagar</th><th>Contacto</th><th class="num">Facturas abiertas</th><th class="num">Saldo</th></tr></thead><tbody>
-   ${l.map(({ p, deuda, nAb }) => `<tr data-p="${p.id}"><td><b>${esc(p.nombre)}</b><div class="mut">${esc(p.condicion_iva || "")}</div></td><td>${esc(p.cuit || "")}</td><td>${p.cbu ? "CBU " + esc(p.cbu) : ""}${p.alias ? `<div>Alias ${esc(p.alias)}</div>` : ""}</td><td>${esc(p.contacto || "")}</td><td class="num">${nAb}</td><td class="num"><b>${esc(deuda)}</b></td></tr>`).join("")}
+    <div id="aRes"></div><div style="margin-top:12px"><button class="btn pri" id="aOk" type="button">Agregar</button></div><p class="err" id="aErr"></p></div>` : ""}
+   ${l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Proveedor</th><th>CUIT</th><th>Para pagar</th><th>Contacto</th><th>ARCA</th><th class="num">Facturas abiertas</th><th class="num">Saldo</th></tr></thead><tbody>
+   ${l.map(({ p, deuda, nAb }) => `<tr data-p="${p.id}"><td><b>${esc(p.nombre)}</b><div class="mut">${esc(p.condicion_iva || "")}</div></td><td>${esc(p.cuit || "")}</td><td>${p.cbu ? "CBU " + esc(p.cbu) : ""}${p.alias ? `<div>Alias ${esc(p.alias)}</div>` : ""}</td><td>${esc(p.contacto || "")}</td><td class="wide">${chipArca(p)}<div class="acc" style="justify-content:flex-start;margin-top:4px">${p.constancia_path && urls[p.constancia_path] ? `<a class="btn sm" href="${esc(urls[p.constancia_path])}" target="_blank" rel="noopener">📄 Constancia</a>` : ""}${edita && p.cuit ? `<button class="btn sm" data-arca="${p.id}" type="button">🔄 Consultar</button>` : ""}${esAdmin() && p.arca_estado === "problema" ? `<button class="btn sm" data-exc="${p.id}" type="button">${p.arca_forzado_motivo ? "Quitar excepción" : "Autorizar excepción"}</button>` : ""}</div></td><td class="num">${nAb}</td><td class="num"><b>${esc(deuda)}</b></td></tr>`).join("")}
    </tbody></table></div>` : '<p class="mut">Todavía no hay proveedores. Se crean solos al escanear una factura, o agregalos acá.</p>'}`;
-  if (edita) $("aOk").onclick = async () => {
+  T.querySelector("tbody")?.addEventListener("click", async (e) => {
+    const c = e.target.closest("[data-arca]");
+    if (c) { const p = provs.find((x) => x.id === Number(c.dataset.arca)); c.disabled = true; c.textContent = "Consultando…"; const r = await arcaFn({ modo: "consultar", cuit: p.cuit, proveedor_id: p.id }); toast(textoArca(r), 6000); await cargar(); return vistaProveedores(); }
+    const x = e.target.closest("[data-exc]"); if (!x) return;
+    const p = provs.find((y) => y.id === Number(x.dataset.exc));
+    if (p.arca_forzado_motivo) { const { error } = await sb.from("proveedores").update({ arca_forzado_motivo: null }).eq("id", p.id); if (error) return toast(error.message); toast("Excepción quitada."); await cargar(); return vistaProveedores(); }
+    if (x.nextElementSibling?.classList.contains("rech")) return;
+    const d = document.createElement("div"); d.className = "rech"; d.innerHTML = '<input placeholder="Motivo de la excepción (queda registrado)"><button class="btn sm pri" type="button">Autorizar</button>'; x.after(d); d.querySelector("input").focus();
+    d.querySelector("button").onclick = async () => { const { error } = await sb.from("proveedores").update({ arca_forzado_motivo: d.querySelector("input").value.trim() }).eq("id", p.id); if (error) return toast(error.message.replace(/^.*?: /, ""), 5000); toast("Excepción autorizada y registrada."); await cargar(); vistaProveedores(); };
+  });
+  if (!edita) return;
+  let previa = null;
+  $("aArca").onclick = async () => {
+    const cuit = $("aCuit").value.trim(); if (!cuit) return ($("aErr").textContent = "Poné el CUIT.");
+    $("aArca").disabled = true; $("aArca").textContent = "Buscando…"; $("aErr").textContent = "";
+    previa = await arcaFn({ modo: "consultar", cuit });
+    $("aArca").disabled = false; $("aArca").textContent = "🔎 Buscar en ARCA";
+    const d = previa.datos;
+    if (d?.razon_social && !$("aNom").value.trim()) $("aNom").value = d.razon_social;
+    if (d?.condicion_iva) { const o = [...$("aIva").options].find((x) => x.text.startsWith(d.condicion_iva.split(" ")[0])); if (o) $("aIva").value = o.value; }
+    $("aRes").innerHTML = `<div class="aviso${previa.estado === "ok" ? " ok" : previa.estado === "error" ? "" : " mal"}" style="margin-top:12px">${previa.estado === "ok" ? "✅ ARCA: sin observaciones." : previa.estado === "problema" ? "⛔ Con problemas en ARCA: " + esc(previa.motivo) + ". Se puede agregar, pero no se le van a poder emitir órdenes de compra ni de pago." : "⚠️ " + esc(previa.motivo)}${d ? `<div style="margin-top:6px;font-size:14px">${esc([d.razon_social, d.condicion_iva + (d.monotributo ? " " + d.monotributo : ""), d.domicilio].filter(Boolean).join(" · "))}${d.actividades?.length ? "<br>Actividad: " + esc(d.actividades[0].nombre) : ""}</div>` : ""}</div>`;
+  };
+  $("aOk").onclick = async () => {
     const nombre = $("aNom").value.trim(); if (!nombre) return ($("aErr").textContent = "Poné la razón social.");
-    const { error } = await sb.from("proveedores").insert({ nombre, cuit: $("aCuit").value.trim() || null, condicion_iva: $("aIva").value, cbu: $("aCbu").value.trim() || null, alias: $("aAli").value.trim() || null, contacto: $("aCon").value.trim() || null });
-    if (error) return ($("aErr").textContent = /duplicate|unique/i.test(error.message) ? "Ya existe un proveedor con ese CUIT." : "No se pudo guardar: " + error.message);
-    toast("Proveedor agregado."); await cargar(); vistaProveedores();
+    const cuit = $("aCuit").value.trim() || null;
+    $("aOk").disabled = true;
+    const { data, error } = await sb.from("proveedores").insert({ nombre, cuit, condicion_iva: $("aIva").value, cbu: $("aCbu").value.trim() || null, alias: $("aAli").value.trim() || null, contacto: $("aCon").value.trim() || null }).select().single();
+    if (error) { $("aOk").disabled = false; return ($("aErr").textContent = /duplicate|unique/i.test(error.message) ? "Ya existe un proveedor con ese CUIT." : "No se pudo guardar: " + error.message); }
+    if (cuit) { $("aOk").textContent = "Guardando la constancia…"; const r = await arcaFn({ modo: "consultar", cuit, proveedor_id: data.id }); toast("Proveedor agregado. " + textoArca(r), 6000); } else toast("Proveedor agregado.");
+    await cargar(); vistaProveedores();
+  };
+}
+
+/* ------------------------------ ARCA ------------------------------ */
+async function arcaFn(body) {
+  try { const { data, error } = await sb.functions.invoke("arca", { body }); if (error) throw error; return data; }
+  catch { return { estado: "error", motivo: "No se pudo conectar con la función arca de Supabase (¿está desplegada?)." }; }
+}
+const textoArca = (r) => r.estado === "ok" ? "✅ ARCA sin observaciones, constancia guardada." : r.estado === "problema" ? "⛔ Con problemas en ARCA: " + r.motivo : "⚠️ " + r.motivo;
+const chipArca = (p) => p.arca_estado === "ok" ? `<span class="badge b-aprobado">✓ ARCA OK</span><div class="mut">${esc(new Date(p.arca_fecha).toLocaleDateString("es-AR"))}</div>`
+  : p.arca_estado === "problema" ? `<span class="badge b-rechazado">Con problemas en ARCA</span><div class="venc">${esc(p.arca_motivo || "")}</div>${p.arca_forzado_motivo ? `<div class="mut">Excepción del admin: ${esc(p.arca_forzado_motivo)}</div>` : ""}`
+  : '<span class="mut">Sin consultar</span>';
+const bloqueado = (id) => { const p = provDe(id); return p.arca_estado === "problema" && !p.arca_forzado_motivo; };
+
+async function vistaArca() {
+  const T = $("tab");
+  T.innerHTML = '<div class="leyendo"><span class="spin"></span>Viendo la conexión con ARCA…</div>';
+  const st = await arcaFn({ modo: "estado" });
+  if (st.estado === "error") { T.innerHTML = `<div class="card"><h2>Falta un paso</h2><p>${esc(st.motivo)}</p><p>Hay que correr <b>supabase/arca.sql</b> y crear la función <b>arca</b> en Supabase.</p></div>`; return; }
+  const paso = (n, ok, t, c) => `<div class="paso${ok ? " ok" : ""}"><div class="pn">${ok ? "✓" : n}</div><div style="flex:1"><b>${t}</b>${c}</div></div>`;
+  T.innerHTML = `<div class="card" style="max-width:820px"><h2 style="font-size:22px">Conexión de Gasti con ARCA</h2>
+   <p class="mut">Sirve para traer la constancia de inscripción de cada proveedor con solo poner el CUIT. ${st.tiene_cert ? `<b>Estado: conectado</b> (${st.entorno === "homologacion" ? "ambiente de prueba" : "producción"}, CUIT ${esc(st.cuit)}, certificado vence el ${esc(new Date(st.cert_vence).toLocaleDateString("es-AR"))}).` : "<b>Estado: sin conectar.</b>"}</p>
+   ${paso(1, st.tiene_csr, "Generar el pedido de certificado", `<div class="grid2" style="margin-top:6px"><div><label for="kCuit">CUIT con el que entrás a ARCA</label><input id="kCuit" value="${esc(st.cuit)}" placeholder="20-12345678-9"></div><div><label for="kOrg">Nombre (empresa o persona)</label><input id="kOrg" placeholder="Grupo Cibus"></div>
+     <div><label for="kAli">Nombre del certificado</label><input id="kAli" value="${esc(st.alias || "gasti")}"></div><div><label for="kEnt">Ambiente</label><select id="kEnt"><option value="produccion"${st.entorno !== "homologacion" ? " selected" : ""}>Producción (datos reales)</option><option value="homologacion"${st.entorno === "homologacion" ? " selected" : ""}>Prueba (homologación)</option></select></div></div>
+     <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn pri sm" id="kGen" type="button">${st.tiene_csr ? "Generar uno nuevo" : "Generar pedido"}</button>${st.csr ? '<button class="btn sm" id="kBaj" type="button">⬇️ Bajar gasti.csr</button>' : ""}</div>
+     <p class="mut">La clave privada se crea y se guarda adentro de Supabase. No sale de ahí ni la tenés que copiar en ningún lado.</p>`)}
+   ${paso(2, st.tiene_cert, "Subir el pedido a ARCA y bajar el certificado", `<div class="mut">En ARCA, entrá con tu clave fiscal a <b>Administración de Certificados Digitales</b>, agregá un alias "${esc(st.alias || "gasti")}", subí el archivo <b>gasti.csr</b> y descargá el certificado (.crt). Después, en <b>Administrador de Relaciones de Clave Fiscal</b>, agregá el servicio <b>Consulta de Padrón Constancia de Inscripción</b> (ws_sr_constancia_inscripcion) y elegí como representante ese certificado. Te guío paso a paso en el chat.</div>`)}
+   ${paso(3, st.tiene_cert, "Subir acá el certificado de ARCA", `<div style="margin-top:6px"><input type="file" id="kCrt" accept=".crt,.pem,.cer,.txt" style="min-height:0"></div>`)}
+   ${paso(4, false, "Probar con un CUIT", `<div class="rech"><input id="kPru" placeholder="CUIT a consultar"><button class="btn sm" id="kOk" type="button">Consultar</button></div><div id="kRes"></div>`)}
+   <p class="err" id="kErr"></p></div>`;
+  const err = (t) => ($("kErr").textContent = t);
+  const bajar = (txt) => { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([txt], { type: "application/pkcs10" })); a.download = "gasti.csr"; document.body.appendChild(a); a.click(); a.remove(); };
+  if ($("kBaj")) $("kBaj").onclick = () => bajar(st.csr);
+  $("kGen").onclick = async () => {
+    if (st.tiene_cert && $("kGen").dataset.ok !== "1") { $("kGen").dataset.ok = "1"; $("kGen").textContent = "¿Seguro? El certificado actual deja de servir"; return; }
+    $("kGen").disabled = true; $("kGen").textContent = "Generando…";
+    const r = await arcaFn({ modo: "preparar", cuit: $("kCuit").value, organizacion: $("kOrg").value.trim() || "Gasti", alias: $("kAli").value.trim(), entorno: $("kEnt").value });
+    if (!r.csr) { $("kGen").disabled = false; $("kGen").textContent = "Generar pedido"; return err(r.error || r.motivo || "No se pudo generar."); }
+    bajar(r.csr); toast("Listo: se bajó gasti.csr. Ahora subilo en ARCA.", 5000); vistaArca();
+  };
+  $("kCrt").onchange = async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    const r = await arcaFn({ modo: "certificado", pem: await f.text() });
+    if (!r.ok) return err(r.error || r.motivo || "No se pudo guardar el certificado.");
+    toast("Certificado guardado. ¡Gasti ya está conectado con ARCA!", 5000); vistaArca();
+  };
+  $("kOk").onclick = async () => {
+    $("kOk").disabled = true; const r = await arcaFn({ modo: "consultar", cuit: $("kPru").value }); $("kOk").disabled = false;
+    $("kRes").innerHTML = `<div class="aviso${r.estado === "ok" ? " ok" : r.estado === "problema" ? " mal" : ""}" style="margin-top:8px">${esc(textoArca(r).replace(", constancia guardada", ""))}${r.datos ? `<div style="font-size:14px;margin-top:4px">${esc([r.datos.razon_social, r.datos.condicion_iva, r.datos.domicilio].filter(Boolean).join(" · "))}</div>` : ""}</div>`;
   };
 }
 
@@ -248,7 +323,7 @@ function formOC() {
   const T = $("tab");
   T.innerHTML = `<div class="card" style="max-width:860px"><h2 style="font-size:22px">Nueva orden de compra</h2>
    <div class="grid2"><div><label for="nEmp">Empresa que compra</label><select id="nEmp">${emps.map((e) => `<option value="${e.id}"${String(e.id) === FO.empresa ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div>
-   <div><label for="nProv">Proveedor</label><select id="nProv"><option value="">Elegí…</option>${provs.map((p) => `<option value="${p.id}">${esc(p.nombre)}${p.cuit ? " · " + esc(p.cuit) : ""}</option>`).join("")}</select></div>
+   <div><label for="nProv">Proveedor</label><select id="nProv"><option value="">Elegí…</option>${provs.map((p) => `<option value="${p.id}"${bloqueado(p.id) ? " disabled" : ""}>${esc(p.nombre)}${p.cuit ? " · " + esc(p.cuit) : ""}${bloqueado(p.id) ? " · ⛔ con problemas en ARCA" : ""}</option>`).join("")}</select></div>
    <div><label for="nEnt">Fecha de entrega</label><input id="nEnt" type="date"></div><div><label for="nMon">Moneda</label><select id="nMon"><option>ARS</option><option>USD</option></select></div></div>
    <label>Ítems</label><div class="scroll"><table class="items"><thead><tr><th>Descripción</th><th style="width:90px">Cantidad</th><th style="width:140px">Precio unitario</th><th class="num" style="width:130px">Subtotal</th><th style="width:40px"></th></tr></thead><tbody id="nIt"></tbody></table></div>
    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px"><button class="btn sm" id="nMas" type="button">+ Agregar ítem</button><b id="nTot" style="font-size:20px"></b></div>
@@ -300,6 +375,7 @@ function detalleOC(oc) {
    ${paso(5, "Pago", oc.estado === "pagada" ? `<div class="mut">Pagada${fac ? " · " + esc(fmt(fac.pagado, fac.moneda)) : ""}</div>`
      : oc.op_numero && fac && pp ? `<div class="rech"><input id="dPago" inputmode="decimal" value="${esc(String(saldo(fac)).replace(".", ","))}"><input id="dRef" placeholder="Referencia / N° de transferencia"><button class="btn pri sm" data-pag type="button">Registrar pago</button></div>${Number(fac.pagado) ? `<div class="mut">Ya pagado ${esc(fmt(fac.pagado, fac.moneda))}, saldo ${esc(fmt(saldo(fac), fac.moneda))}</div>` : ""}`
      : '<div class="mut">Después de la orden de pago.</div>', oc.estado === "pagada")}
+   ${bloqueado(oc.proveedor_id) && !oc.op_numero ? `<div class="aviso mal" style="margin-top:12px">⛔ Este proveedor tiene problemas en ARCA (${esc(provDe(oc.proveedor_id).arca_motivo || "")}). No se le puede emitir la orden de pago hasta resolverlo o que el admin autorice una excepción.</div>` : ""}
    ${pp && ["emitida", "remito"].includes(oc.estado) ? '<div style="margin-top:14px;text-align:right"><button class="btn sm" data-anu type="button">Anular orden</button></div>' : ""}
    </div><p class="err" id="dErr"></p></div>`;
   document.body.appendChild(ov);
