@@ -1,4 +1,5 @@
-// Función "leer-ticket": recibe la foto de un ticket y devuelve sus datos leídos por Claude.
+// Función "leer-ticket": lee tickets (foto o voz), resúmenes de tarjeta, busca cotizaciones
+// y responde preguntas sobre los gastos que el usuario tiene permiso de ver.
 // Se despliega en Supabase > Edge Functions. Necesita el secreto ANTHROPIC_API_KEY.
 // Opcional: el secreto MODELO para elegir el modelo (por defecto claude-opus-5-5).
 import Anthropic from "npm:@anthropic-ai/sdk";
@@ -17,16 +18,20 @@ const CATEGORIAS = ["Comida", "Transporte", "Alojamiento", "Combustible", "Peaje
 const esquema = {
   type: "object",
   additionalProperties: false,
-  required: ["es_comprobante", "fecha", "comercio", "cuit", "tipo_comprobante", "categoria", "monto", "moneda", "legible", "observaciones"],
+  required: ["es_comprobante", "fecha", "comercio", "cuit", "tipo_comprobante", "nro_comprobante", "iva", "categoria", "monto", "moneda", "empresa", "nota", "legible", "observaciones"],
   properties: {
     es_comprobante: { type: "boolean", description: "true si la imagen es un ticket, factura o comprobante de pago" },
     fecha: { type: "string", description: "Fecha del comprobante en formato AAAA-MM-DD, o vacío si no se lee" },
     comercio: { type: "string", description: "Nombre del comercio o razón social" },
     cuit: { type: "string", description: "CUIT del emisor si aparece, o vacío" },
-    tipo_comprobante: { type: "string", description: "Ej: Factura A, Factura B, Factura C, Ticket, Recibo, o vacío" },
+    tipo_comprobante: { type: "string", description: "Uno de: Factura A, Factura B, Factura C, Ticket, Ticket factura A, Ticket factura B, Recibo, o vacío" },
+    nro_comprobante: { type: "string", description: "Punto de venta y número, formato 0001-00012345, o vacío" },
+    iva: { type: "number", description: "Monto total de IVA discriminado (sumando todas las alícuotas). 0 si no está discriminado (Factura B/C o ticket común)" },
     categoria: { type: "string", enum: CATEGORIAS },
     monto: { type: "number", description: "TOTAL final pagado (no subtotal, no propina sugerida). 0 si no se lee" },
     moneda: { type: "string", description: "Código ISO, ej ARS, USD" },
+    empresa: { type: "string", description: "Empresa del grupo a la que corresponde el gasto (exactamente uno de los nombres dados), o vacío" },
+    nota: { type: "string", description: "Motivo o detalle breve del gasto (ej: almuerzo con cliente), o vacío" },
     legible: { type: "boolean", description: "false si la foto es borrosa o falta el total" },
     observaciones: { type: "string", description: "Aviso breve en español si algo no se pudo leer bien, o vacío" },
   },
@@ -44,14 +49,40 @@ Deno.serve(async (req) => {
   const { data: u, error: ue } = await sb.auth.getUser();
   if (ue || !u?.user) return json({ error: "Tenés que iniciar sesión" }, 401);
 
-  let body: { imagen?: string; tipo?: string };
+  let body: { modo?: string; imagen?: string; imagenes?: string[]; tipo?: string; texto?: string; empresas?: string[]; moneda?: string; fecha?: string; casa?: string; pregunta?: string };
   try { body = await req.json(); } catch { return json({ error: "Pedido inválido" }, 400); }
+  if (body.modo === "cotizacion") return cotizacion(body);
+  if (body.modo === "serie") return serie(body);
+  if (body.modo === "resumen") return conClaude(() => resumen(body));
+  if (body.modo === "pregunta") return conClaude(() => pregunta(body, sb));
   const imagen = body.imagen ?? "";
+  const texto = String(body.texto ?? "").slice(0, 2000).trim();
+  const empresas = (Array.isArray(body.empresas) ? body.empresas : []).map((x) => String(x).slice(0, 80)).slice(0, 20);
   const tipo = ["image/jpeg", "image/png", "image/webp"].includes(body.tipo ?? "") ? body.tipo! : "image/jpeg";
-  if (!imagen || imagen.length > 8_000_000) return json({ error: "Falta la imagen o es muy grande" }, 400);
+  if (!texto && (!imagen || imagen.length > 8_000_000)) return json({ error: "Falta la imagen o es muy grande" }, 400);
 
   const client = new Anthropic({ apiKey: Deno.env.get("ANTHROPIC_API_KEY") });
-  const hoy = new Date().toISOString().slice(0, 10);
+  const hoy = new Date().toLocaleDateString("sv-SE", { timeZone: "America/Argentina/Buenos_Aires" });
+  const dias = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"][new Date(hoy + "T12:00:00").getDay()];
+  const listaEmp = empresas.length ? `Empresas del grupo: ${empresas.join(", ")}. ` : "";
+  const contenido = texto
+    ? [{ type: "text", text:
+        `Un empleado argentino dictó por voz este gasto (hoy es ${dias} ${hoy}): "${texto.replace(/"/g, "'")}". ` +
+        `Completá los datos. es_comprobante = true y legible = true si dijo al menos el monto. Fechas relativas ("ayer", "el lunes") convertilas a AAAA-MM-DD; si no dice fecha, usá hoy. ` +
+        `Moneda ARS salvo que diga dólares (USD), euros, reales, etc. "Lucas" o "luca" = mil pesos. ${listaEmp}` +
+        `En empresa poné exactamente el nombre de la lista si la menciona (aunque la diga incompleta o mal pronunciada), si no vacío. ` +
+        `En comercio el lugar si lo dice; si no, una descripción corta (ej: "Almuerzo"). En nota el motivo. CUIT, comprobante, número e IVA vacíos/0 salvo que los diga. ` +
+        `Categorías: ${CATEGORIAS.join(", ")}. Si falta algo importante, avisalo en observaciones en una frase.` }]
+    : [
+        { type: "image", source: { type: "base64", media_type: tipo, data: imagen } },
+        { type: "text", text:
+          `Leé este comprobante argentino de un gasto de un empleado (hoy es ${hoy}). ` +
+          `Extraé los datos pedidos. El monto es el TOTAL final. Si la fecha tiene formato DD/MM/AA, convertila a AAAA-MM-DD. ` +
+          `Datos fiscales: el CUIT es el del EMISOR (11 dígitos, formato 30-12345678-9), no el del cliente. La letra (A, B o C) suele estar en un recuadro arriba al centro. ` +
+          `El IVA solo se informa si está discriminado en el comprobante. ${listaEmp}` +
+          `Si la factura está a nombre de una de esas empresas, ponela en empresa; si no, vacío. Nota vacía. ` +
+          `Categorías: ${CATEGORIAS.join(", ")}. Si no estás seguro de un dato, dejalo vacío y avisalo en observaciones.` },
+      ];
   try {
     const r = await client.messages.create({
       model: (Deno.env.get("MODELO") || "claude-opus-5-5").trim(),
@@ -59,13 +90,7 @@ Deno.serve(async (req) => {
       output_config: { effort: "low", format: { type: "json_schema", schema: esquema } },
       messages: [{
         role: "user",
-        content: [
-          { type: "image", source: { type: "base64", media_type: tipo, data: imagen } },
-          { type: "text", text:
-            `Leé este comprobante argentino de un gasto de un empleado (hoy es ${hoy}). ` +
-            `Extraé los datos pedidos. El monto es el TOTAL final. Si la fecha tiene formato DD/MM/AA, convertila a AAAA-MM-DD. ` +
-            `Categorías: ${CATEGORIAS.join(", ")}. Si no estás seguro de un dato, dejalo vacío y avisalo en observaciones.` },
-        ],
+        content: contenido,
       }],
     } as any);
     if (r.stop_reason === "refusal") return json({ error: "No se pudo leer este comprobante" }, 422);
@@ -85,3 +110,130 @@ Deno.serve(async (req) => {
     return json({ error: st + ": " + msg.slice(0, 300) + ayuda }, 502);
   }
 });
+
+/* ---------------- Cotización del día (sin IA) ---------------- */
+async function traer(url: string) {
+  const r = await fetch(url, { headers: { Accept: "application/json" } });
+  if (!r.ok) throw new Error(url + " " + r.status);
+  return await r.json();
+}
+async function cotizacion(b: { moneda?: string; fecha?: string; casa?: string }) {
+  const moneda = String(b.moneda || "USD").toUpperCase();
+  const casa = ["oficial", "blue", "bolsa", "contadoconliqui", "tarjeta", "mayorista"].includes(b.casa || "") ? b.casa! : "oficial";
+  const hoy = new Date().toLocaleDateString("sv-SE", { timeZone: "America/Argentina/Buenos_Aires" });
+  const fecha = /^\d{4}-\d{2}-\d{2}$/.test(b.fecha || "") && b.fecha! <= hoy ? b.fecha! : hoy;
+  try {
+    if (moneda === "USD") {
+      if (fecha < hoy) {
+        try {
+          const d = await traer(`https://api.argentinadatos.com/v1/cotizaciones/dolares/${casa}/${fecha.replaceAll("-", "/")}`);
+          const v = Number(Array.isArray(d) ? d[0]?.venta : d?.venta);
+          if (v > 0) return json({ cotizacion: v, fuente: `Dólar ${casa} del ${fecha}` });
+        } catch (_) { /* si no hay dato de ese día, uso el de hoy */ }
+      }
+      const d = await traer(`https://dolarapi.com/v1/dolares/${casa}`);
+      return json({ cotizacion: Number(d.venta), fuente: `Dólar ${casa} de hoy` });
+    }
+    if (!["EUR", "BRL", "CLP", "UYU"].includes(moneda)) return json({ error: "Moneda sin cotización automática" }, 400);
+    const d = await traer(`https://dolarapi.com/v1/cotizaciones/${moneda.toLowerCase()}`);
+    return json({ cotizacion: Number(d.venta), fuente: `${moneda} oficial de hoy` });
+  } catch (e) {
+    console.error(e);
+    return json({ error: "No se pudo obtener la cotización. Cargala a mano." }, 502);
+  }
+}
+
+/* ---------------- Ayudas para Claude ---------------- */
+const modelo = () => (Deno.env.get("MODELO") || "claude-opus-5-5").trim();
+const cliente = () => new Anthropic({ apiKey: Deno.env.get("ANTHROPIC_API_KEY") });
+async function conClaude(f: () => Promise<Response>) {
+  try { return await f(); } catch (e: any) {
+    console.error(e);
+    const msg = e?.error?.error?.message || e?.message || String(e);
+    return json({ error: (e?.status ? "Claude " + e.status + ": " : "") + msg.slice(0, 300) }, 502);
+  }
+}
+const textoDe = (r: any) => r.content.filter((b: any) => b.type === "text").map((b: any) => b.text).join("");
+
+/* ---------------- Resumen de tarjeta corporativa ---------------- */
+const esquemaResumen = {
+  type: "object", additionalProperties: false, required: ["periodo", "consumos"],
+  properties: {
+    periodo: { type: "string", description: "Mes del resumen AAAA-MM (el del cierre), o vacío" },
+    consumos: { type: "array", items: {
+      type: "object", additionalProperties: false, required: ["fecha", "comercio", "monto", "moneda", "titular"],
+      properties: {
+        fecha: { type: "string", description: "AAAA-MM-DD" },
+        comercio: { type: "string" },
+        monto: { type: "number", description: "Importe del consumo (positivo). Cuotas: el importe de la cuota" },
+        moneda: { type: "string", description: "ARS o USD" },
+        titular: { type: "string", description: "Nombre del titular o adicional de la tarjeta si el resumen lo separa, o vacío" },
+      } } },
+  },
+};
+async function resumen(b: { imagenes?: string[]; texto?: string }) {
+  const imgs = (b.imagenes || []).filter((x) => typeof x === "string" && x.length < 8_000_000).slice(0, 6);
+  const texto = String(b.texto || "").slice(0, 150_000);
+  if (!imgs.length && !texto) return json({ error: "Falta el resumen" }, 400);
+  const pedido = "Este es un resumen de tarjeta de crédito corporativa argentina. Listá TODOS los consumos (compras). " +
+    "No incluyas pagos, saldos anteriores, intereses, impuestos (IVA, sellos, percepciones), comisiones ni cargos del banco. " +
+    "Fechas en AAAA-MM-DD (si el año no figura, deducilo del período del resumen).";
+  const content: any[] = imgs.map((data) => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data } }));
+  content.push({ type: "text", text: texto ? pedido + "\n\nContenido del archivo:\n" + texto : pedido });
+  const r: any = await cliente().messages.create({
+    model: modelo(), max_tokens: 16000,
+    output_config: { effort: "low", format: { type: "json_schema", schema: esquemaResumen } },
+    messages: [{ role: "user", content }],
+  } as any);
+  if (r.stop_reason === "refusal") return json({ error: "No se pudo leer el resumen" }, 422);
+  return json({ datos: JSON.parse(textoDe(r)) });
+}
+
+/* ---------------- Preguntas sobre los gastos ---------------- */
+// Usa la sesión del usuario: Supabase solo devuelve lo que su nivel le permite ver.
+async function pregunta(b: { pregunta?: string }, sb: any) {
+  const q = String(b.pregunta || "").slice(0, 500).trim();
+  if (!q) return json({ error: "Falta la pregunta" }, 400);
+  const desde = new Date(Date.now() - 400 * 864e5).toISOString().slice(0, 10);
+  const [g, p, e, v, m] = await Promise.all([
+    sb.from("gastos").select("fecha,empresa_id,usuario_id,comercio,categoria,monto,moneda,monto_ars,estado,km,viaje_id,medio_pago").gte("fecha", desde).order("fecha").limit(6000),
+    sb.from("perfiles").select("id,nombre,cargo"),
+    sb.from("empresas").select("id,nombre"),
+    sb.from("viajes").select("id,nombre"),
+    sb.from("movimientos").select("usuario_id,tipo,fecha,monto"),
+  ]);
+  if (g.error) return json({ error: "No se pudieron leer los gastos" }, 500);
+  const per = Object.fromEntries((p.data || []).map((x: any) => [x.id, x.nombre]));
+  const emp = Object.fromEntries((e.data || []).map((x: any) => [x.id, x.nombre]));
+  const via = Object.fromEntries((v.data || []).map((x: any) => [x.id, x.nombre]));
+  const filas = (g.data || []).map((x: any) => [x.fecha, emp[x.empresa_id] || "", per[x.usuario_id] || "", (x.comercio || "").replace(/[;\n]/g, " "), x.categoria, x.monto, x.moneda, x.monto_ars ?? "", x.estado, x.medio_pago, x.km ?? "", via[x.viaje_id] || ""].join(";"));
+  const movs = (m.data || []).map((x: any) => [x.fecha, per[x.usuario_id] || "", x.tipo, x.monto].join(";"));
+  const hoy = new Date().toLocaleDateString("sv-SE", { timeZone: "America/Argentina/Buenos_Aires" });
+  const r: any = await cliente().messages.create({
+    model: modelo(), max_tokens: 3000,
+    output_config: { effort: "low" },
+    system: "Sos Gasti, el asistente de rendición de gastos de un grupo de empresas argentinas. Respondés en español rioplatense, breve y claro, con montos en formato $ 1.234.567. " +
+      "Usá SOLO los datos que te paso (son los que esta persona tiene permiso de ver). Si la respuesta no está en los datos, decilo. Sumá en pesos usando monto_ars (los rechazados no cuentan salvo que pregunten por ellos). No inventes.",
+    messages: [{ role: "user", content:
+      `Hoy es ${hoy}. Pregunta: ${q}\n\n` +
+      `GASTOS (fecha;empresa;empleado;comercio;categoria;monto;moneda;monto_ars;estado;medio_pago;km;viaje):\n${filas.join("\n") || "(ninguno)"}\n\n` +
+      `ANTICIPOS/REINTEGROS/DEVOLUCIONES (fecha;empleado;tipo;monto):\n${movs.join("\n") || "(ninguno)"}` }],
+  } as any);
+  if (r.stop_reason === "refusal") return json({ error: "No puedo responder eso" }, 422);
+  return json({ respuesta: textoDe(r), filas: filas.length });
+}
+
+/* Serie histórica del dólar (para ver totales en dólares) */
+async function serie(b: { casa?: string }) {
+  const casa = ["oficial", "blue", "bolsa", "contadoconliqui", "tarjeta", "mayorista"].includes(b.casa || "") ? b.casa! : "oficial";
+  try {
+    const d = await traer(`https://api.argentinadatos.com/v1/cotizaciones/dolares/${casa}`);
+    const out = (Array.isArray(d) ? d : []).filter((x: any) => x?.fecha && Number(x.venta) > 0).map((x: any) => ({ f: String(x.fecha).slice(0, 10), v: Number(x.venta) })).slice(-900);
+    try { const h = await traer(`https://dolarapi.com/v1/dolares/${casa}`); out.push({ f: new Date().toLocaleDateString("sv-SE", { timeZone: "America/Argentina/Buenos_Aires" }), v: Number(h.venta) }); } catch (_) { /* sin dato de hoy */ }
+    out.sort((x: any, y: any) => x.f.localeCompare(y.f));
+    return json({ casa, serie: out });
+  } catch (e) {
+    console.error(e);
+    return json({ error: "No se pudo obtener la serie del dólar" }, 502);
+  }
+}

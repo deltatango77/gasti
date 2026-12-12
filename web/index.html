@@ -42,7 +42,7 @@
 {
 document.querySelector('.bar').innerHTML = document.querySelector('.bar').innerHTML.replace('${GASTI}', GASTI_SVG);
 const main = $("main");
-let ses = null, perfil = null, empresas = [], foto = null;
+let ses = null, perfil = null, empresas = [], foto = null, editando = null, valorKm = 0, topes = [], casaDolar = "oficial", viajes = [];
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 
@@ -54,10 +54,14 @@ async function iniciar() {
   if (necesitaClave(ses)) return crearClave(main, async () => { const r = await sb.auth.getSession(); ses = r.data.session; iniciar(); });
   const [p, e] = await Promise.all([sb.from("perfiles").select("*").eq("id", ses.user.id).maybeSingle(), sb.from("empresas").select("*").order("nombre")]);
   perfil = p.data; empresas = e.data || [];
+  const [aj, tp] = await Promise.all([sb.from("ajustes").select("*"), sb.from("topes").select("*")]);
+  valorKm = Number((aj.data || []).find((x) => x.clave === "valor_km")?.valor) || 0; topes = tp.data || [];
+  casaDolar = (aj.data || []).find((x) => x.clave === "tipo_dolar")?.valor || "oficial";
+  await cargarViajes();
   if (!perfil) { main.innerHTML = `<div class="card"><h2>Mail no habilitado</h2><p>Tu mail (${esc(ses.user.email)}) todavía no está habilitado en Gasti. Pedile a administración que te agregue.</p></div>`; return; }
   if (perfil.activo === false) { main.innerHTML = '<div class="card"><h2>Usuario desactivado</h2><p>Hablá con administración.</p></div>'; return; }
   const emp = empresas.find((x) => x.id === perfil.empresa_id);
-  if (perfil.rol === "admin") $("central").classList.remove("hide");
+  if (perfil.rol && perfil.rol !== "empleado") $("central").classList.remove("hide");
   $("quien").textContent = [perfil.nombre, perfil.cargo, emp && emp.nombre].filter(Boolean).join(" · ");
   inicio();
 }
@@ -66,26 +70,46 @@ const ICAM = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-
 const IGAL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/></svg>';
 
 async function inicio() {
-  main.innerHTML = `<div class="tot"><span>Tus gastos de este mes</span><b id="tMes">…</b></div>
+  const nom = (perfil.nombre || "").split(" ")[0];
+  main.innerHTML = `<div class="hola">${GASTI_SVG}<div class="globo">¡Hola${nom ? " " + esc(nom) : ""}! ¿Qué gasto cargamos hoy? Sacale una foto al ticket o dictámelo.</div></div>
+   <div class="tot"><span>Tus gastos de este mes</span><b id="tMes">…</b></div>
    <div class="hero"><button class="btn pri" id="bCam" type="button">${ICAM}Escanear ticket</button><button class="btn" id="bGal" type="button">${IGAL}Subir foto o PDF</button></div>
-   <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" id="bMan" type="button">Cargar un gasto sin foto</button></div>
+   <button class="btn voz" id="bVoz" type="button">🎤 Dictar un gasto</button>
+   <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" id="bMan" type="button">Cargar un gasto sin foto</button><button class="btn sm" id="bKm" type="button">🚗 Cargar kilómetros</button></div>
+   <div id="saldo"></div><div id="notis"></div><div id="avisos"></div>
    <h2 style="margin-top:22px">Mis gastos</h2><div id="lista"><p class="mut">Cargando…</p></div>`;
   $("bCam").onclick = () => $("cam").click();
   $("bGal").onclick = () => $("gal").click();
-  $("bMan").onclick = () => { foto = null; formulario({}); };
+  $("bMan").onclick = () => { foto = null; editando = null; formulario({}); };
+  $("bKm").onclick = () => { foto = null; editando = null; formKm({}); };
+  $("bVoz").onclick = () => { foto = null; editando = null; dictar(); };
+  sb.from("avisos").select("*").eq("usuario_id", ses.user.id).eq("leido", false).order("creado", { ascending: false }).limit(10).then(({ data: av }) => {
+    if (!av || !av.length || !$("notis")) return;
+    $("notis").innerHTML = av.map((a) => `<div class="noti"><span>🔔 ${esc(a.texto)}</span><button class="btn sm" data-av="${a.id}" type="button">Entendido</button></div>`).join("");
+    $("notis").onclick = async (e) => { const b = e.target.closest("[data-av]"); if (!b) return; b.closest(".noti").remove(); await sb.from("avisos").update({ leido: true }).eq("id", Number(b.dataset.av)); };
+  });
+  $("bCam").onclick = () => { editando = null; $("cam").click(); };
+  $("bGal").onclick = () => { editando = null; $("gal").click(); };
   const { data, error } = await sb.from("gastos").select("*").eq("usuario_id", ses.user.id).order("fecha", { ascending: false }).order("creado", { ascending: false }).limit(80);
   if (error) { $("lista").innerHTML = '<p class="err">No se pudieron cargar tus gastos.</p>'; return; }
   const mes = mesActual(), delMes = data.filter((g) => (g.fecha || "").startsWith(mes) && g.estado !== "rechazado");
   const t = {}; delMes.forEach((g) => (t[g.moneda] = (t[g.moneda] || 0) + Number(g.monto)));
-  $("tMes").textContent = Object.keys(t).length ? Object.entries(t).map(([m, v]) => fmt(v, m)).join(" + ") : fmt(0);
+  $("tMes").textContent = Object.keys(t).length ? Object.entries(t).sort((a) => (a[0] === "ARS" ? -1 : 1)).map(([m, v]) => fmt(v, m)).join(" + ") : fmt(0);
+  mostrarSaldo();
+  misGastos = data;
+  const revisar = data.filter((g) => g.estado === "observado" || g.estado === "rechazado");
+  if (revisar.length) $("avisos").innerHTML = `<div class="card" style="background:#ede7f6;margin-top:16px"><b>Administración te pide revisar ${revisar.length === 1 ? "1 gasto" : revisar.length + " gastos"}</b>
+    ${revisar.map((g) => `<div class="item" style="border-color:#d1c4e9;grid-template-columns:minmax(0,1fr) auto"><div>${esc(g.comercio || "Gasto")} · ${esc(fmt(g.monto, g.moneda))}<small>${esc(fechaLinda(g.fecha))} · ${badge(g.estado)}</small>${g.motivo ? `<small style="color:#5e35b1">Motivo: ${esc(g.motivo)}</small>` : ""}</div><button class="btn sm pri" data-ed="${esc(g.id)}" type="button">Corregir</button></div>`).join("")}</div>`;
+  $("avisos").onclick = (e) => { const b = e.target.closest("[data-ed]"); if (b) corregir(b.dataset.ed); };
   if (!data.length) { $("lista").innerHTML = '<p class="mut">Todavía no cargaste gastos. Tocá "Escanear ticket" y sacale una foto al comprobante.</p>'; return; }
   const urls = {}; const paths = data.filter((g) => g.foto_path).map((g) => g.foto_path);
   if (paths.length) { const { data: s } = await sb.storage.from("tickets").createSignedUrls(paths, 3600); (s || []).forEach((x) => x.signedUrl && (urls[x.path] = x.signedUrl)); }
   $("lista").innerHTML = data.map((g) => `<div class="item">${g.foto_path && urls[g.foto_path] ? `<img class="thumb" src="${esc(urls[g.foto_path])}" data-z="${esc(urls[g.foto_path])}" alt="Ticket">` : '<span class="nt"></span>'}
-    <div>${esc(g.comercio || "Gasto")}<small>${esc(fechaLinda(g.fecha))} · ${esc(g.categoria)}${g.empresa_id !== perfil.empresa_id ? " · " + esc(empresas.find((x) => x.id === g.empresa_id)?.nombre || "") : ""}</small>${g.estado === "rechazado" && g.motivo ? `<small style="color:#c0260a">Motivo: ${esc(g.motivo)}</small>` : ""}</div>
-    <div class="r"><div class="num">${esc(fmt(g.monto, g.moneda))}</div>${badge(g.estado)}${g.estado === "pendiente" ? `<div><button class="btn sm" style="min-height:30px;margin-top:4px" data-del="${esc(g.id)}" data-p="${esc(g.foto_path || "")}">Borrar</button></div>` : ""}</div></div>`).join("");
+    <div>${esc(g.comercio || "Gasto")}<small>${esc(fechaLinda(g.fecha))} · ${esc(g.categoria)}${g.empresa_id !== perfil.empresa_id ? " · " + esc(empresas.find((x) => x.id === g.empresa_id)?.nombre || "") : ""}</small>${(g.estado === "rechazado" || g.estado === "observado") && g.motivo ? `<small style="color:#c0260a">Motivo: ${esc(g.motivo)}</small>` : ""}</div>
+    <div class="r"><div class="num">${esc(fmt(g.monto, g.moneda))}</div>${badge(g.estado)}${g.estado === "observado" || g.estado === "rechazado" ? `<div><button class="btn sm" style="min-height:30px;margin-top:4px" data-ed="${esc(g.id)}">Corregir</button></div>` : ""}${g.estado === "pendiente" ? `<div><button class="btn sm" style="min-height:30px;margin-top:4px" data-del="${esc(g.id)}" data-p="${esc(g.foto_path || "")}">Borrar</button></div>` : ""}</div></div>`).join("");
   $("lista").onclick = async (e) => {
     const z = e.target.closest("[data-z]"); if (z) return zoom(z.dataset.z);
+    const ce = e.target.closest("[data-ed]"); if (ce) return corregir(ce.dataset.ed);
     const d = e.target.closest("[data-del]"); if (!d) return;
     if (d.dataset.ok !== "1") { d.dataset.ok = "1"; d.textContent = "¿Seguro?"; return; }
     const { error } = await sb.from("gastos").delete().eq("id", d.dataset.del);
@@ -93,6 +117,24 @@ async function inicio() {
     if (d.dataset.p) sb.storage.from("tickets").remove([d.dataset.p]);
     toast("Gasto borrado."); inicio();
   };
+}
+
+let misGastos = [];
+/* Cuenta corriente: anticipos y reintegros recibidos menos lo gastado con plata propia o anticipo */
+async function mostrarSaldo() {
+  const [m, g] = await Promise.all([sb.from("movimientos").select("tipo,monto").eq("usuario_id", ses.user.id), sb.from("gastos").select("monto_ars,medio_pago,estado").eq("usuario_id", ses.user.id).neq("estado", "rechazado").neq("medio_pago", "tarjeta")]);
+  if (m.error || !(m.data || []).length || !$("saldo")) return;
+  const recibido = m.data.reduce((a, x) => a + (x.tipo === "devolucion" ? -1 : 1) * Number(x.monto), 0);
+  const gastado = (g.data || []).reduce((a, x) => a + Number(x.monto_ars || 0), 0), saldo = Math.round((recibido - gastado) * 100) / 100;
+  $("saldo").innerHTML = `<div class="card saldo"><span>${saldo > 0 ? "Anticipo sin rendir (tenés que rendir o devolver)" : saldo < 0 ? "La empresa te tiene que reintegrar" : "Tu cuenta está en cero"}</span><b>${esc(fmt(Math.abs(saldo)))}</b><small class="mut">Recibiste ${esc(fmt(recibido))} · Rendiste ${esc(fmt(gastado))}</small></div>`;
+}
+/* Corregir un gasto que administración observó o rechazó */
+async function corregir(id) {
+  const g = misGastos.find((x) => x.id === id); if (!g) return;
+  editando = g; foto = null; let url = "";
+  if (g.categoria === "Kilometraje") return formKm(g, g.motivo ? "Motivo de administración: " + g.motivo : "");
+  if (g.foto_path) { const { data } = await sb.storage.from("tickets").createSignedUrl(g.foto_path, 3600); url = data?.signedUrl || ""; }
+  formulario(g, g.motivo ? "Motivo de administración: " + g.motivo : "Revisá los datos y reenvialo.", url);
 }
 
 /* ---- foto tipo escáner: achica, pasa a grises y sube el contraste ---- */
@@ -129,9 +171,9 @@ async function nuevaFoto(f) {
   main.innerHTML = `<img class="prev" src="${url}" alt="Ticket escaneado"><div class="leyendo" id="ley"><span class="spin"></span>Gasti está leyendo el ticket…</div>`;
   let datos = {}, aviso = "";
   try {
-    const { data, error } = await sb.functions.invoke("leer-ticket", { body: { imagen: await aBase64(foto), tipo: "image/jpeg" } });
+    const { data, error } = await sb.functions.invoke("leer-ticket", { body: { imagen: await aBase64(foto), tipo: "image/jpeg", empresas: empresas.map((x) => x.nombre) } });
     if (error || !data?.datos) throw error || new Error("sin datos");
-    datos = data.datos;
+    datos = conEmpresa(data.datos);
     if (!datos.es_comprobante) aviso = "Esto no parece un comprobante. Revisá la foto o completá los datos a mano.";
     else if (!datos.legible || datos.observaciones) aviso = datos.observaciones || "Algunos datos no se leyeron bien. Revisalos antes de guardar.";
   } catch (e) {
@@ -139,12 +181,101 @@ async function nuevaFoto(f) {
     try { const r = e && e.context; if (r && typeof r.status === "number") { det = "código " + r.status; try { const j = await r.clone().json(); if (j && (j.error || j.msg || j.message)) det += ": " + (j.error || j.msg || j.message); } catch {} } else if (e && e.message) det = e.message; } catch {}
     aviso = "No pude leer el ticket automáticamente. Completá los datos a mano." + (det ? " (Detalle para soporte: " + det + ")" : "");
   }
+  if (editando) { const base = { ...editando }; for (const k of ["fecha", "comercio", "cuit", "tipo_comprobante", "nro_comprobante", "iva", "categoria", "monto", "moneda", "empresa_id"]) if (datos[k]) base[k] = datos[k]; datos = base; }
   formulario(datos, aviso, url);
 }
 $("cam").onchange = (e) => { nuevaFoto(e.target.files[0]); e.target.value = ""; };
 $("gal").onchange = (e) => { nuevaFoto(e.target.files[0]); e.target.value = ""; };
 
+let dupOk = false, topeOk = false;
+const numero = (v) => { let t = String(v || "").trim().replace(/[^\d.,]/g, ""); if (t.includes(",")) t = t.replace(/\./g, "").replace(",", "."); else if (/^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, ""); return Number(t) || 0; };
+/* Topes: si el empleado tiene uno propio para esa categoría y período, manda ese; si no, el general */
+async function revisarTope(categoria, fecha, monto) {
+  const mios = topes.filter((t) => (!t.categoria || t.categoria === categoria) && (!t.usuario_id || t.usuario_id === ses.user.id));
+  const aplican = mios.filter((t) => t.usuario_id || !mios.some((o) => o.usuario_id && o.periodo === t.periodo && (o.categoria || "") === (t.categoria || "")));
+  if (!aplican.length) return "";
+  const mes = fecha.slice(0, 7), [y, m] = mes.split("-").map(Number);
+  const { data } = await sb.from("gastos").select("id,fecha,monto,monto_ars,categoria,estado,moneda").eq("usuario_id", ses.user.id).gte("fecha", mes + "-01").lte("fecha", mes + "-" + new Date(y, m, 0).getDate());
+  const otros = (data || []).filter((g) => g.estado !== "rechazado" && (!editando || g.id !== editando.id));
+  for (const t of aplican) {
+    const suma = otros.filter((g) => (!t.categoria || g.categoria === t.categoria) && (t.periodo === "mes" || g.fecha === fecha)).reduce((a, g) => a + Number(g.monto_ars ?? (g.moneda === "ARS" ? g.monto : 0)), 0) + monto;
+    if (suma > Number(t.monto)) return `⚠️ Con este gasto llegás a <b>${esc(fmt(suma))}</b> en ${esc(t.categoria || "gastos")} ${t.periodo === "dia" ? "en el día" : "en el mes"}, y el tope es <b>${esc(fmt(t.monto))}</b>. Administración lo va a ver marcado. Si igual corresponde, tocá <b>Guardar igual</b> y explicá el motivo en la nota.`;
+  }
+  return "";
+}
+/* La IA devuelve el nombre de la empresa: lo paso a su número */
+function conEmpresa(d) {
+  const n = String(d.empresa || "").toLowerCase().trim();
+  const e = n && empresas.find((x) => x.nombre.toLowerCase() === n || x.nombre.toLowerCase().includes(n) || n.includes(x.nombre.toLowerCase().split(" ").pop()));
+  return e ? { ...d, empresa_id: e.id } : d;
+}
+/* Cargar un gasto hablando: el navegador pasa la voz a texto y Gasti completa el formulario */
+function dictar() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  main.innerHTML = `<h2>🎤 Dictá el gasto</h2>
+   <p class="mut">Decí qué fue, cuánto, para qué empresa y cuándo. Por ejemplo: <i>"Almuerzo con un cliente en La Parolaccia, 45 mil pesos, para Domus Airways, ayer"</i>.</p>
+   ${SR ? '<button class="btn mic" id="vMic" type="button" aria-label="Hablar">🎤</button><p class="mut" id="vEst" style="text-align:center">Tocá el micrófono y hablá</p>' : '<div class="aviso">Tocá el cuadro de abajo y usá el <b>micrófono del teclado</b> 🎤 para dictar.</div>'}
+   <label for="vTxt">Lo que dijiste (podés corregirlo)</label><textarea id="vTxt" rows="4" placeholder="Ej: taxi al aeropuerto 12 mil pesos Viatana hoy"></textarea>
+   <div style="display:flex;gap:8px;margin-top:16px"><button class="btn pri" id="vOk" style="flex:1">Completar el gasto</button><button class="btn" id="vNo">Cancelar</button></div><p class="err" id="vErr"></p>`;
+  let rec = null, base = "", oyendo = false;
+  const parar = () => { oyendo = false; try { rec && rec.stop(); } catch {} if ($("vMic")) { $("vMic").classList.remove("on"); $("vEst").textContent = "Tocá el micrófono para seguir hablando"; } };
+  if (SR) {
+    $("vMic").onclick = () => {
+      if (oyendo) return parar();
+      rec = new SR(); rec.lang = "es-AR"; rec.interimResults = true; rec.continuous = true;
+      base = $("vTxt").value ? $("vTxt").value.trim() + " " : "";
+      rec.onresult = (e) => { let fin = "", tmp = ""; for (let i = 0; i < e.results.length; i++) (e.results[i].isFinal ? (fin += e.results[i][0].transcript) : (tmp += e.results[i][0].transcript)); $("vTxt").value = (base + fin + tmp).trim(); };
+      rec.onerror = (e) => { parar(); if (e.error === "not-allowed" || e.error === "service-not-allowed") $("vEst").innerHTML = "No tengo permiso para el micrófono. Usá el <b>micrófono del teclado</b> en el cuadro de abajo."; };
+      rec.onend = () => { if (oyendo) parar(); };
+      try { rec.start(); oyendo = true; $("vMic").classList.add("on"); $("vEst").textContent = "Te escucho… tocá de nuevo para terminar"; } catch { parar(); }
+    };
+  }
+  $("vNo").onclick = () => { parar(); inicio(); };
+  $("vOk").onclick = async () => {
+    parar();
+    const texto = $("vTxt").value.trim(); if (!texto) return ($("vErr").textContent = "Primero decí o escribí el gasto.");
+    main.innerHTML = '<div class="leyendo"><span class="spin"></span>Gasti está armando el gasto…</div>';
+    try {
+      const { data, error } = await sb.functions.invoke("leer-ticket", { body: { texto, empresas: empresas.map((x) => x.nombre) } });
+      if (error || !data?.datos) throw error || new Error("sin datos");
+      const d = conEmpresa(data.datos); d.nota = d.nota || texto;
+      formulario(d, d.observaciones || "Revisá que esté todo bien y guardá. Si tenés el ticket, después podés sumarle la foto.");
+    } catch (e) {
+      formulario({ nota: texto }, "No pude completar el gasto solo (puede que falte actualizar la función en Supabase). Completalo a mano: te dejé lo que dijiste en la nota.");
+    }
+  };
+}
+/* Kilometraje: km × valor por km que fija la central */
+function formKm(d, aviso = "") {
+  dupOk = false; topeOk = false;
+  main.innerHTML = `<h2>🚗 Kilometraje</h2>${aviso ? `<div class="aviso">${esc(aviso)}</div>` : ""}
+   ${valorKm ? `<p class="mut">Se paga ${esc(fmt(valorKm))} por kilómetro.</p>` : '<div class="aviso">La central todavía no fijó el valor por kilómetro. Podés cargarlo igual y administración lo completa.</div>'}
+   <div class="grid2"><div><label for="kFecha">Fecha</label><input id="kFecha" type="date" value="${esc(d.fecha || hoy())}"></div>
+   <div><label for="kKm">Kilómetros recorridos</label><input id="kKm" inputmode="decimal" value="${d.km ? esc(String(d.km).replace(".", ",")) : ""}" placeholder="0"></div></div>
+   <label for="kEmp">Empresa a la que corresponde</label><select id="kEmp">${empresas.map((x) => `<option value="${x.id}"${x.id === (d.empresa_id || perfil.empresa_id) ? " selected" : ""}>${esc(x.nombre)}</option>`).join("")}</select>
+   <label for="kViaje">Viaje (opcional)</label><select id="kViaje">${opViajes(d.viaje_id)}</select>
+   <label for="kNota">Recorrido y motivo</label><textarea id="kNota" placeholder="Ej: Oficina → cliente en Pilar, ida y vuelta">${esc(d.nota || "")}</textarea>
+   <div class="tot" style="margin-top:14px"><span>Total a reintegrar</span><b id="kTot">${esc(fmt(0))}</b></div>
+   <div style="display:flex;gap:8px;margin-top:16px"><button class="btn pri" id="kOk" style="flex:1">${editando ? "Reenviar a administración" : "Guardar"}</button><button class="btn" id="kNo">Cancelar</button></div><p class="err" id="kErr"></p>`;
+  const calc = () => { const t = Math.round(numero($("kKm").value) * valorKm * 100) / 100; $("kTot").textContent = fmt(t); return t; };
+  $("kKm").oninput = calc; calc(); activarViaje("kViaje");
+  $("kNo").onclick = () => { editando = null; inicio(); };
+  $("kOk").onclick = async () => {
+    const km = numero($("kKm").value), monto = calc();
+    if (!km) return ($("kErr").textContent = "Poné los kilómetros.");
+    if (!$("kNota").value.trim()) return ($("kErr").textContent = "Contá el recorrido (de dónde a dónde y para qué).");
+    $("kOk").disabled = true;
+    if (!topeOk && monto) { const msg = await revisarTope("Kilometraje", $("kFecha").value || hoy(), monto); if (msg) { topeOk = true; $("kOk").disabled = false; $("kOk").textContent = "Guardar igual"; return ($("kErr").innerHTML = msg); } }
+    const datos = { empresa_id: Number($("kEmp").value), fecha: $("kFecha").value || hoy(), km, monto: monto || 0.01, comercio: "Kilometraje", categoria: "Kilometraje", moneda: "ARS", medio_pago: "propio", viaje_id: Number($("kViaje").value) || null, nota: $("kNota").value.trim() };
+    const ed = editando;
+    const { error } = ed ? await sb.from("gastos").update(datos).eq("id", ed.id) : await sb.from("gastos").insert({ ...datos, usuario_id: ses.user.id });
+    if (error) { $("kOk").disabled = false; return ($("kErr").textContent = "No se pudo guardar: " + error.message); }
+    editando = null; toast(ed ? "¡Reenviado a administración!" : "¡Kilometraje enviado a la central!"); inicio();
+  };
+}
+const normCom = (x) => String(x || "").toLowerCase().normalize("NFD").replace(/[^a-z0-9]/g, "");
 function formulario(d, aviso = "", url = "") {
+  dupOk = false; topeOk = false;
   main.innerHTML = `${url ? `<img class="prev" src="${url}" alt="Ticket escaneado">` : ""}
    ${aviso ? `<div class="aviso">${esc(aviso)}</div>` : url ? '<div class="aviso" style="background:#e3f5ea;color:#145c33">Listo, revisá que los datos estén bien y guardá.</div>' : ""}
    <div class="grid2"><div><label for="fFecha">Fecha</label><input id="fFecha" type="date" value="${esc(/^\d{4}-\d{2}-\d{2}$/.test(d.fecha || "") ? d.fecha : hoy())}"></div>
@@ -155,30 +286,89 @@ function formulario(d, aviso = "", url = "") {
    <div><label for="fMon">Moneda</label><select id="fMon">${["ARS", "USD", "EUR", "BRL", "CLP", "UYU"].map((m) => `<option${m === (d.moneda || "ARS") ? " selected" : ""}>${m}</option>`).join("")}</select></div></div>
    <div class="grid2"><div><label for="fTipo">Comprobante</label><input id="fTipo" value="${esc(d.tipo_comprobante || "")}" placeholder="Factura B, Ticket…"></div>
    <div><label for="fCuit">CUIT del comercio</label><input id="fCuit" inputmode="numeric" value="${esc(d.cuit || "")}"></div></div>
+   <div class="grid2"><div><label for="fIva">IVA discriminado (si es Factura A)</label><input id="fIva" inputmode="decimal" value="${d.iva ? esc(String(d.iva).replace(".", ",")) : ""}" placeholder="0,00"></div>
+   <div><label for="fNro">Nº de comprobante</label><input id="fNro" value="${esc(d.nro_comprobante || "")}" placeholder="0001-00012345"></div></div>
+   <div id="cotBox" class="cot hide"><div class="grid2"><div><label for="fCot">Cotización (pesos por 1 <span id="cotMon"></span>)</label><input id="fCot" inputmode="decimal" value="${d.cotizacion ? esc(String(d.cotizacion).replace(".", ",")) : ""}"></div><div><label>En pesos</label><div class="enars" id="enArs">—</div></div></div><p class="mut" id="cotFte" style="margin:4px 0 0"></p></div>
+   <div class="grid2"><div><label for="fPago">¿Cómo lo pagaste?</label><select id="fPago">${Object.entries(MEDIOS).map(([k, v]) => `<option value="${k}"${k === (d.medio_pago || "propio") ? " selected" : ""}>${v}</option>`).join("")}</select></div>
+   <div><label for="fViaje">Viaje (opcional)</label><select id="fViaje">${opViajes(d.viaje_id)}</select></div></div>
    <label for="fNota">Nota (opcional)</label><textarea id="fNota" placeholder="Ej: almuerzo con cliente, viaje a Rosario">${esc(d.nota || "")}</textarea>
-   <div style="display:flex;gap:8px;margin-top:16px"><button class="btn pri" id="fOk" style="flex:1">Guardar gasto</button><button class="btn" id="fNo">Cancelar</button></div><p class="err" id="fErr"></p>`;
-  $("fNo").onclick = () => { foto = null; inicio(); };
+   ${editando ? '<div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap"><button class="btn sm" id="fCam" type="button">Sacar otra foto</button><button class="btn sm" id="fGal" type="button">Subir otra foto o PDF</button></div>' : ""}
+   <div style="display:flex;gap:8px;margin-top:16px"><button class="btn pri" id="fOk" style="flex:1">${editando ? "Reenviar a administración" : "Guardar gasto"}</button><button class="btn" id="fNo">Cancelar</button></div><p class="err" id="fErr"></p>`;
+  $("fNo").onclick = () => { foto = null; editando = null; inicio(); };
+  if (editando) { $("fCam").onclick = () => $("cam").click(); $("fGal").onclick = () => $("gal").click(); }
   $("fOk").onclick = guardar;
+  activarViaje("fViaje");
+  const recalc = () => { const m = numero($("fMonto").value), c = numero($("fCot").value); $("enArs").textContent = m && c ? fmt(Math.round(m * c * 100) / 100) : "—"; };
+  const buscar = async () => {
+    const mon = $("fMon").value; $("cotBox").classList.toggle("hide", mon === "ARS"); $("cotMon").textContent = mon; if (mon === "ARS") return;
+    $("cotFte").textContent = "Buscando la cotización…";
+    const { data, error } = await sb.functions.invoke("leer-ticket", { body: { modo: "cotizacion", moneda: mon, fecha: $("fFecha").value, casa: casaDolar } });
+    if (error || !data?.cotizacion) { $("cotFte").textContent = "No pude traer la cotización: cargala a mano."; return recalc(); }
+    $("fCot").value = String(data.cotizacion).replace(".", ","); $("cotFte").textContent = "Fuente: " + data.fuente + ". Podés corregirla."; recalc();
+  };
+  $("fMon").onchange = buscar; $("fFecha").addEventListener("change", () => $("fMon").value !== "ARS" && buscar());
+  $("fMonto").addEventListener("input", recalc); $("fCot").oninput = recalc;
+  if ($("fMon").value !== "ARS") { $("cotBox").classList.remove("hide"); $("cotMon").textContent = $("fMon").value; if (!numero($("fCot").value)) buscar(); else recalc(); }
+}
+const MEDIOS = { propio: "Con mi plata (me lo reintegran)", anticipo: "Con un anticipo que me dieron", tarjeta: "Con la tarjeta corporativa" };
+async function cargarViajes() { const { data } = await sb.from("viajes").select("*").eq("usuario_id", ses.user.id).order("creado", { ascending: false }); viajes = data || []; }
+const opViajes = (sel) => '<option value="">Ninguno</option>' + viajes.map((v) => `<option value="${v.id}"${Number(sel) === v.id ? " selected" : ""}>${esc(v.nombre)}</option>`).join("") + '<option value="nuevo">➕ Nuevo viaje…</option>';
+function activarViaje(id) {
+  const s = $(id); let prev = s.value;
+  s.onchange = async () => {
+    if (s.value !== "nuevo") return (prev = s.value);
+    const box = document.createElement("div"); box.className = "rech"; box.innerHTML = '<input placeholder="Nombre del viaje (ej: Córdoba feria marzo)" aria-label="Nombre del viaje"><button class="btn sm pri" type="button">Crear</button>';
+    s.after(box); s.value = prev; const inp = box.querySelector("input"); inp.focus();
+    const crear = async () => {
+      const nombre = inp.value.trim(); if (!nombre) return;
+      const { data, error } = await sb.from("viajes").insert({ nombre, usuario_id: ses.user.id }).select().single();
+      if (error) return toast("No se pudo crear el viaje: " + error.message);
+      viajes.unshift(data); s.innerHTML = opViajes(data.id); prev = String(data.id); box.remove(); toast("Viaje creado.");
+    };
+    box.querySelector("button").onclick = crear; inp.onkeydown = (k) => { if (k.key === "Enter") crear(); };
+  };
 }
 
 async function guardar() {
-  const monto = Number(String($("fMonto").value).replace(/\./g, "").replace(",", ".").replace(/[^\d.]/g, ""));
+  const monto = numero($("fMonto").value);
   if (!monto || monto <= 0) return ($("fErr").textContent = "Poné el monto total del ticket.");
   if (!$("fCom").value.trim()) return ($("fErr").textContent = "Poné el nombre del comercio.");
   $("fOk").disabled = true; $("fOk").textContent = "Guardando…";
+  if (!dupOk) {
+    const { data: dup } = await sb.from("gastos").select("id,comercio,estado").eq("usuario_id", ses.user.id).eq("fecha", $("fFecha").value || hoy()).eq("monto", monto);
+    const c = normCom($("fCom").value), igual = (dup || []).filter((x) => (!editando || x.id !== editando.id) && x.estado !== "rechazado" && (() => { const o = normCom(x.comercio); return !o || !c || o === c || o.includes(c) || c.includes(o) || o.slice(0, 5) === c.slice(0, 5); })());
+    if (igual.length) {
+      dupOk = true; $("fOk").disabled = false; $("fOk").textContent = "Guardar igual";
+      return ($("fErr").innerHTML = "⚠️ Ya cargaste un gasto de <b>" + esc(igual[0].comercio || "ese comercio") + "</b> con la misma fecha y el mismo monto. ¿No es el mismo ticket? Si es otro gasto, tocá <b>Guardar igual</b>.");
+    }
+  }
+  const cot = $("fMon").value === "ARS" ? null : numero($("fCot").value) || null;
+  if ($("fMon").value !== "ARS" && !cot) { $("fOk").disabled = false; $("fOk").textContent = "Guardar gasto"; return ($("fErr").textContent = "Falta la cotización para pasarlo a pesos."); }
+  if (!topeOk) {
+    const msg = await revisarTope($("fCat").value, $("fFecha").value || hoy(), cot ? monto * cot : monto);
+    if (msg) { topeOk = true; $("fOk").disabled = false; $("fOk").textContent = "Guardar igual"; return ($("fErr").innerHTML = msg); }
+  }
   let foto_path = null;
   if (foto) {
     foto_path = ses.user.id + "/" + crypto.randomUUID() + ".jpg";
     const { error } = await sb.storage.from("tickets").upload(foto_path, foto, { contentType: "image/jpeg" });
     if (error) { $("fOk").disabled = false; $("fOk").textContent = "Guardar gasto"; return ($("fErr").textContent = "No se pudo subir la foto. Revisá tu conexión y probá de nuevo."); }
   }
-  const { error } = await sb.from("gastos").insert({
-    usuario_id: ses.user.id, empresa_id: Number($("fEmp").value) || perfil.empresa_id, fecha: $("fFecha").value || hoy(), monto,
+  const datos = {
+    empresa_id: Number($("fEmp").value) || perfil.empresa_id, fecha: $("fFecha").value || hoy(), monto,
     comercio: $("fCom").value.trim(), categoria: $("fCat").value, moneda: $("fMon").value,
-    tipo_comprobante: $("fTipo").value.trim(), cuit: $("fCuit").value.trim(), nota: $("fNota").value.trim(), foto_path,
-  });
+    tipo_comprobante: $("fTipo").value.trim(), cuit: $("fCuit").value.trim(), nota: $("fNota").value.trim(),
+    iva: numero($("fIva").value) || null, nro_comprobante: $("fNro").value.trim() || null,
+    cotizacion: cot, medio_pago: $("fPago").value, viaje_id: Number($("fViaje").value) || null,
+  };
+  const ed = editando;
+  const { error } = ed
+    ? await sb.from("gastos").update({ ...datos, foto_path: foto_path || ed.foto_path }).eq("id", ed.id)
+    : await sb.from("gastos").insert({ ...datos, usuario_id: ses.user.id, foto_path });
   if (error) { if (foto_path) sb.storage.from("tickets").remove([foto_path]); $("fOk").disabled = false; $("fOk").textContent = "Guardar gasto"; return ($("fErr").textContent = "No se pudo guardar: " + error.message); }
-  foto = null; toast("¡Gasto enviado a la central!"); inicio();
+  if (ed && foto_path && ed.foto_path) sb.storage.from("tickets").remove([ed.foto_path]);
+  foto = null; editando = null;
+  toast(ed ? "¡Gasto reenviado a administración!" : "¡Gasto enviado a la central!"); inicio();
 }
 
 $("salir").onclick = async () => { await sb.auth.signOut(); location.reload(); };

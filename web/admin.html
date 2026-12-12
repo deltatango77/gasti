@@ -24,6 +24,15 @@
 .selbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}
 td input[type=checkbox]{width:20px;height:20px;min-height:0}
 .rech{display:flex;gap:6px;margin-top:6px}.rech input{min-height:36px;font-size:14px}
+.prevx{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:30;display:flex;justify-content:center;align-items:flex-start;padding:20px 10px;overflow:auto}
+.prevbox{background:#fff;border-radius:16px;width:min(1200px,100%);padding:16px;display:flex;flex-direction:column;gap:10px;max-height:calc(100vh - 40px)}
+.prevtop,.prevbot{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.prevtabs{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px}
+.prevtabs button{flex:none;font:600 14px "Instrument Sans";min-height:38px;padding:0 14px;border-radius:10px 10px 0 0;border:1px solid var(--line);border-bottom:0;background:var(--card);cursor:pointer}
+.prevtabs button.on{background:var(--red);color:#fff;border-color:var(--red)}
+.prevtab{flex:1;min-height:200px;overflow:auto;border:1px solid var(--line);border-radius:0 10px 10px 10px}
+.prevtab table{font-size:13px}.prevtab th{background:var(--card);position:sticky;top:0}.prevtab td,.prevtab th{white-space:nowrap}.prevtab th{color:#111}
+.prevtab tr.tot td{font-weight:700;border-top:2px solid #111}
 @media(max-width:860px){.filt{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.cols{grid-template-columns:1fr}.kpis{grid-template-columns:1fr 1fr}.kpi.main{grid-column:1/-1}}
 @media(max-width:600px){table.stack thead{display:none}table.stack tr{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;padding:10px 0;border-bottom:1px solid var(--line)}table.stack td{border:0;padding:2px 0}table.stack td.wide{grid-column:1/-1}}
 </style>
@@ -33,6 +42,7 @@ td input[type=checkbox]{width:20px;height:20px;min-height:0}
 <div class="wrap" id="main"><p class="mut">Cargando…</p></div>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
 <script src="config.js"></script>
 <script src="common.js"></script>
 <script>
@@ -40,10 +50,36 @@ td input[type=checkbox]{width:20px;height:20px;min-height:0}
 $("gs").innerHTML = GASTI_SVG;
 const main = $("main");
 let ses = null, yo = null, empresas = [], perfiles = [], gastos = [], urls = {}, tab = "gastos", sel = new Set();
+const gastosTodos = () => gastos;
+const ars = (g) => Number(g.monto_ars ?? (g.moneda === "ARS" ? g.monto : 0)) || 0;
+/* Totales en pesos o en dólares (cada gasto se guarda en su moneda original) */
+let MON = localStorage.getItem("gasti-mon") || "ARS", serieUSD = null;
+const SIM = () => (MON === "USD" ? "US$" : "$");
+async function cargarDolar() {
+  if (serieUSD) return true;
+  try { const c = JSON.parse(localStorage.getItem("gasti-serie") || "null"); if (c && c.dia === hoy() && c.casa === casaDolar) { serieUSD = c.serie; return true; } } catch {}
+  const { data, error } = await sb.functions.invoke("leer-ticket", { body: { modo: "serie", casa: casaDolar } });
+  if (error || !data?.serie?.length) { toast("No pude traer la cotización del dólar. ¿Actualizaste la función en Supabase?"); return false; }
+  serieUSD = data.serie; localStorage.setItem("gasti-serie", JSON.stringify({ dia: hoy(), casa: casaDolar, serie: serieUSD })); return true;
+}
+function dolarDe(f) { if (!serieUSD) return 0; let lo = 0, hi = serieUSD.length - 1, r = 0; while (lo <= hi) { const m = (lo + hi) >> 1; if (serieUSD[m].f <= f) { r = serieUSD[m].v; lo = m + 1; } else hi = m - 1; } return r || serieUSD[0].v; }
+const cv = (g) => MON === "ARS" ? ars(g) : g.moneda === "USD" ? Number(g.monto) : (dolarDe(g.fecha) ? Math.round(ars(g) / dolarDe(g.fecha) * 100) / 100 : 0);
+const fmtM = (v) => fmt(v, MON);
+const monSel = () => `<div class="monsel" role="group" aria-label="Ver totales en"><span class="mut">Totales en</span><button type="button" data-mon="ARS" class="${MON === "ARS" ? "on" : ""}">Pesos</button><button type="button" data-mon="USD" class="${MON === "USD" ? "on" : ""}">Dólares</button></div>`;
+async function ponerMon(m) { if (m === "USD" && !(await cargarDolar())) return false; MON = m; localStorage.setItem("gasti-mon", m); return true; }
+const MEDIO = { propio: "Plata propia", anticipo: "Anticipo", tarjeta: "Tarjeta corporativa" };
+let viajes = [];
+const nomViaje = (id) => viajes.find((v) => v.id === id)?.nombre || "";
 const F = { mes: mesActual(), empresa: "", empleado: "", estado: "" };
 const nomEmp = (id) => empresas.find((e) => e.id === id)?.nombre || "Sin empresa";
 const nomPer = (id) => { const p = perfiles.find((x) => x.id === id); return p ? p.nombre || p.email : "?"; };
 const carPer = (id) => perfiles.find((x) => x.id === id)?.cargo || "";
+/* Niveles: quién ve y quién aprueba (lo mismo se controla en Supabase) */
+const NIVELES = { empleado: "Empleado (ve solo lo suyo)", jefe: "Jefe (ve y aprueba a su equipo)", gerente: "Gerente (ve y aprueba sus empresas)", contadora: "Contadora (solo ve y baja Excel)", admin: "Administrador (todo)" };
+const esAdmin = () => yo?.rol === "admin";
+const misEmpresas = () => (yo?.rol === "gerente" || yo?.rol === "contadora") && (yo.empresas_ver || []).length ? empresas.filter((e) => yo.empresas_ver.includes(e.id)) : empresas;
+const esDeMiEquipo = (uid) => (perfiles.find((x) => x.id === uid)?.jefe_email || "").toLowerCase() === (yo?.email || "").toLowerCase();
+const puedeAprobar = (g) => esAdmin() || (g.usuario_id !== yo.id && ((yo.rol === "gerente" && (yo.empresas_ver || []).includes(g.empresa_id)) || (yo.rol === "jefe" && esDeMiEquipo(g.usuario_id))));
 
 async function iniciar() {
   if (!sb) { main.innerHTML = '<div class="card"><h2>Falta configurar</h2><p>Completá el archivo config.js.</p></div>'; return; }
@@ -52,13 +88,35 @@ async function iniciar() {
   $("salir").classList.remove("hide");
   if (necesitaClave(ses)) return crearClave(main, async () => { const r = await sb.auth.getSession(); ses = r.data.session; iniciar(); });
   const { data: p } = await sb.from("perfiles").select("*").eq("id", ses.user.id).maybeSingle(); yo = p;
-  if (!yo || yo.rol !== "admin") { main.innerHTML = `<div class="card"><h2>Sin permiso</h2><p>Tu usuario (${esc(ses.user.email)}) no es administrador. Si sos vos quien administra, seguí el paso para hacerte administrador.</p></div>`; return; }
-  $("chats").classList.remove("hide");
-  await cargarBase(); render();
+  if (!yo || !yo.activo || !yo.rol || yo.rol === "empleado") { main.innerHTML = `<div class="card"><h2>Sin permiso</h2><p>Tu usuario (${esc(ses.user.email)}) no tiene permiso para ver la Central. Pedile al administrador que te asigne un nivel (jefe, gerente o contadora).</p></div>`; return; }
+  if (esAdmin()) $("chats").classList.remove("hide");
+  else tab = "gastos";
+  await cargarBase(); await cargarAjustes();
+  if (MON === "USD" && !(await cargarDolar())) MON = "ARS";
+  render();
 }
 async function cargarBase() {
   const [e, p] = await Promise.all([sb.from("empresas").select("*").order("nombre"), sb.from("perfiles").select("*").order("nombre")]);
   empresas = e.data || []; perfiles = p.data || [];
+}
+let topes = [], valorKm = 0, cierres = [], casaDolar = "oficial";
+async function cargarAjustes() {
+  sb.from("viajes").select("*").then(({ data }) => (viajes = data || []));
+  const [t, a, c] = await Promise.all([sb.from("topes").select("*"), sb.from("ajustes").select("*"), sb.from("cierres").select("*").order("mes", { ascending: false }).limit(12)]);
+  topes = t.data || []; valorKm = Number((a.data || []).find((x) => x.clave === "valor_km")?.valor) || 0; casaDolar = (a.data || []).find((x) => x.clave === "tipo_dolar")?.valor || "oficial"; cierres = c.data || [];
+}
+/* Marca los gastos que pasan un tope (el del empleado manda sobre el general) */
+function marcarTopes() {
+  gastos.forEach((g) => delete g._tope);
+  if (!topes.length) return;
+  const vivos = gastos.filter((g) => g.estado !== "rechazado");
+  vivos.forEach((g) => {
+    const mios = topes.filter((t) => (!t.categoria || t.categoria === g.categoria) && (!t.usuario_id || t.usuario_id === g.usuario_id));
+    mios.filter((t) => t.usuario_id || !mios.some((o) => o.usuario_id && o.periodo === t.periodo && (o.categoria || "") === (t.categoria || ""))).forEach((t) => {
+      const suma = vivos.filter((x) => x.usuario_id === g.usuario_id && (!t.categoria || x.categoria === t.categoria) && (t.periodo === "mes" || x.fecha === g.fecha)).reduce((a, x) => a + ars(x), 0);
+      if (suma > Number(t.monto)) g._tope = `Supera tope ${t.periodo === "dia" ? "diario" : "mensual"} de ${t.categoria || "gastos"} (${fmt(t.monto)})`;
+    });
+  });
 }
 async function cargarGastos() {
   const [y, m] = F.mes.split("-").map(Number); const fin = new Date(y, m, 0).getDate();
@@ -68,36 +126,50 @@ async function cargarGastos() {
   if (F.estado) q = q.eq("estado", F.estado);
   const { data, error } = await q; if (error) { toast("No se pudieron cargar los gastos."); gastos = []; return; }
   gastos = data; sel.clear();
+  const nc = (x) => String(x || "").toLowerCase().normalize("NFD").replace(/[^a-z0-9]/g, "").slice(0, 6), vistos = {};
+  gastos.forEach((g) => { if (g.estado === "rechazado") return; const k = g.fecha + "|" + Number(g.monto) + "|" + nc(g.comercio); (vistos[k] = vistos[k] || []).push(g); });
+  Object.values(vistos).forEach((l) => l.length > 1 && l.forEach((g) => (g._dup = l.length)));
+  marcarTopes();
   const paths = gastos.filter((g) => g.foto_path && !urls[g.foto_path]).map((g) => g.foto_path);
   for (let i = 0; i < paths.length; i += 100) { const { data: s } = await sb.storage.from("tickets").createSignedUrls(paths.slice(i, i + 100), 7200); (s || []).forEach((x) => x.signedUrl && (urls[x.path] = x.signedUrl)); }
 }
 
 function render() {
-  main.innerHTML = `<div class="tabs"><button data-t="gastos" class="${tab === "gastos" ? "on" : ""}">Gastos</button><button data-t="empleados" class="${tab === "empleados" ? "on" : ""}">Empleados y empresas</button></div><div id="tab"></div>`;
+  const b = (t, n) => `<button data-t="${t}" class="${tab === t ? "on" : ""}">${n}</button>`;
+  main.innerHTML = `<div class="tabs">${b("gastos", "Gastos")}${b("tablero", "📊 Tablero")}${b("cuentas", "Anticipos y viajes")}${esAdmin() ? b("tarjeta", "💳 Tarjeta") + b("empleados", "Empleados y empresas") + b("ajustes", "Topes, km y cierres") : `<span class="mut" style="align-self:center;margin-left:8px">Tu nivel: ${esc(NIVELES[yo.rol] || yo.rol)}</span>`}</div><div id="tab"></div>`;
   main.querySelector(".tabs").onclick = (e) => { const t = e.target.dataset.t; if (t) { tab = t; render(); } };
-  tab === "gastos" ? vistaGastos() : vistaEmpleados();
+  const V = { gastos: vistaGastos, tablero: vistaTablero, cuentas: vistaCuentas, tarjeta: vistaTarjeta, ajustes: vistaAjustes, empleados: vistaEmpleados };
+  return (V[tab] || vistaGastos)();
 }
 
 /* ------------------------------ GASTOS ------------------------------ */
 async function vistaGastos() {
   const T = $("tab");
-  T.innerHTML = `<div class="filt card">
+  const pend = cierres.filter((c) => !c.enviado);
+  T.innerHTML = `${pend.map((c) => `<div class="noti" style="margin:0 0 12px"><span>📅 <b>Cierre de ${esc(c.mes)}</b>: ${c.cantidad} gastos por ${esc(fmt(c.total))}${c.pendientes ? `, ${c.pendientes} sin aprobar` : ", todo aprobado"}. El Excel está listo.</span><span style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn sm pri" data-cx="${esc(c.mes)}" type="button">Ver Excel</button>${esAdmin() ? `<button class="btn sm" data-ce="${esc(c.mes)}" type="button">Ya lo mandé a la contadora</button>` : ""}</span></div>`).join("")}<div class="filt card">
    <div><label for="qMes">Mes</label><input type="month" id="qMes" value="${esc(F.mes)}"></div>
-   <div><label for="qEmp">Empresa</label><select id="qEmp"><option value="">Todas</option>${empresas.map((e) => `<option value="${e.id}"${String(e.id) === F.empresa ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div>
+   <div><label for="qEmp">Empresa</label><select id="qEmp"><option value="">Todas</option>${misEmpresas().map((e) => `<option value="${e.id}"${String(e.id) === F.empresa ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div>
    <div><label for="qPer">Empleado</label><select id="qPer"><option value="">Todos</option>${perfiles.filter((p) => !F.empresa || String(p.empresa_id) === F.empresa).map((p) => `<option value="${esc(p.id)}"${p.id === F.empleado ? " selected" : ""}>${esc(p.nombre || p.email)}</option>`).join("")}</select></div>
    <div><label for="qEst">Estado</label><select id="qEst"><option value="">Todos</option>${Object.entries(ESTADOS).map(([k, v]) => `<option value="${k}"${k === F.estado ? " selected" : ""}>${v}</option>`).join("")}</select></div>
-   <button class="btn dark" id="xls" type="button">Excel para la contadora</button></div>
+   <button class="btn dark" id="xls" type="button">Ver Excel para la contadora</button></div>
+   <div id="monG">${monSel()}</div>
    <div id="res"><p class="mut" style="margin-top:16px">Cargando…</p></div>`;
   const cambio = () => { F.mes = $("qMes").value || mesActual(); F.empresa = $("qEmp").value; F.empleado = $("qPer").value; F.estado = $("qEst").value; vistaGastos(); };
   ["qMes", "qEmp", "qPer", "qEst"].forEach((i) => ($(i).onchange = cambio));
   $("xls").onclick = excel;
+  $("monG").onclick = async (e) => { const b = e.target.closest("[data-mon]"); if (b && (await ponerMon(b.dataset.mon))) { $("monG").innerHTML = monSel(); resultados(); } };
+  T.onclick = async (e) => {
+    const cx = e.target.closest("[data-cx]"), ce = e.target.closest("[data-ce]");
+    if (cx) { F.mes = cx.dataset.cx; await vistaGastos(); return excel(); }
+    if (ce) { const { error } = await sb.from("cierres").update({ enviado: true }).eq("mes", ce.dataset.ce); if (error) return toast("No se pudo marcar."); await cargarAjustes(); toast("Listo, marcado como enviado."); vistaGastos(); }
+  };
   await cargarGastos(); resultados();
 }
-function sumar(list) { const t = {}; list.forEach((g) => (t[g.moneda] = (t[g.moneda] || 0) + Number(g.monto))); return Object.keys(t).length ? Object.entries(t).map(([m, v]) => fmt(v, m)).join(" + ") : fmt(0); }
+function sumar(list) { return fmtM(list.reduce((a, g) => a + cv(g), 0)); }
 function barras(list, key, nombre) {
-  const t = {}; list.forEach((g) => (t[g[key]] = (t[g[key]] || 0) + Number(g.monto)));
+  const t = {}; list.forEach((g) => (t[g[key]] = (t[g[key]] || 0) + cv(g)));
   const arr = Object.entries(t).sort((a, b) => b[1] - a[1]); const mx = Math.max(1, ...arr.map((x) => x[1]));
-  return arr.length ? arr.map(([k, v]) => `<div class="bar2"><span>${esc(nombre(key === "empresa_id" ? Number(k) : k))}</span><i style="width:${(v / mx * 100).toFixed(1)}%"></i><span class="num">${esc(fmt(v))}</span></div>`).join("") : '<p class="mut">Sin datos.</p>';
+  return arr.length ? arr.map(([k, v]) => `<div class="bar2"><span>${esc(nombre(key === "empresa_id" ? Number(k) : k))}</span><i style="width:${(v / mx * 100).toFixed(1)}%"></i><span class="num">${esc(fmtM(v))}</span></div>`).join("") : '<p class="mut">Sin datos.</p>';
 }
 function resultados() {
   const vivos = gastos.filter((g) => g.estado !== "rechazado"), pend = gastos.filter((g) => g.estado === "pendiente"), apr = gastos.filter((g) => g.estado === "aprobado");
@@ -105,14 +177,14 @@ function resultados() {
    <div class="kpi">Aprobado<b>${esc(sumar(apr))}</b></div><div class="kpi">Pendientes de revisar<b>${pend.length}</b></div></div>
    <div class="cols"><div class="card"><h2 style="font-size:20px;margin-bottom:8px">Por empresa</h2>${barras(vivos, "empresa_id", nomEmp)}</div>
    <div class="card"><h2 style="font-size:20px;margin-bottom:8px">Por empleado</h2>${barras(vivos, "usuario_id", nomPer)}</div></div>
-   <div class="selbar"><h2 style="font-size:22px;flex:1">Comprobantes (${gastos.length})</h2><button class="btn sm" id="apSel" type="button" disabled>Aprobar seleccionados</button></div>
+   <div class="selbar"><h2 style="font-size:22px;flex:1">Comprobantes (${gastos.length})</h2><button class="btn sm${gastos.some(puedeAprobar) ? "" : " hide"}" id="apSel" type="button" disabled>Aprobar seleccionados</button></div>
    ${gastos.length ? `<div class="scroll"><table class="stack"><thead><tr><th><input type="checkbox" id="all" aria-label="Seleccionar todos"></th><th>Ticket</th><th>Fecha</th><th>Empleado</th><th>Empresa</th><th>Comercio</th><th>Categoría</th><th class="num">Monto</th><th>Estado</th><th></th></tr></thead><tbody>
-   ${gastos.map((g) => `<tr data-id="${esc(g.id)}"><td>${g.estado === "pendiente" ? `<input type="checkbox" class="ck" aria-label="Seleccionar">` : ""}</td>
+   ${gastos.map((g) => `<tr data-id="${esc(g.id)}"><td>${g.estado === "pendiente" && puedeAprobar(g) ? `<input type="checkbox" class="ck" aria-label="Seleccionar">` : ""}</td>
     <td>${g.foto_path && urls[g.foto_path] ? `<img class="thumb" src="${esc(urls[g.foto_path])}" data-z="${esc(urls[g.foto_path])}" alt="Ticket">` : '<span class="mut">Sin foto</span>'}</td>
     <td>${esc(fechaLinda(g.fecha))}</td><td>${esc(nomPer(g.usuario_id))}${carPer(g.usuario_id) ? `<div class="mut">${esc(carPer(g.usuario_id))}</div>` : ""}</td><td>${esc(nomEmp(g.empresa_id))}</td>
-    <td>${esc(g.comercio || "")}${g.nota ? `<div class="mut">${esc(g.nota)}</div>` : ""}${g.cuit ? `<div class="mut">CUIT ${esc(g.cuit)}</div>` : ""}</td><td>${esc(g.categoria)}</td>
-    <td class="num">${esc(fmt(g.monto, g.moneda))}</td><td>${badge(g.estado)}${g.motivo ? `<div class="mut">${esc(g.motivo)}</div>` : ""}</td>
-    <td class="wide"><div class="acc">${g.estado !== "aprobado" ? '<button class="btn sm" data-a="aprobado">Aprobar</button>' : ""}${g.estado !== "rechazado" ? '<button class="btn sm" data-a="rechazar">Rechazar</button>' : ""}${g.estado !== "pendiente" ? '<button class="btn sm" data-a="pendiente">Deshacer</button>' : ""}</div></td></tr>`).join("")}
+    <td>${esc(g.comercio || "")}${g.nota ? `<div class="mut">${esc(g.nota)}</div>` : ""}${g.cuit || g.tipo_comprobante ? `<div class="mut">${esc([g.tipo_comprobante, g.cuit && "CUIT " + g.cuit, g.iva && "IVA " + fmt(g.iva)].filter(Boolean).join(" · "))}</div>` : ""}</td><td>${esc(g.categoria)}</td>
+    <td class="num">${esc(fmt(g.monto, g.moneda))}${g.moneda !== "ARS" ? `<div class="mut">${g.monto_ars != null ? esc(fmt(g.monto_ars)) + " (a " + esc(String(g.cotizacion)) + ")" : "sin cotización"}</div>` : ""}${g.medio_pago && g.medio_pago !== "propio" ? `<div class="mut">${esc(MEDIO[g.medio_pago])}</div>` : ""}</td><td>${badge(g.estado)}${g._dup ? '<div class="dup" title="Mismo comercio, fecha y monto que otro gasto">⚠️ Posible duplicado</div>' : ""}${g._tope ? `<div class="dup">⚠️ ${esc(g._tope)}</div>` : ""}${g.km ? `<div class="mut">${esc(String(g.km))} km</div>` : ""}${g.viaje_id ? `<div class="mut">✈️ ${esc(nomViaje(g.viaje_id))}</div>` : ""}${g.motivo ? `<div class="mut">${esc(g.motivo)}</div>` : ""}</td>
+    <td class="wide"><button class="btn sm hist" data-a="hist" type="button" title="Ver historial">🕘</button>${!puedeAprobar(g) ? '<span class="mut">Solo lectura</span>' : `<div class="acc">${g.estado !== "aprobado" ? '<button class="btn sm" data-a="aprobado">Aprobar</button>' : ""}${g.estado !== "observado" && g.estado !== "aprobado" ? '<button class="btn sm" data-a="observar">Falta ticket</button>' : ""}${g.estado !== "rechazado" ? '<button class="btn sm" data-a="rechazar">Rechazar</button>' : ""}${g.estado !== "pendiente" ? '<button class="btn sm" data-a="pendiente">Deshacer</button>' : ""}</div>`}</td></tr>`).join("")}
    </tbody></table></div>` : '<p class="mut">No hay comprobantes con estos filtros.</p>'}`;
   const tb = $("res").querySelector("tbody"); if (!tb) return;
   const upd = () => { $("apSel").disabled = !sel.size; $("apSel").textContent = sel.size ? `Aprobar seleccionados (${sel.size})` : "Aprobar seleccionados"; };
@@ -123,50 +195,345 @@ function resultados() {
     const tr = e.target.closest("tr"); const id = tr?.dataset.id;
     if (e.target.classList.contains("ck")) { e.target.checked ? sel.add(id) : sel.delete(id); return upd(); }
     const a = e.target.dataset.a; if (!a) return;
-    if (a === "rechazar") {
-      if (tr.querySelector(".rech")) return;
-      const d = document.createElement("div"); d.className = "rech"; d.innerHTML = '<input placeholder="Motivo (ej: falta factura A)" aria-label="Motivo del rechazo"><button class="btn sm pri">Rechazar</button>';
-      e.target.closest(".acc").after(d); const inp = d.querySelector("input"); inp.focus();
-      d.querySelector("button").onclick = () => cambiar([id], "rechazado", inp.value.trim());
-      inp.onkeydown = (k) => { if (k.key === "Enter") cambiar([id], "rechazado", inp.value.trim()); };
+    if (a === "hist") return historial(id);
+    if (a === "rechazar" || a === "observar") {
+      tr.querySelector(".rech")?.remove();
+      const obs = a === "observar", est = obs ? "observado" : "rechazado";
+      const d = document.createElement("div"); d.className = "rech";
+      d.innerHTML = `<input placeholder="${obs ? "Qué tiene que corregir" : "Motivo (ej: no corresponde a la empresa)"}" aria-label="Motivo"><button class="btn sm pri">${obs ? "Pedir corrección" : "Rechazar"}</button>`;
+      e.target.closest(".acc").after(d); const inp = d.querySelector("input"); if (obs) inp.value = "Falta el ticket"; inp.focus(); inp.select();
+      d.querySelector("button").onclick = () => cambiar([id], est, inp.value.trim());
+      inp.onkeydown = (k) => { if (k.key === "Enter") cambiar([id], est, inp.value.trim()); };
       return;
     }
     cambiar([id], a);
   };
 }
+/* Registro de cambios de un gasto */
+async function historial(id) {
+  const { data, error } = await sb.from("historial").select("*").eq("gasto_id", id).order("creado");
+  const NOM = { fecha: "fecha", comercio: "comercio", monto: "monto", moneda: "moneda", categoria: "categoría", empresa_id: "empresa", cuit: "CUIT", tipo_comprobante: "comprobante", nro_comprobante: "Nº", iva: "IVA", nota: "nota", foto_path: "foto", km: "km", cotizacion: "cotización", medio_pago: "medio de pago", viaje_id: "viaje", motivo: "motivo" };
+  const val = (k, v) => v == null || v === "" ? "—" : k === "empresa_id" ? nomEmp(v) : k === "foto_path" ? "foto" : k === "viaje_id" ? nomViaje(v) || v : String(v);
+  const ov = document.createElement("div"); ov.className = "prevx";
+  ov.innerHTML = `<div class="prevbox" style="max-width:640px"><div class="prevtop"><h2 style="font-size:22px;flex:1">🕘 Historial del gasto</h2><button class="btn sm" type="button" data-x="c">Cerrar</button></div>
+   ${error ? '<p class="err">No se pudo cargar (¿corriste el SQL de mejoras 2?).</p>' : !(data || []).length ? '<p class="mut">Sin registros todavía (el historial empieza a contar desde que se instaló).</p>' :
+   `<ul class="hlist">${data.map((h) => `<li><b>${esc(h.accion)}</b> · ${esc(h.actor || "")}<span class="mut"> · ${esc(new Date(h.creado).toLocaleString("es-AR", { dateStyle: "short", timeStyle: "short" }))}</span>${h.cambios ? `<div class="mut">${Object.entries(h.cambios).map(([k, [a, b]]) => `${esc(NOM[k] || k)}: ${esc(val(k, a))} → ${esc(val(k, b))}`).join("<br>")}</div>` : ""}</li>`).join("")}</ul>`}</div>`;
+  ov.onclick = (e) => { if (e.target === ov || e.target.dataset.x) ov.remove(); };
+  document.body.appendChild(ov);
+}
 async function cambiar(ids, estado, motivo = null) {
   if (!ids.length) return;
-  const { error } = await sb.from("gastos").update({ estado, motivo: estado === "rechazado" ? motivo || null : null, revisado_por: estado === "pendiente" ? null : ses.user.id, revisado_en: estado === "pendiente" ? null : new Date().toISOString() }).in("id", ids);
+  const { error } = await sb.from("gastos").update({ estado, motivo: estado === "rechazado" || estado === "observado" ? motivo || (estado === "observado" ? "Falta el ticket" : null) : null, revisado_por: estado === "pendiente" ? null : ses.user.id, revisado_en: estado === "pendiente" ? null : new Date().toISOString() }).in("id", ids);
   if (error) return toast("No se pudo actualizar: " + error.message);
-  toast(estado === "aprobado" ? "Aprobado." : estado === "rechazado" ? "Rechazado." : "Vuelto a pendiente.");
+  toast(estado === "aprobado" ? "Aprobado." : estado === "rechazado" ? "Rechazado. El empleado lo va a ver en su app." : estado === "observado" ? "Pedido de corrección enviado al empleado." : "Vuelto a pendiente.");
   await cargarGastos(); resultados();
 }
 
-function excel() {
-  if (!window.XLSX) return toast("No se pudo cargar el generador de Excel. Revisá tu conexión.");
-  const X = window.XLSX, wb = X.utils.book_new();
-  const fila = (g) => [g.fecha, nomEmp(g.empresa_id), nomPer(g.usuario_id), carPer(g.usuario_id), g.comercio || "", g.cuit || "", g.tipo_comprobante || "", g.categoria, g.nota || "", g.moneda, Number(g.monto), ESTADOS[g.estado], g.motivo || "", g.foto_path ? "Sí" : "No"];
-  const cab = ["Fecha", "Empresa", "Empleado", "Cargo", "Comercio", "CUIT", "Comprobante", "Categoría", "Nota", "Moneda", "Monto", "Estado", "Motivo rechazo", "Foto"];
-  const anchos = [11, 20, 22, 20, 26, 14, 13, 18, 28, 8, 14, 11, 22, 6].map((w) => ({ wch: w }));
+/* Colores: uno por columna (encabezados) y uno por empresa (pestaña y filas) */
+const COL_COLORES = ["FFD54F", "4FC3F7", "AED581", "FFB74D", "BA68C8", "4DB6AC", "F06292", "90A4AE", "A1887F", "7986CB", "81C784", "E57373", "FF8A65", "9575CD"];
+const EMP_COLORES = [["2E7D32", "E8F5E9"], ["1565C0", "E3F2FD"], ["E65100", "FFF3E0"], ["6A1B9A", "F3E5F5"], ["00838F", "E0F7FA"], ["AD1457", "FCE4EC"], ["5D4037", "EFEBE9"], ["455A64", "ECEFF1"]];
+const COLOR_NOMBRE = { cibus: EMP_COLORES[0], domus: EMP_COLORES[1], craso: EMP_COLORES[2], picta: EMP_COLORES[3], viatana: EMP_COLORES[4] };
+const colorEmp = (id) => {
+  const i = empresas.findIndex((e) => e.id === Number(id)); if (i < 0) return null;
+  const n = empresas[i].nombre.toLowerCase(), k = Object.keys(COLOR_NOMBRE).find((x) => n.includes(x));
+  return k ? COLOR_NOMBRE[k] : EMP_COLORES[(5 + i) % EMP_COLORES.length];
+};
+/* Arma las hojas del Excel: Resumen, Todos los gastos y una pestaña por empresa */
+let soloApr = false;
+const esTot = (f) => f.some((v) => typeof v === "string" && v.startsWith("TOTAL"));
+function armarHojas() {
+  const gastos = soloApr ? gastosTodos().filter((g) => g.estado === "aprobado") : gastosTodos();
+  const iva = (g) => Number(g.iva) || 0;
+  const fila = (g) => [g.fecha, nomEmp(g.empresa_id), nomPer(g.usuario_id), carPer(g.usuario_id), g.comercio || "", g.cuit || "", g.tipo_comprobante || "", g.nro_comprobante || "", g.categoria, g.nota || "", nomViaje(g.viaje_id), MEDIO[g.medio_pago] || "", g.km ? Number(g.km) : "", g.moneda, Number(g.monto), g.moneda === "ARS" ? "" : Number(g.cotizacion) || "", cv(g), iva(g), cv(g) - iva(g) * (Number(g.monto) ? cv(g) / Number(g.monto) : 0), ESTADOS[g.estado], g.motivo || "", g.foto_path ? "Sí" : "No"];
+  const cab = ["Fecha", "Empresa", "Empleado", "Cargo", "Comercio", "CUIT", "Comprobante", "Nº comprobante", "Categoría", "Nota", "Viaje", "Pagado con", "Km", "Moneda", "Monto", "Cotización", MON === "USD" ? "Monto en dólares" : "Monto en pesos", "IVA (moneda original)", "Neto " + SIM(), "Estado", "Motivo", "Foto"];
+  const anchos = [11, 20, 22, 20, 26, 14, 13, 16, 18, 28, 18, 16, 7, 8, 13, 11, 15, 12, 14, 11, 22, 6];
+  const plata = [14, 16, 17, 18];
+  const totalFilas = (l) => { const v = l.filter((g) => g.estado !== "rechazado"); const t = v.reduce((a, g) => a + cv(g), 0), i = v.reduce((a, g) => a + iva(g), 0); return v.length ? [["", "", "", "", "", "", "", "", "", MON === "USD" ? "TOTAL EN DÓLARES (sin rechazados)" : "TOTAL EN PESOS (sin rechazados)", "", "", "", "", "", "", t, i, t - v.reduce((a, g) => a + iva(g) * (Number(g.monto) ? cv(g) / Number(g.monto) : 0), 0), "", "", ""]] : []; };
   const vivos = gastos.filter((g) => g.estado !== "rechazado");
-  // Resumen
-  const res = [["Rendición de gastos " + F.mes], ["Generado el " + fechaLinda(hoy())], [], ["Empresa", "Empleado", "Cargo", "Comprobantes", "Moneda", "Total", "Aprobado", "Pendiente"]];
-  const grupos = {}; vivos.forEach((g) => { const k = g.empresa_id + "|" + g.usuario_id + "|" + g.moneda; (grupos[k] = grupos[k] || []).push(g); });
+  const res = [["Rendición de gastos " + F.mes + (soloApr ? " (solo aprobados)" : "")], ["Generado el " + fechaLinda(hoy()) + ". Cada gasto en su moneda original; totales en " + (MON === "USD" ? "dólares (dólar " + casaDolar + " del día de cada gasto)" : "pesos (a la cotización de cada gasto)") + "."], [], ["Empresa", "Empleado", "Cargo", "Comprobantes", "Total " + SIM(), "Aprobado " + SIM(), "Pendiente " + SIM()]];
+  const resEmp = {};
+  const grupos = {}; vivos.forEach((g) => { const k = g.empresa_id + "|" + g.usuario_id; (grupos[k] = grupos[k] || []).push(g); });
   Object.entries(grupos).sort(([a], [b]) => (nomEmp(+a.split("|")[0]) + nomPer(a.split("|")[1])).localeCompare(nomEmp(+b.split("|")[0]) + nomPer(b.split("|")[1]))).forEach(([k, l]) => {
-    const [e, u, m] = k.split("|"); const s = (f) => l.filter(f).reduce((a, g) => a + Number(g.monto), 0);
-    res.push([nomEmp(+e), nomPer(u), carPer(u), l.length, m, s(() => true), s((g) => g.estado === "aprobado"), s((g) => g.estado === "pendiente")]);
+    const [e, u] = k.split("|"); const s = (f) => l.filter(f).reduce((a, g) => a + cv(g), 0);
+    res.push([nomEmp(+e), nomPer(u), carPer(u), l.length, s(() => true), s((g) => g.estado === "aprobado"), s((g) => g.estado !== "aprobado")]); resEmp[res.length - 1] = +e;
   });
   res.push([]); res.push(["Totales por empresa"]);
-  const pe = {}; vivos.forEach((g) => { const k = g.empresa_id + "|" + g.moneda; pe[k] = (pe[k] || 0) + Number(g.monto); });
-  Object.entries(pe).forEach(([k, v]) => { const [e, m] = k.split("|"); res.push([nomEmp(+e), "", "", "", m, v]); });
-  const s1 = X.utils.aoa_to_sheet(res); s1["!cols"] = [{ wch: 24 }, { wch: 24 }, { wch: 20 }, { wch: 13 }, { wch: 8 }, { wch: 14 }, { wch: 14 }, { wch: 14 }];
-  X.utils.book_append_sheet(wb, s1, "Resumen");
-  const s2 = X.utils.aoa_to_sheet([cab, ...gastos.map(fila)]); s2["!cols"] = anchos; X.utils.book_append_sheet(wb, s2, "Todos los gastos");
-  empresas.forEach((e) => { const l = gastos.filter((g) => g.empresa_id === e.id); if (!l.length) return; const s = X.utils.aoa_to_sheet([cab, ...l.map(fila)]); s["!cols"] = anchos; X.utils.book_append_sheet(wb, s, e.nombre.slice(0, 31)); });
-  X.writeFile(wb, `gastos-${F.mes}${F.empresa ? "-" + nomEmp(+F.empresa).toLowerCase().replace(/\s+/g, "-") : ""}.xlsx`);
+  const pe = {}; vivos.forEach((g) => (pe[g.empresa_id] = (pe[g.empresa_id] || 0) + cv(g)));
+  Object.entries(pe).forEach(([e, v]) => { res.push([nomEmp(+e), "", "", "", v]); resEmp[res.length - 1] = +e; });
+  const hojas = [{ nombre: "Resumen", filas: res, anchos: [24, 24, 20, 13, 15, 15, 15], cab: 3, plata: [4, 5, 6], emp: (r) => resEmp[r] }];
+  hojas.push({ nombre: "Todos los gastos", filas: [cab, ...gastos.map(fila), ...totalFilas(gastos)], anchos, cab: 0, plata, emp: (r) => gastos[r - 1]?.empresa_id });
+  misEmpresas().filter((e) => !F.empresa || String(e.id) === F.empresa).forEach((e) => {
+    const l = gastos.filter((g) => g.empresa_id === e.id);
+    hojas.push({ nombre: e.nombre.slice(0, 31), filas: [cab, ...l.map(fila), ...totalFilas(l)], anchos, cab: 0, plata, vacia: !l.length, empresa: e.id, emp: () => e.id });
+  });
+  return hojas;
 }
+const nombreArchivo = () => `gastos-${F.mes}${MON === "USD" ? "-usd" : ""}${soloApr ? "-aprobados" : ""}${F.empresa ? "-" + nomEmp(+F.empresa).toLowerCase().replace(/\s+/g, "-") : ""}.xlsx`;
+async function libro() {
+  const wb = new window.ExcelJS.Workbook();
+  armarHojas().forEach((s) => {
+    const ce = s.empresa ? colorEmp(s.empresa) : null;
+    const ws = wb.addWorksheet(s.nombre, ce ? { properties: { tabColor: { argb: "FF" + ce[0] } } } : { properties: { tabColor: { argb: "FF1F5FD6" } } });
+    ws.columns = s.anchos.map((w) => ({ width: w }));
+    const filas = s.filas.length > 1 || s.nombre === "Resumen" ? s.filas : [...s.filas, ["Sin gastos este mes"]];
+    filas.forEach((f, r) => {
+      const row = ws.addRow(f);
+      if (r === s.cab) {
+        row.eachCell((c, n) => { c.font = { bold: true, color: { argb: "FF111111" } }; c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF" + COL_COLORES[(n - 1) % COL_COLORES.length] } }; c.alignment = { vertical: "middle" }; c.border = { bottom: { style: "thin" } }; });
+        row.height = 22;
+      } else if (r > s.cab) {
+        const tot = esTot(f), ec = colorEmp(s.emp && s.emp(r));
+        row.eachCell({ includeEmpty: true }, (c, n) => {
+          if (n > f.length) return;
+          if (ec) c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF" + (tot ? ec[0] : ec[1]) } };
+          if (tot) c.font = { bold: true, color: { argb: ec ? "FFFFFFFF" : "FF111111" } };
+          if (s.plata.includes(n - 1) && typeof c.value === "number") c.numFmt = "#,##0.00";
+        });
+        if (ec && !tot && (s.nombre === "Todos los gastos" || s.nombre === "Resumen")) row.getCell(s.nombre === "Resumen" ? 1 : 2).font = { bold: true, color: { argb: "FF" + ec[0] } };
+      } else if (r === 0) row.getCell(1).font = { bold: true, size: 14 };
+    });
+    ws.views = [{ state: "frozen", ySplit: s.cab + 1 }];
+  });
+  const buf = await wb.xlsx.writeBuffer();
+  return new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+}
+/* Vista previa antes de bajar o enviar */
+function excel() {
+  if (!window.ExcelJS) return toast("No se pudo cargar el generador de Excel. Revisá tu conexión.");
+  let hojas = armarHojas(), i = 0, blobP = libro();
+  const ov = document.createElement("div"); ov.className = "prevx";
+  const pinta = () => {
+    const s = hojas[i];
+    const celda = (v, c, r) => typeof v === "number" && s.plata.includes(c) && r > s.cab ? `<td class="num">${esc(fmt(v))}</td>` : `<td${typeof v === "number" ? ' class="num"' : ""}>${esc(v ?? "")}</td>`;
+    const fondo = (r, tot) => { const ec = r > s.cab ? colorEmp(s.emp && s.emp(r)) : null; return ec ? ` style="background:#${tot ? ec[0] : ec[1]}${tot ? ";color:#fff" : ""}"` : ""; };
+    const cuerpo = s.filas.map((f, r) => { const tot = esTot(f); return r === s.cab ? `<tr>${f.map((v, c) => `<th style="background:#${COL_COLORES[c % COL_COLORES.length]}">${esc(v)}</th>`).join("")}</tr>` : `<tr${tot ? ' class="tot"' : ""}${fondo(r, tot)}>${f.map((v, c) => celda(v, c, r)).join("")}</tr>`; }).join("");
+    ov.innerHTML = `<div class="prevbox"><div class="prevtop"><h2 style="font-size:24px;flex:1">Vista previa · ${esc(nombreArchivo())}</h2><button class="btn sm" data-x="cerrar" type="button">Cerrar</button></div>
+     <div class="prevtabs">${hojas.map((h, k) => { const ec = h.empresa ? colorEmp(h.empresa) : null; return `<button type="button" data-h="${k}" class="${k === i ? "on" : ""}" style="${ec ? (k === i ? `background:#${ec[0]};border-color:#${ec[0]};color:#fff` : `border-top:4px solid #${ec[0]}`) : ""}">${esc(h.nombre)}${h.vacia ? " (vacía)" : ""}</button>`; }).join("")}</div>
+     <div class="scroll prevtab">${s.vacia ? '<p class="mut" style="padding:12px">Sin gastos de esta empresa con los filtros elegidos.</p>' : `<table>${cuerpo}</table>`}</div>
+     <div class="prevbot">${monSel()}<label style="display:flex;gap:6px;align-items:center;font-weight:600"><input type="checkbox" id="soloApr"${soloApr ? " checked" : ""}> Solo aprobados</label><button class="btn pri" data-x="bajar" type="button">Descargar Excel</button>${navigator.canShare ? '<button class="btn dark" data-x="compartir" type="button">Enviar (WhatsApp, mail…)</button>' : ""}<span class="mut">El archivo trae ${hojas.length} pestañas: ${esc(hojas.map((h) => h.nombre).join(", "))}.</span></div></div>`;
+  };
+  ov.addEventListener("click", async (e) => { const b = e.target.closest("[data-mon]"); if (!b) return; e.stopPropagation(); if (await ponerMon(b.dataset.mon)) { hojas = armarHojas(); blobP = libro(); pinta(); resultados(); } }, true);
+  ov.onchange = (e) => { if (e.target.id === "soloApr") { soloApr = e.target.checked; hojas = armarHojas(); i = Math.min(i, hojas.length - 1); blobP = libro(); pinta(); } };
+  ov.onclick = async (e) => {
+    if (e.target === ov) return ov.remove();
+    const h = e.target.closest("[data-h]"); if (h) { i = +h.dataset.h; return pinta(); }
+    const x = e.target.closest("[data-x]")?.dataset.x; if (!x) return;
+    if (x === "cerrar") return ov.remove();
+    if (x === "bajar") { const b = await blobP; const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = nombreArchivo(); document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); return; }
+    if (x === "compartir") {
+      const file = new File([await blobP], nombreArchivo(), { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+      if (!navigator.canShare({ files: [file] })) { toast("Este navegador no permite enviar archivos. Descargalo y adjuntalo."); return; }
+      try { await navigator.share({ files: [file], title: nombreArchivo(), text: "Rendición de gastos " + F.mes }); } catch (err) { if (err && err.name !== "AbortError") toast("No se pudo enviar. Descargalo y adjuntalo."); }
+    }
+  };
+  pinta(); document.body.appendChild(ov);
+}
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") document.querySelector(".prevx")?.remove(); });
 
 /* ---------------------------- EMPLEADOS ---------------------------- */
+/* ------------------------------ TABLERO ------------------------------ */
+const MESES = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+const fmtCorto = (v) => v >= 1e6 ? SIM() + " " + (v / 1e6).toLocaleString("es-AR", { maximumFractionDigits: 1 }) + " M" : v >= 1e4 ? SIM() + " " + Math.round(v / 1e3).toLocaleString("es-AR") + " mil" : fmtM(v);
+function hbar(pares, color) {
+  const mx = Math.max(1, ...pares.map((x) => x[1]));
+  return pares.length ? pares.map(([n, v, c]) => `<div class="bar2" title="${esc(n)}: ${esc(fmtM(v))}"><span>${c ? `<i class="pt" style="background:#${c}"></i>` : ""}${esc(n)}</span><i style="width:${(v / mx * 100).toFixed(1)}%;background:${color || "#1f5fd6"}"></i><span class="num">${esc(fmtCorto(v))}</span></div>`).join("") : '<p class="mut">Sin datos.</p>';
+}
+let tabEmp = "";
+async function vistaTablero() {
+  const T = $("tab");
+  const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 11); const desde = d.toISOString().slice(0, 7) + "-01";
+  T.innerHTML = `<div class="card preg"><h2 style="font-size:20px">💬 Preguntale a Gasti</h2>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><input id="pq" placeholder="Ej: ¿Cuánto gastó Domus en combustible este mes?" aria-label="Pregunta" style="flex:1;min-width:220px"><button class="btn pri" id="pOk" type="button">Preguntar</button></div>
+    <div class="chips">${["¿Cuánto se gastó este mes por empresa?", "¿Quién gastó más en comida este mes?", "¿Cuántos gastos quedan pendientes de aprobar?", "¿Qué empleados tienen anticipos sin rendir?"].map((q) => `<button type="button" class="chip">${esc(q)}</button>`).join("")}</div>
+    <div id="pRes"></div><p class="mut" style="margin:6px 0 0;font-size:12px">Gasti responde solo con los gastos que vos tenés permiso de ver.</p></div>
+   <div class="filt card" style="grid-template-columns:minmax(0,260px) auto;align-items:end"><div><label for="tbEmp">Empresa</label><select id="tbEmp"><option value="">Todas</option>${misEmpresas().map((e) => `<option value="${e.id}"${String(e.id) === tabEmp ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div><div id="monT">${monSel()}</div></div>
+   <div id="tbRes"><p class="mut">Cargando…</p></div>`;
+  const preguntar = async (q) => {
+    q = (q || $("pq").value).trim(); if (!q) return; $("pq").value = q;
+    $("pRes").innerHTML = '<div class="leyendo"><span class="spin"></span>Gasti está pensando…</div>';
+    const { data, error } = await sb.functions.invoke("leer-ticket", { body: { modo: "pregunta", pregunta: q } });
+    if (error || !data?.respuesta) { let det = ""; try { det = (await error.context.json()).error; } catch {} $("pRes").innerHTML = `<p class="err">No pude responder${det ? ": " + esc(det) : ". ¿Actualizaste la función en Supabase?"}</p>`; return; }
+    $("pRes").innerHTML = `<div class="resp">${esc(data.respuesta).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/\n/g, "<br>")}</div>`;
+  };
+  $("pOk").onclick = () => preguntar(); $("pq").onkeydown = (k) => { if (k.key === "Enter") preguntar(); };
+  T.querySelector(".chips").onclick = (e) => { const c = e.target.closest(".chip"); if (c) preguntar(c.textContent); };
+  $("monT").onclick = async (e) => { const b = e.target.closest("[data-mon]"); if (b && (await ponerMon(b.dataset.mon))) vistaTablero(); };
+  $("tbEmp").onchange = () => { tabEmp = $("tbEmp").value; vistaTablero(); };
+  let q = sb.from("gastos").select("fecha,empresa_id,usuario_id,categoria,monto,moneda,monto_ars,estado").gte("fecha", desde).neq("estado", "rechazado").limit(10000);
+  if (tabEmp) q = q.eq("empresa_id", Number(tabEmp));
+  const { data, error } = await q; if (error) { $("tbRes").innerHTML = '<p class="err">No se pudieron cargar los datos.</p>'; return; }
+  const meses = []; for (let i = 0; i < 12; i++) { const m = new Date(d.getFullYear(), d.getMonth() + i, 1); meses.push(m.getFullYear() + "-" + String(m.getMonth() + 1).padStart(2, "0")); }
+  const porMes = Object.fromEntries(meses.map((m) => [m, 0])); data.forEach((g) => { const m = g.fecha.slice(0, 7); if (m in porMes) porMes[m] += cv(g); });
+  const sumaPor = (k, nom) => { const t = {}; data.filter((g) => g.fecha.slice(0, 7) === mesActual()).forEach((g) => (t[g[k]] = (t[g[k]] || 0) + cv(g))); return Object.entries(t).sort((a, b) => b[1] - a[1]).map(([x, v]) => [nom(x), v, k === "empresa_id" ? colorEmp(+x)?.[0] : null]); };
+  const total = data.reduce((a, g) => a + cv(g), 0), mesV = porMes[mesActual()] || 0, pend = data.filter((g) => g.estado !== "aprobado").length;
+  const mx = Math.max(1, ...Object.values(porMes)), W = 720, H = 220, bw = W / 12;
+  const svg = `<svg viewBox="0 0 ${W} ${H + 24}" class="colchart" role="img" aria-label="Gasto por mes">
+    <line x1="0" x2="${W}" y1="${H}" y2="${H}" stroke="#d0d5dd"/>
+    ${meses.map((m, i) => { const v = porMes[m], h = v / mx * (H - 24), x = i * bw + 8, w = bw - 16; return `<g><title>${MESES[+m.slice(5) - 1]} ${m.slice(0, 4)}: ${fmtM(v)}</title><rect x="${i * bw}" y="0" width="${bw}" height="${H}" fill="transparent"/>${v ? `<path d="M${x},${H} v${-(h - 4)} q0,-4 4,-4 h${w - 8} q4,0 4,4 v${h - 4} z" fill="${m === mesActual() ? "#1f5fd6" : "#8fb0ec"}"/>` : ""}${v === mx || m === mesActual() ? `<text x="${x + w / 2}" y="${H - h - 6}" text-anchor="middle" font-size="12" fill="#333">${fmtCorto(v)}</text>` : ""}<text x="${x + w / 2}" y="${H + 16}" text-anchor="middle" font-size="12" fill="#666">${MESES[+m.slice(5) - 1]}</text></g>`; }).join("")}</svg>`;
+  $("tbRes").innerHTML = `<div class="kpis"><div class="kpi main">Este mes<b>${esc(fmtM(mesV))}</b></div><div class="kpi">Últimos 12 meses<b>${esc(fmtCorto(total))}</b></div><div class="kpi">Sin aprobar<b>${pend}</b></div></div>
+   <div class="card" style="margin-bottom:12px"><h2 style="font-size:20px">Gasto por mes (en ${MON === "USD" ? "dólares" : "pesos"})</h2>${svg}</div>
+   <div class="cols"><div class="card"><h2 style="font-size:20px;margin-bottom:8px">Este mes por empresa</h2>${hbar(sumaPor("empresa_id", (x) => nomEmp(+x)))}</div>
+   <div class="card"><h2 style="font-size:20px;margin-bottom:8px">Este mes por categoría</h2>${hbar(sumaPor("categoria", (x) => x))}</div></div>
+   <div class="card" style="margin-top:12px"><h2 style="font-size:20px;margin-bottom:8px">Este mes por empleado</h2>${hbar(sumaPor("usuario_id", (x) => nomPer(x)).slice(0, 15))}</div>`;
+}
+
+/* ------------------------- ANTICIPOS Y VIAJES ------------------------- */
+const TIPOS_MOV = { anticipo: "Anticipo entregado", reintegro: "Reintegro pagado al empleado", devolucion: "Devolución del empleado" };
+async function vistaCuentas() {
+  const T = $("tab"); T.innerHTML = '<p class="mut">Cargando…</p>';
+  const [m, g, v] = await Promise.all([
+    sb.from("movimientos").select("*").order("fecha", { ascending: false }),
+    sb.from("gastos").select("id,usuario_id,empresa_id,fecha,comercio,categoria,monto,moneda,monto_ars,estado,medio_pago,viaje_id").neq("estado", "rechazado").limit(20000),
+    sb.from("viajes").select("*").order("creado", { ascending: false }),
+  ]);
+  if (m.error) { T.innerHTML = '<div class="card"><p class="err">Falta instalar las mejoras 2 en Supabase.</p></div>'; return; }
+  viajes = v.data || [];
+  const movs = m.data || [], gs = g.data || [];
+  const ids = [...new Set([...movs.map((x) => x.usuario_id), ...gs.map((x) => x.usuario_id)])];
+  const filas = ids.map((u) => {
+    const rec = movs.filter((x) => x.usuario_id === u).reduce((a, x) => a + (x.tipo === "devolucion" ? -1 : 1) * Number(x.monto), 0);
+    const ren = gs.filter((x) => x.usuario_id === u && x.medio_pago !== "tarjeta").reduce((a, x) => a + ars(x), 0);
+    return { u, rec, ren, saldo: Math.round((rec - ren) * 100) / 100 };
+  }).sort((a, b) => Math.abs(b.saldo) - Math.abs(a.saldo));
+  const pEmp = (u) => perfiles.find((p) => p.id === u)?.empresa_id;
+  const puedeCargar = (u) => esAdmin() || (u !== yo.id && ((yo.rol === "gerente" && (yo.empresas_ver || []).includes(pEmp(u))) || (yo.rol === "jefe" && esDeMiEquipo(u))));
+  const saldoTxt = (s) => s > 0 ? `<span class="b-observado badge">Debe rendir o devolver ${esc(fmt(s))}</span>` : s < 0 ? `<span class="b-pendiente badge">A reintegrarle ${esc(fmt(-s))}</span>` : '<span class="b-aprobado badge">En cero</span>';
+  const vt = viajes.map((x) => { const l = gs.filter((y) => y.viaje_id === x.id); const f = l.map((y) => y.fecha).sort(); return { ...x, l, total: l.reduce((a, y) => a + cv(y), 0), ini: f[0], fin: f[f.length - 1] }; });
+  T.innerHTML = `<div class="card" style="margin-bottom:16px"><h2 style="font-size:20px">Cuenta de cada empleado</h2>
+    <p class="mut">Recibido = anticipos y reintegros que le diste, menos lo que devolvió. Rendido = gastos pagados con plata propia o con anticipo (no cuenta la tarjeta corporativa ni lo rechazado).</p>
+    ${filas.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Empleado</th><th class="num">Recibido</th><th class="num">Rendido</th><th>Saldo</th><th></th></tr></thead><tbody>
+    ${filas.map((f) => `<tr data-u="${esc(f.u)}"><td>${esc(nomPer(f.u))}<div class="mut">${esc(nomEmp(pEmp(f.u)))}</div></td><td class="num">${esc(fmt(f.rec))}</td><td class="num">${esc(fmt(f.ren))}</td><td>${saldoTxt(f.saldo)}</td><td class="wide">${puedeCargar(f.u) ? '<button class="btn sm" data-reg="1" type="button">Registrar plata</button>' : ""}</td></tr>`).join("")}
+    </tbody></table></div>` : '<p class="mut">Todavía no hay datos.</p>'}
+    <details style="margin-top:12px"><summary>Últimos movimientos (${movs.length})</summary>${movs.length ? `<table><thead><tr><th>Fecha</th><th>Empleado</th><th>Tipo</th><th class="num">Monto</th><th>Motivo</th></tr></thead><tbody>${movs.slice(0, 50).map((x) => `<tr><td>${esc(fechaLinda(x.fecha))}</td><td>${esc(nomPer(x.usuario_id))}</td><td>${esc(TIPOS_MOV[x.tipo])}</td><td class="num">${esc(fmt(x.monto))}</td><td>${esc(x.motivo || "")}</td></tr>`).join("")}</tbody></table>` : '<p class="mut">Sin movimientos.</p>'}</details></div>
+   <div class="card"><h2 style="font-size:20px">✈️ Viajes</h2><p class="mut">Los empleados agrupan sus gastos en un viaje al cargarlos.</p>
+    ${vt.length ? `<div class="scroll"><table><thead><tr><th>Viaje</th><th>Empleado</th><th>Fechas</th><th class="num">Gastos</th><th class="num">Total</th><th></th></tr></thead><tbody>${vt.map((x) => `<tr><td>${esc(x.nombre)}</td><td>${esc(nomPer(x.usuario_id))}</td><td>${x.ini ? esc(fechaLinda(x.ini)) + (x.fin !== x.ini ? " al " + esc(fechaLinda(x.fin)) : "") : "—"}</td><td class="num">${x.l.length}</td><td class="num"><b>${esc(fmtM(x.total))}</b></td><td><button class="btn sm" data-vj="${x.id}" type="button">Ver</button></td></tr><tr class="hide" id="vj${x.id}"><td colspan="6">${x.l.map((y) => `${esc(fechaLinda(y.fecha))} · ${esc(y.comercio || "")} · ${esc(y.categoria)} · <b>${esc(fmt(y.monto, y.moneda))}</b> ${badge(y.estado)}`).join("<br>") || "Sin gastos"}</td></tr>`).join("")}</tbody></table></div>` : '<p class="mut">Todavía no hay viajes.</p>'}</div>`;
+  T.onclick = async (e) => {
+    const vj = e.target.closest("[data-vj]"); if (vj) return $("vj" + vj.dataset.vj).classList.toggle("hide");
+    const r = e.target.closest("[data-reg]"); if (!r) return;
+    const tr = r.closest("tr"), u = tr.dataset.u; if (tr.nextElementSibling?.classList.contains("regf")) return tr.nextElementSibling.remove();
+    const f = document.createElement("tr"); f.className = "regf";
+    f.innerHTML = `<td colspan="5"><div class="grid2"><div><label>Tipo</label><select class="rTipo">${Object.entries(TIPOS_MOV).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select></div><div><label>Monto en pesos</label><input class="rMonto" inputmode="decimal"></div>
+      <div><label>Fecha</label><input class="rFecha" type="date" value="${hoy()}"></div><div><label>Motivo</label><input class="rMot" placeholder="Ej: viaje a Córdoba"></div></div><div style="margin-top:10px"><button class="btn pri rOk" type="button">Guardar</button></div></td>`;
+    tr.after(f);
+    f.querySelector(".rOk").onclick = async () => {
+      const monto = Number(String(f.querySelector(".rMonto").value).replace(/\./g, "").replace(",", ".")) || 0; if (monto <= 0) return toast("Poné el monto.");
+      const { error } = await sb.from("movimientos").insert({ usuario_id: u, empresa_id: pEmp(u), tipo: f.querySelector(".rTipo").value, monto, fecha: f.querySelector(".rFecha").value || hoy(), motivo: f.querySelector(".rMot").value.trim() || null });
+      if (error) return toast("No se pudo guardar: " + error.message); toast("Guardado."); vistaCuentas();
+    };
+  };
+}
+
+/* ------------------------- TARJETA CORPORATIVA ------------------------- */
+let pdfLibA = null;
+function scriptA(src) { return new Promise((ok, ko) => { const s = document.createElement("script"); s.src = src; s.onload = ok; s.onerror = ko; document.head.appendChild(s); }); }
+const canvasB64 = (c) => c.toDataURL("image/jpeg", 0.85).split(",")[1];
+async function paginasPdf(f, max = 6) {
+  if (!pdfLibA) { const b = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/"; await scriptA(b + "pdf.min.js"); pdfLibA = window.pdfjsLib; pdfLibA.GlobalWorkerOptions.workerSrc = b + "pdf.worker.min.js"; }
+  const doc = await pdfLibA.getDocument({ data: new Uint8Array(await f.arrayBuffer()), isEvalSupported: false }).promise, out = [];
+  for (let i = 1; i <= Math.min(doc.numPages, max); i++) { const pg = await doc.getPage(i), v = pg.getViewport({ scale: 2 }), c = document.createElement("canvas"); c.width = v.width; c.height = v.height; const x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height); await pg.render({ canvasContext: x, viewport: v }).promise; out.push(canvasB64(c)); }
+  return out;
+}
+async function imagenB64(f) { const i = await new Promise((ok, ko) => { const im = new Image(); im.onload = () => ok(im); im.onerror = ko; im.src = URL.createObjectURL(f); }); const k = Math.min(1, 2000 / Math.max(i.width, i.height)), c = document.createElement("canvas"); c.width = i.width * k; c.height = i.height * k; c.getContext("2d").drawImage(i, 0, 0, c.width, c.height); return canvasB64(c); }
+let tjPeriodo = "";
+async function vistaTarjeta() {
+  const T = $("tab");
+  if (!tjPeriodo) { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); tjPeriodo = d.toISOString().slice(0, 7); }
+  T.innerHTML = `<div class="card" style="margin-bottom:16px"><h2 style="font-size:20px">💳 Resumen de la tarjeta corporativa</h2>
+    <p class="mut">Subí el resumen del banco (PDF, foto o Excel). Gasti lista los consumos y marca los que no tienen ticket cargado.</p>
+    <div class="grid2"><div><label for="tjMes">Mes del resumen</label><input type="month" id="tjMes" value="${esc(tjPeriodo)}"></div><div><label for="tjFile">Archivo</label><input type="file" id="tjFile" accept="application/pdf,image/*,.xlsx,.xls,.csv"></div></div>
+    <p class="err" id="tjErr"></p></div><div id="tjRes"><p class="mut">Cargando…</p></div>`;
+  $("tjMes").onchange = () => { tjPeriodo = $("tjMes").value; vistaTarjeta(); };
+  $("tjFile").onchange = async (e) => {
+    const f = e.target.files[0]; if (!f) return; $("tjErr").textContent = "";
+    $("tjRes").innerHTML = '<div class="leyendo"><span class="spin"></span>Gasti está leyendo el resumen… (puede tardar un minuto)</div>';
+    try {
+      const body = { modo: "resumen" };
+      if (/pdf$/i.test(f.type) || /\.pdf$/i.test(f.name)) body.imagenes = await paginasPdf(f);
+      else if (/\.(xlsx|xls|csv)$/i.test(f.name)) { const wb = XLSX.read(await f.arrayBuffer()); body.texto = wb.SheetNames.map((n) => XLSX.utils.sheet_to_csv(wb.Sheets[n])).join("\n"); }
+      else body.imagenes = [await imagenB64(f)];
+      const { data, error } = await sb.functions.invoke("leer-ticket", { body });
+      if (error || !data?.datos) throw error || new Error("sin datos");
+      const cons = (data.datos.consumos || []).filter((c) => c.monto > 0);
+      if (!cons.length) throw new Error("No encontré consumos en el archivo.");
+      if (data.datos.periodo && /^\d{4}-\d{2}$/.test(data.datos.periodo)) tjPeriodo = data.datos.periodo;
+      const dueno = (t) => { const n = normN(t); return n ? perfiles.find((p) => { const q = normN(p.nombre); return q && (q.includes(n) || n.includes(q) || q.split(" ").filter((w) => w.length > 2 && n.includes(w)).length >= 2); })?.id || null : null; };
+      await sb.from("tarjeta").delete().eq("periodo", tjPeriodo);
+      const { error: e2 } = await sb.from("tarjeta").insert(cons.map((c) => ({ periodo: tjPeriodo, fecha: /^\d{4}-\d{2}-\d{2}$/.test(c.fecha) ? c.fecha : null, comercio: c.comercio, monto: c.monto, moneda: c.moneda || "ARS", titular: c.titular || null, usuario_id: dueno(c.titular) })));
+      if (e2) throw e2;
+      toast(cons.length + " consumos leídos."); vistaTarjeta();
+    } catch (err) {
+      let det = err?.message || ""; try { det = (await err.context.json()).error || det; } catch {}
+      $("tjErr").textContent = "No pude leer el resumen" + (det ? ": " + det : "") + "."; $("tjRes").innerHTML = "";
+    }
+  };
+  const { data: cons, error } = await sb.from("tarjeta").select("*").eq("periodo", tjPeriodo).order("fecha");
+  if (error) { $("tjRes").innerHTML = '<div class="card"><p class="err">Falta instalar las mejoras 2 en Supabase.</p></div>'; return; }
+  if (!cons.length) { $("tjRes").innerHTML = '<p class="mut">No hay un resumen cargado para este mes.</p>'; return; }
+  const [y, m] = tjPeriodo.split("-").map(Number), ini = new Date(y, m - 3, 1).toISOString().slice(0, 10), fin = new Date(y, m + 1, 0).toISOString().slice(0, 10);
+  const { data: gs } = await sb.from("gastos").select("id,usuario_id,fecha,comercio,monto,moneda,monto_ars,medio_pago,estado").gte("fecha", ini).lte("fecha", fin).neq("estado", "rechazado");
+  const usados = new Set(), dias = (a, b) => Math.abs((new Date(a) - new Date(b)) / 864e5);
+  const filas = cons.map((c) => {
+    const cand = (gs || []).filter((g) => !usados.has(g.id) && (!c.usuario_id || g.usuario_id === c.usuario_id) && (!c.fecha || dias(g.fecha, c.fecha) <= 5) &&
+      (c.moneda === g.moneda ? Math.abs(Number(g.monto) - Number(c.monto)) <= Math.max(1, c.monto * 0.01) : c.moneda === "ARS" && Math.abs(ars(g) - c.monto) <= c.monto * 0.03))
+      .sort((a, b) => (b.medio_pago === "tarjeta") - (a.medio_pago === "tarjeta"));
+    const g = cand[0]; if (g) usados.add(g.id); return { c, g };
+  });
+  const sin = filas.filter((f) => !f.g), opP = (sel) => '<option value="">¿De quién es?</option>' + perfiles.filter((p) => p.activo !== false).map((p) => `<option value="${p.id}"${p.id === sel ? " selected" : ""}>${esc(p.nombre || p.email)}</option>`).join("");
+  $("tjRes").innerHTML = `<div class="kpis"><div class="kpi main">Consumos del resumen<b>${filas.length}</b></div><div class="kpi">Con ticket<b>${filas.length - sin.length}</b></div><div class="kpi">Sin ticket<b>${sin.length}</b></div></div>
+   ${sin.length ? '<div style="margin-bottom:10px"><button class="btn pri" id="tjAv" type="button">Avisar a los que tienen consumos sin ticket</button></div>' : ""}
+   <div class="scroll"><table class="stack"><thead><tr><th>Fecha</th><th>Comercio</th><th class="num">Monto</th><th>Titular</th><th>Ticket</th></tr></thead><tbody>
+   ${filas.map(({ c, g }) => `<tr data-c="${c.id}"><td>${esc(c.fecha ? fechaLinda(c.fecha) : "")}</td><td>${esc(c.comercio || "")}</td><td class="num">${esc(fmt(c.monto, c.moneda))}</td><td>${esc(c.titular || "")}<select data-tu="1" aria-label="Empleado">${opP(c.usuario_id)}</select></td>
+    <td>${g ? `<span class="badge b-aprobado">✅ Con ticket</span><div class="mut">${esc(nomPer(g.usuario_id))} · ${esc(g.comercio || "")}</div>` : '<span class="badge b-rechazado">⚠️ Sin ticket</span>'}</td></tr>`).join("")}</tbody></table></div>`;
+  $("tjRes").onchange = async (e) => { if (!e.target.dataset.tu) return; const { error } = await sb.from("tarjeta").update({ usuario_id: e.target.value || null }).eq("id", Number(e.target.closest("tr").dataset.c)); if (error) return toast("No se pudo guardar."); vistaTarjeta(); };
+  if ($("tjAv")) $("tjAv").onclick = async () => {
+    const por = {}; sin.forEach(({ c }) => c.usuario_id && (por[c.usuario_id] = por[c.usuario_id] || []).push(c));
+    const sinDueno = sin.filter(({ c }) => !c.usuario_id).length;
+    const av = Object.entries(por).map(([u, l]) => ({ usuario_id: u, texto: `Tarjeta corporativa ${tjPeriodo}: tenés ${l.length} ${l.length === 1 ? "consumo" : "consumos"} sin ticket (${l.slice(0, 3).map((c) => c.comercio + " " + fmt(c.monto, c.moneda)).join(", ")}${l.length > 3 ? "…" : ""}). Cargalos en Gasti eligiendo "tarjeta corporativa".` }));
+    if (!av.length) return toast("Primero elegí de quién es cada consumo.");
+    const { error } = await sb.from("avisos").insert(av); if (error) return toast("No se pudo avisar: " + error.message);
+    toast(`Avisé a ${av.length} ${av.length === 1 ? "persona" : "personas"}.` + (sinDueno ? ` Quedan ${sinDueno} consumos sin dueño asignado.` : ""));
+  };
+}
+const normN = (x) => String(x || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z ]/g, " ").replace(/\s+/g, " ").trim();
+
+/* ------------------------- TOPES, KM Y CIERRES ------------------------- */
+async function vistaAjustes() {
+  const T = $("tab"); await cargarAjustes();
+  const opCat = '<option value="">Todas las categorías</option>' + CATEGORIAS.map((c) => `<option>${esc(c)}</option>`).join("");
+  const opPer = '<option value="">Todos los empleados</option>' + perfiles.filter((p) => p.activo !== false).map((p) => `<option value="${p.id}">${esc(p.nombre || p.email)}</option>`).join("");
+  T.innerHTML = `<div class="card" style="margin-bottom:16px;max-width:560px"><h2 style="font-size:20px">💱 Cotización y 🚗 kilómetros</h2>
+    <p class="mut">Lo que se reintegra por cada km recorrido con vehículo propio.</p>
+    <label for="tDol" style="margin-top:0">Dólar para convertir gastos en moneda extranjera</label><select id="tDol" style="margin-bottom:12px">${Object.entries({ oficial: "Oficial (BNA)", tarjeta: "Tarjeta", bolsa: "MEP", blue: "Blue", mayorista: "Mayorista" }).map(([k, v]) => `<option value="${k}"${k === casaDolar ? " selected" : ""}>${v}</option>`).join("")}</select>
+    <div style="display:flex;gap:8px"><input id="vKm" inputmode="decimal" value="${valorKm ? esc(String(valorKm).replace(".", ",")) : ""}" placeholder="Ej: 350" aria-label="Valor por km"><button class="btn sm pri" id="gKm" type="button">Guardar</button></div></div>
+   <div class="card" style="margin-bottom:16px"><h2 style="font-size:20px">Topes de gasto (en pesos)</h2>
+    <p class="mut">Si un empleado se pasa, la app le avisa antes de guardar y en la Central el gasto aparece marcado. Un tope de un empleado puntual reemplaza al general.</p>
+    <div class="grid2"><div><label for="tCat">Categoría</label><select id="tCat">${opCat}</select></div><div><label for="tPer">Empleado</label><select id="tPer">${opPer}</select></div>
+    <div><label for="tPeriodo">Período</label><select id="tPeriodo"><option value="dia">Por día</option><option value="mes">Por mes</option></select></div><div><label for="tMonto">Tope</label><input id="tMonto" inputmode="decimal" placeholder="Ej: 25000"></div></div>
+    <div style="margin-top:12px"><button class="btn pri" id="tOk" type="button">Agregar tope</button></div>
+    ${topes.length ? `<div class="scroll" style="margin-top:14px"><table><thead><tr><th>Categoría</th><th>Empleado</th><th>Período</th><th class="num">Tope</th><th></th></tr></thead><tbody>${topes.map((t) => `<tr><td>${esc(t.categoria || "Todas")}</td><td>${esc(t.usuario_id ? nomPer(t.usuario_id) : "Todos")}</td><td>${t.periodo === "dia" ? "Por día" : "Por mes"}</td><td class="num">${esc(fmt(t.monto))}</td><td><button class="btn sm" data-tb="${t.id}" type="button">Quitar</button></td></tr>`).join("")}</tbody></table></div>` : '<p class="mut" style="margin-top:12px">Todavía no hay topes.</p>'}</div>
+   <div class="card"><h2 style="font-size:20px">📅 Cierre de mes y recordatorios</h2>
+    <p class="mut">El día 1 a las 00:05 Gasti cierra el mes anterior: arma el resumen, deja el Excel listo acá y avisa a administración, gerentes y contadora. Los lunes y jueves a las 9 recuerda a cada empleado los gastos que tiene para corregir, y desde el 25 les pide cargar los tickets que falten.</p>
+    ${cierres.length ? `<table><thead><tr><th>Mes</th><th class="num">Gastos</th><th class="num">Total</th><th>Contadora</th><th></th></tr></thead><tbody>${cierres.map((c) => `<tr><td>${esc(c.mes)}</td><td class="num">${c.cantidad}</td><td class="num">${esc(fmt(c.total))}</td><td>${c.enviado ? "Enviado" : "Falta enviar"}</td><td><button class="btn sm" data-cx="${esc(c.mes)}" type="button">Ver Excel</button></td></tr>`).join("")}</tbody></table>` : '<p class="mut">Todavía no hubo cierres.</p>'}
+    <div style="margin-top:12px"><button class="btn sm" id="cAhora" type="button">Cerrar el mes anterior ahora</button></div></div>`;
+  $("tDol").onchange = async () => { const { error } = await sb.from("ajustes").upsert({ clave: "tipo_dolar", valor: $("tDol").value }); if (error) return toast("No se pudo guardar: " + error.message); casaDolar = $("tDol").value; toast("Guardado."); };
+  $("gKm").onclick = async () => {
+    const v = Number(String($("vKm").value).replace(/\./g, "").replace(",", ".")) || 0;
+    const { error } = await sb.from("ajustes").upsert({ clave: "valor_km", valor: v }); if (error) return toast("No se pudo guardar: " + error.message);
+    toast("Valor por km guardado."); vistaAjustes();
+  };
+  $("tOk").onclick = async () => {
+    const monto = Number(String($("tMonto").value).replace(/\./g, "").replace(",", ".")) || 0; if (monto <= 0) return toast("Poné el monto del tope.");
+    const { error } = await sb.from("topes").insert({ categoria: $("tCat").value || null, usuario_id: $("tPer").value || null, periodo: $("tPeriodo").value, monto });
+    if (error) return toast("No se pudo guardar: " + error.message); toast("Tope agregado."); vistaAjustes();
+  };
+  $("cAhora").onclick = async () => { const { error } = await sb.rpc("cerrar_mes"); if (error) return toast("No se pudo cerrar: " + error.message); toast("Mes cerrado. Mirá el aviso en Gastos."); vistaAjustes(); };
+  T.onclick = async (e) => {
+    const b = e.target.closest("[data-tb]"), cx = e.target.closest("[data-cx]");
+    if (b) { const { error } = await sb.from("topes").delete().eq("id", Number(b.dataset.tb)); if (error) return toast("No se pudo quitar."); toast("Tope quitado."); vistaAjustes(); }
+    if (cx) { F.mes = cx.dataset.cx; tab = "gastos"; await render(); excel(); }
+  };
+}
+
 let autorizados = [];
 async function vistaEmpleados() {
   const T = $("tab");
@@ -175,19 +542,25 @@ async function vistaEmpleados() {
   autorizados = data; await cargarBase();
   const opEmp = (sel) => empresas.map((e) => `<option value="${e.id}"${e.id === sel ? " selected" : ""}>${esc(e.nombre)}</option>`).join("");
   const reg = (m) => perfiles.find((p) => (p.email || "").toLowerCase() === m);
+  const opNiv = (sel) => Object.entries(NIVELES).map(([k, v]) => `<option value="${k}"${k === sel ? " selected" : ""}>${esc(v)}</option>`).join("");
+  const opJefe = (sel, yoMismo) => '<option value="">Sin jefe (aprueba gerente o admin)</option>' + autorizados.filter((a) => a.email !== yoMismo && ["jefe", "gerente", "admin"].includes(a.rol)).map((a) => `<option value="${esc(a.email)}"${a.email === sel ? " selected" : ""}>${esc(a.nombre)}</option>`).join("");
+  const chEmp = (lista, cls) => empresas.map((e) => `<label class="ev"><input type="checkbox" class="${cls}" value="${e.id}"${(lista || []).includes(e.id) ? " checked" : ""}> ${esc(e.nombre)}</label>`).join("");
   T.innerHTML = `<div class="card" style="margin-bottom:16px"><h2 style="font-size:20px">Habilitar un empleado</h2>
    <p class="mut">Solo pueden entrar los mails que agregues acá. El nombre, cargo y empresa los fijás vos y el empleado no los puede cambiar.</p>
    <div class="grid2"><div><label for="nMail">Mail</label><input id="nMail" type="email" placeholder="nombre@empresa.com"></div><div><label for="nNom">Nombre y apellido</label><input id="nNom"></div>
    <div><label for="nCar">Cargo</label><input id="nCar" placeholder="Ej: Vendedor"></div><div><label for="nEmp2">Empresa</label><select id="nEmp2">${opEmp()}</select></div></div>
-   <label for="nRol">Rol</label><select id="nRol" style="max-width:260px"><option value="empleado">Empleado</option><option value="admin">Administrador</option></select>
+   <div class="grid2"><div><label for="nRol">Nivel de autorización</label><select id="nRol">${opNiv("empleado")}</select></div><div><label for="nJefe">Jefe que aprueba sus gastos (opcional)</label><select id="nJefe">${opJefe("")}</select></div></div>
+   <div id="nEvBox" class="hide"><label>Empresas que puede ver (si no marcás ninguna y es contadora, ve todas)</label><div class="evs">${chEmp([], "nEv")}</div></div>
    <div style="margin-top:14px"><button class="btn pri" id="nOk" type="button">Habilitar</button></div><p class="err" id="nErr"></p></div>
    <div class="card" style="margin-bottom:16px"><p style="margin:0">Después mandale este link por WhatsApp: <b id="lnk"></b> <button class="btn sm" id="cp" type="button">Copiar</button></p>
    <p class="mut" style="margin:6px 0 0">Entra con su mail. En el celular: Android, menú ⋮ y "Instalar app"; iPhone, botón Compartir y "Agregar a inicio".</p></div>
-   <div class="scroll"><table class="stack"><thead><tr><th>Nombre</th><th>Cargo</th><th>Mail</th><th>Empresa</th><th>Rol</th><th>Estado</th><th></th></tr></thead><tbody>
+   <div class="scroll"><table class="stack"><thead><tr><th>Nombre</th><th>Cargo</th><th>Mail</th><th>Empresa</th><th>Nivel</th><th>Jefe</th><th>Empresas que ve</th><th>Estado</th><th></th></tr></thead><tbody>
    ${autorizados.map((a) => `<tr data-m="${esc(a.email)}"><td><input data-f="nombre" aria-label="Nombre" value="${esc(a.nombre)}" style="min-height:38px"></td>
     <td><input data-f="cargo" aria-label="Cargo" value="${esc(a.cargo || "")}" style="min-height:38px"></td><td>${esc(a.email)}</td>
     <td><select data-f="empresa_id" aria-label="Empresa">${opEmp(a.empresa_id)}</select></td>
-    <td><select data-f="rol" aria-label="Rol"${a.email === (ses.user.email || "").toLowerCase() ? " disabled" : ""}><option value="empleado"${a.rol === "empleado" ? " selected" : ""}>Empleado</option><option value="admin"${a.rol === "admin" ? " selected" : ""}>Administrador</option></select></td>
+    <td><select data-f="rol" aria-label="Rol"${a.email === (ses.user.email || "").toLowerCase() ? " disabled" : ""}>${opNiv(a.rol)}</select></td>
+    <td><select data-f="jefe_email" aria-label="Jefe">${opJefe(a.jefe_email || "", a.email)}</select></td>
+    <td>${a.rol === "gerente" || a.rol === "contadora" ? `<div class="evs">${chEmp(a.empresas_ver, "ev")}</div>` : '<span class="mut">—</span>'}</td>
     <td>${reg(a.email) ? '<span class="badge b-aprobado">Ya entró</span>' : '<span class="badge b-pendiente">Todavía no entró</span>'}</td>
     <td>${a.email === (ses.user.email || "").toLowerCase() ? "" : '<button class="btn sm" data-q="1">Quitar acceso</button>'}</td></tr>`).join("")}
    </tbody></table></div>
@@ -198,17 +571,23 @@ async function vistaEmpleados() {
   $("nOk").onclick = async () => {
     const email = $("nMail").value.trim().toLowerCase(), nombre = $("nNom").value.trim();
     if (!/^\S+@\S+\.\S+$/.test(email) || !nombre) return ($("nErr").textContent = "Completá el mail y el nombre.");
-    const { error } = await sb.from("autorizados").upsert({ email, nombre, cargo: $("nCar").value.trim(), empresa_id: Number($("nEmp2").value), rol: $("nRol").value });
+    const empresas_ver = [...T.querySelectorAll(".nEv:checked")].map((c) => Number(c.value));
+    const { error } = await sb.from("autorizados").upsert({ email, nombre, cargo: $("nCar").value.trim(), empresa_id: Number($("nEmp2").value), rol: $("nRol").value, jefe_email: $("nJefe").value || null, empresas_ver });
     if (error) return ($("nErr").textContent = "No se pudo guardar: " + error.message);
     toast(nombre + " ya puede entrar."); vistaEmpleados();
   };
+  $("nRol").onchange = () => $("nEvBox").classList.toggle("hide", !["gerente", "contadora"].includes($("nRol").value));
   const tb = T.querySelector("tbody");
   tb.onchange = async (e) => {
-    const f = e.target.dataset.f, m = e.target.closest("tr").dataset.m; if (!f) return;
-    const v = f === "empresa_id" ? Number(e.target.value) : e.target.value.trim();
+    const tr = e.target.closest("tr"), m = tr.dataset.m;
+    let f = e.target.dataset.f, v;
+    if (e.target.classList.contains("ev")) { f = "empresas_ver"; v = [...tr.querySelectorAll(".ev:checked")].map((c) => Number(c.value)); }
+    else if (!f) return;
+    else v = f === "empresa_id" ? Number(e.target.value) : f === "jefe_email" ? e.target.value || null : e.target.value.trim();
     const { error } = await sb.from("autorizados").update({ [f]: v }).eq("email", m);
     if (error) return toast("No se pudo guardar: " + error.message);
     toast("Guardado."); await cargarBase();
+    if (f === "rol") vistaEmpleados();
   };
   tb.onclick = async (e) => {
     const b = e.target.closest("[data-q]"); if (!b) return;
