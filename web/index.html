@@ -38,6 +38,7 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="config.js"></script>
 <script src="common.js"></script>
+<script src="portal-proveedor.js"></script>
 <script>
 {
 document.querySelector('.bar').innerHTML = document.querySelector('.bar').innerHTML.replace('${GASTI}', GASTI_SVG);
@@ -49,7 +50,7 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catc
 async function iniciar() {
   if (!sb) { main.innerHTML = '<div class="card"><h2>Falta configurar</h2><p>La app todavía no está conectada a la base de datos. Completá el archivo config.js.</p></div>'; return; }
   const { data } = await sb.auth.getSession(); ses = data.session;
-  if (!ses) { $("salir").classList.add("hide"); montarLogin(main, (s) => { ses = s; iniciar(); }); return; }
+  if (!ses) { $("salir").classList.add("hide"); montarLogin(main, (s) => { ses = s; iniciar(); }); main.insertAdjacentHTML("beforeend", '<div style="max-width:420px;margin:0 auto 30px"><a class="btn areaprov" href="proveedor/">🏭 Área Proveedores</a><p class="mut" style="text-align:center;font-size:13px;margin-top:6px">Para proveedores del grupo: enviar facturas y ver pagos.</p></div>'); return; }
   $("salir").classList.remove("hide");
   if (necesitaClave(ses)) return crearClave(main, async () => { const r = await sb.auth.getSession(); ses = r.data.session; iniciar(); });
   const [p, e] = await Promise.all([sb.from("perfiles").select("*").eq("id", ses.user.id).maybeSingle(), sb.from("empresas").select("*").order("nombre")]);
@@ -60,10 +61,19 @@ async function iniciar() {
   await cargarViajes();
   if (!perfil) { main.innerHTML = `<div class="card"><h2>Mail no habilitado</h2><p>Tu mail (${esc(ses.user.email)}) todavía no está habilitado en Gasti. Pedile a administración que te agregue.</p></div>`; return; }
   if (perfil.activo === false) { main.innerHTML = '<div class="card"><h2>Usuario desactivado</h2><p>Hablá con administración.</p></div>'; return; }
+  if (perfil.rol === "proveedor") { $("quien").textContent = perfil.nombre + " · Proveedor"; return window.portalProveedor({ main, perfil, empresas, ses, compartido: await tomarCompartido() }); }
   const emp = empresas.find((x) => x.id === perfil.empresa_id);
-  if (perfil.rol && perfil.rol !== "empleado") $("central").classList.remove("hide");
+  if (perfil.rol && !["empleado", "proveedor"].includes(perfil.rol)) $("central").classList.remove("hide");
   $("quien").textContent = [perfil.nombre, perfil.cargo, emp && emp.nombre].filter(Boolean).join(" · ");
-  inicio();
+  const comp = await tomarCompartido(false);
+  if (!comp) return inicio();
+  if (!["admin", "gerente"].includes(perfil.rol)) { await tomarCompartido(); return nuevaFoto(comp); }
+  main.innerHTML = `<div class="hola">${GASTI_SVG}<div class="globo">Me llegó <b>${esc(comp.name)}</b>. ¿Qué es?</div></div>
+   <div class="hero"><button class="btn pri" id="cGas" type="button">🧾 Un gasto mío</button><button class="btn" id="cFac" type="button">🏭 Factura de un proveedor</button></div>
+   <button class="btn sm" id="cNo" type="button" style="margin-top:10px">Cancelar</button>`;
+  $("cGas").onclick = async () => { await tomarCompartido(); nuevaFoto(comp); };
+  $("cFac").onclick = () => { location.href = "proveedores.html?compartido=1"; };
+  $("cNo").onclick = async () => { await tomarCompartido(); inicio(); };
 }
 
 const ICAM = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3"/><path d="M7 12h10"/></svg>';
@@ -120,6 +130,8 @@ async function inicio() {
 }
 
 let misGastos = [];
+/* Empresas donde esta persona puede cargar gastos (las asigna el admin) */
+const misEmp = () => perfil.rol === "admin" ? empresas : empresas.filter((e) => e.id === perfil.empresa_id || (perfil.empresas_ver || []).includes(e.id));
 /* Cuenta corriente: anticipos y reintegros recibidos menos lo gastado con plata propia o anticipo */
 async function mostrarSaldo() {
   const [m, g] = await Promise.all([sb.from("movimientos").select("tipo,monto").eq("usuario_id", ses.user.id), sb.from("gastos").select("monto_ars,medio_pago,estado").eq("usuario_id", ses.user.id).neq("estado", "rechazado").neq("medio_pago", "tarjeta")]);
@@ -171,7 +183,7 @@ async function nuevaFoto(f) {
   main.innerHTML = `<img class="prev" src="${url}" alt="Ticket escaneado"><div class="leyendo" id="ley"><span class="spin"></span>Gasti está leyendo el ticket…</div>`;
   let datos = {}, aviso = "";
   try {
-    const { data, error } = await sb.functions.invoke("leer-ticket", { body: { imagen: await aBase64(foto), tipo: "image/jpeg", empresas: empresas.map((x) => x.nombre) } });
+    const { data, error } = await sb.functions.invoke("leer-ticket", { body: { imagen: await aBase64(foto), tipo: "image/jpeg", empresas: misEmp().map((x) => x.nombre) } });
     if (error || !data?.datos) throw error || new Error("sin datos");
     datos = conEmpresa(data.datos);
     if (!datos.es_comprobante) aviso = "Esto no parece un comprobante. Revisá la foto o completá los datos a mano.";
@@ -206,7 +218,7 @@ async function revisarTope(categoria, fecha, monto) {
 /* La IA devuelve el nombre de la empresa: lo paso a su número */
 function conEmpresa(d) {
   const n = String(d.empresa || "").toLowerCase().trim();
-  const e = n && empresas.find((x) => x.nombre.toLowerCase() === n || x.nombre.toLowerCase().includes(n) || n.includes(x.nombre.toLowerCase().split(" ").pop()));
+  const e = n && misEmp().find((x) => x.nombre.toLowerCase() === n || x.nombre.toLowerCase().includes(n) || n.includes(x.nombre.toLowerCase().split(" ").pop()));
   return e ? { ...d, empresa_id: e.id } : d;
 }
 /* Cargar un gasto hablando: el navegador pasa la voz a texto y Gasti completa el formulario */
@@ -236,7 +248,7 @@ function dictar() {
     const texto = $("vTxt").value.trim(); if (!texto) return ($("vErr").textContent = "Primero decí o escribí el gasto.");
     main.innerHTML = '<div class="leyendo"><span class="spin"></span>Gasti está armando el gasto…</div>';
     try {
-      const { data, error } = await sb.functions.invoke("leer-ticket", { body: { texto, empresas: empresas.map((x) => x.nombre) } });
+      const { data, error } = await sb.functions.invoke("leer-ticket", { body: { texto, empresas: misEmp().map((x) => x.nombre) } });
       if (error || !data?.datos) throw error || new Error("sin datos");
       const d = conEmpresa(data.datos); d.nota = d.nota || texto;
       formulario(d, d.observaciones || "Revisá que esté todo bien y guardá. Si tenés el ticket, después podés sumarle la foto.");
@@ -252,7 +264,7 @@ function formKm(d, aviso = "") {
    ${valorKm ? `<p class="mut">Se paga ${esc(fmt(valorKm))} por kilómetro.</p>` : '<div class="aviso">La central todavía no fijó el valor por kilómetro. Podés cargarlo igual y administración lo completa.</div>'}
    <div class="grid2"><div><label for="kFecha">Fecha</label><input id="kFecha" type="date" value="${esc(d.fecha || hoy())}"></div>
    <div><label for="kKm">Kilómetros recorridos</label><input id="kKm" inputmode="decimal" value="${d.km ? esc(String(d.km).replace(".", ",")) : ""}" placeholder="0"></div></div>
-   <label for="kEmp">Empresa a la que corresponde</label><select id="kEmp">${empresas.map((x) => `<option value="${x.id}"${x.id === (d.empresa_id || perfil.empresa_id) ? " selected" : ""}>${esc(x.nombre)}</option>`).join("")}</select>
+   <label for="kEmp">Empresa a la que corresponde</label><select id="kEmp">${misEmp().map((x) => `<option value="${x.id}"${x.id === (d.empresa_id || perfil.empresa_id) ? " selected" : ""}>${esc(x.nombre)}</option>`).join("")}</select>
    <label for="kViaje">Viaje (opcional)</label><select id="kViaje">${opViajes(d.viaje_id)}</select>
    <label for="kNota">Recorrido y motivo</label><textarea id="kNota" placeholder="Ej: Oficina → cliente en Pilar, ida y vuelta">${esc(d.nota || "")}</textarea>
    <div class="tot" style="margin-top:14px"><span>Total a reintegrar</span><b id="kTot">${esc(fmt(0))}</b></div>
@@ -280,7 +292,7 @@ function formulario(d, aviso = "", url = "") {
    ${aviso ? `<div class="aviso">${esc(aviso)}</div>` : url ? '<div class="aviso" style="background:#e3f5ea;color:#145c33">Listo, revisá que los datos estén bien y guardá.</div>' : ""}
    <div class="grid2"><div><label for="fFecha">Fecha</label><input id="fFecha" type="date" value="${esc(/^\d{4}-\d{2}-\d{2}$/.test(d.fecha || "") ? d.fecha : hoy())}"></div>
    <div><label for="fMonto">Monto total</label><input id="fMonto" inputmode="decimal" value="${d.monto ? esc(String(d.monto).replace(".", ",")) : ""}" placeholder="0,00"></div></div>
-   <label for="fEmp">Empresa a la que corresponde el gasto</label><select id="fEmp">${empresas.map((x) => `<option value="${x.id}"${x.id === (d.empresa_id || perfil.empresa_id) ? " selected" : ""}>${esc(x.nombre)}</option>`).join("")}</select>
+   <label for="fEmp">Empresa a la que corresponde el gasto</label><select id="fEmp">${misEmp().map((x) => `<option value="${x.id}"${x.id === (d.empresa_id || perfil.empresa_id) ? " selected" : ""}>${esc(x.nombre)}</option>`).join("")}</select>
    <label for="fCom">Comercio</label><input id="fCom" value="${esc(d.comercio || "")}">
    <div class="grid2"><div><label for="fCat">Categoría</label><select id="fCat">${CATEGORIAS.map((c) => `<option${c === d.categoria ? " selected" : ""}>${c}</option>`).join("")}</select></div>
    <div><label for="fMon">Moneda</label><select id="fMon">${["ARS", "USD", "EUR", "BRL", "CLP", "UYU"].map((m) => `<option${m === (d.moneda || "ARS") ? " selected" : ""}>${m}</option>`).join("")}</select></div></div>

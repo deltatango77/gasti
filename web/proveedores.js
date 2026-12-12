@@ -1,0 +1,469 @@
+/* Gasti · Proveedores: facturas a pagar, vencimientos, pagos y saldos */
+{
+$("gs").innerHTML = GASTI_SVG;
+const main = $("main");
+let ses = null, yo = null, empresas = [], provs = [], facts = [], ocs = [], ocsFalta = false, urls = {}, tab = new URLSearchParams(location.search).get("tab") || "facturas";
+const F = { empresa: "", estado: "abiertas" };
+const ESTF = { pendiente: "Pendiente", aprobada: "Aprobada", rechazada: "Rechazada", pagada: "Pagada" };
+const BADGE = { pendiente: "b-pendiente", aprobada: "b-observado", rechazada: "b-rechazado", pagada: "b-aprobado" };
+const bdg = (e) => `<span class="badge ${BADGE[e]}">${esc(ESTF[e] || e)}</span>`;
+const nomEmp = (id) => empresas.find((e) => e.id === Number(id))?.nombre || "";
+const nomProv = (id) => provs.find((p) => p.id === Number(id))?.nombre || "";
+const esAdmin = () => yo?.rol === "admin";
+const puedePagar = (emp) => esAdmin() || (yo?.rol === "gerente" && (yo.empresas_ver || []).includes(Number(emp)));
+const misEmpresas = () => (yo?.rol === "gerente" || yo?.rol === "contadora") && (yo.empresas_ver || []).length ? empresas.filter((e) => yo.empresas_ver.includes(e.id)) : empresas;
+const saldo = (f) => Math.max(0, Number(f.monto) - Number(f.pagado || 0));
+const numero = (v) => { let t = String(v || "").trim().replace(/[^\d.,]/g, ""); if (t.includes(",")) t = t.replace(/\./g, "").replace(",", "."); else if (/^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, ""); return Number(t) || 0; };
+const sumaPorMon = (l, f) => { const t = {}; l.forEach((x) => (t[x.moneda] = (t[x.moneda] || 0) + f(x))); return Object.keys(t).length ? Object.entries(t).map(([m, v]) => fmt(v, m)).join(" + ") : fmt(0); };
+const diasA = (d) => Math.round((new Date(d + "T12:00:00") - new Date(hoy() + "T12:00:00")) / 864e5);
+const masDias = (d, n) => { const x = new Date(d + "T12:00:00"); x.setDate(x.getDate() + n); return x.toISOString().slice(0, 10); };
+
+async function iniciar() {
+  if (!sb) { main.innerHTML = '<div class="card"><p>Falta configurar config.js.</p></div>'; return; }
+  const { data } = await sb.auth.getSession(); ses = data.session;
+  if (!ses) return montarLogin(main, (s) => { ses = s; iniciar(); });
+  $("salir").classList.remove("hide");
+  if (necesitaClave(ses)) return crearClave(main, async () => { const r = await sb.auth.getSession(); ses = r.data.session; iniciar(); });
+  const { data: p } = await sb.from("perfiles").select("*").eq("id", ses.user.id).maybeSingle(); yo = p;
+  if (!yo || !["admin", "gerente", "contadora"].includes(yo.rol)) { main.innerHTML = '<div class="card"><h2>Sin permiso</h2><p>Proveedores lo ven el administrador, los gerentes y la contadora.</p></div>'; return; }
+  const e = await sb.from("empresas").select("*").order("id"); empresas = e.data || [];
+  await cargar();
+  const comp = await tomarCompartido();
+  if (comp && misEmpresas().some((e) => puedePagar(e.id))) { tab = "facturas"; render(); return nuevaFactura(comp); }
+  render();
+}
+async function cargar() {
+  const [p, f] = await Promise.all([sb.from("proveedores").select("*").order("nombre"), sb.from("facturas_prov").select("*").order("vencimiento", { ascending: true, nullsFirst: false }).limit(5000)]);
+  if (p.error || f.error) { main.innerHTML = '<div class="card"><h2>Falta un paso</h2><p>Hay que correr el SQL de proveedores en Supabase.</p></div>'; throw new Error("sin tablas"); }
+  provs = p.data || []; facts = f.data || [];
+  const o = await sb.from("ordenes_compra").select("*").order("id", { ascending: false }).limit(2000);
+  ocsFalta = !!o.error; ocs = o.data || [];
+  const paths = [...facts.map((x) => x.foto_path), ...ocs.map((x) => x.remito_path), ...provs.map((x) => x.constancia_path)].filter((x) => x && !urls[x]);
+  for (let i = 0; i < paths.length; i += 100) { const { data: s } = await sb.storage.from("tickets").createSignedUrls(paths.slice(i, i + 100), 7200); (s || []).forEach((x) => x.signedUrl && (urls[x.path] = x.signedUrl)); }
+}
+function render() {
+  const b = (t, n) => `<button data-t="${t}" class="${tab === t ? "on" : ""}">${n}</button>`;
+  main.innerHTML = `<div class="tabs">${b("facturas", "Facturas a pagar")}${b("compras", "Órdenes de compra")}${b("proveedores", "Proveedores")}${esAdmin() ? b("arca", "🔌 Conexión ARCA") : ""}</div><div id="tab"></div>`;
+  main.querySelector(".tabs").onclick = (e) => { const t = e.target.dataset.t; if (t) { tab = t; render(); } };
+  tab === "facturas" ? vistaFacturas() : tab === "compras" ? vistaCompras() : tab === "arca" ? vistaArca() : vistaProveedores();
+}
+
+/* ------------------------------ FACTURAS ------------------------------ */
+function filtradas() {
+  return facts.filter((f) => (!F.empresa || String(f.empresa_id) === F.empresa) && (F.estado === "todas" || (F.estado === "abiertas" ? ["pendiente", "aprobada"].includes(f.estado) : f.estado === F.estado)));
+}
+function vistaFacturas() {
+  const T = $("tab"), cargar = misEmpresas().some((e) => puedePagar(e.id));
+  const abiertas = facts.filter((f) => ["pendiente", "aprobada"].includes(f.estado) && (!F.empresa || String(f.empresa_id) === F.empresa));
+  const vencidas = abiertas.filter((f) => f.vencimiento && diasA(f.vencimiento) < 0), semana = abiertas.filter((f) => f.vencimiento && diasA(f.vencimiento) >= 0 && diasA(f.vencimiento) <= 7);
+  const l = filtradas();
+  T.innerHTML = `${cargar ? `<div class="hero" style="margin-bottom:12px"><button class="btn pri" id="bCam" type="button">📷 Escanear factura</button><button class="btn" id="bGal" type="button">Subir PDF o foto</button></div><div style="margin-bottom:14px"><button class="btn sm" id="bMan" type="button">Cargar factura a mano</button></div>` : ""}
+   <div class="kpis"><div class="kpi main">A pagar<b>${esc(sumaPorMon(abiertas, saldo))}</b></div><div class="kpi">Vencido<b style="color:${vencidas.length ? "#c0260a" : "inherit"}">${esc(sumaPorMon(vencidas, saldo))}</b></div><div class="kpi">Vence en 7 días<b>${esc(sumaPorMon(semana, saldo))}</b></div></div>
+   <div class="filt card" style="grid-template-columns:repeat(2,minmax(0,1fr)) auto">
+    <div><label for="qEmp">Empresa</label><select id="qEmp"><option value="">Todas</option>${misEmpresas().map((e) => `<option value="${e.id}"${String(e.id) === F.empresa ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div>
+    <div><label for="qEst">Mostrar</label><select id="qEst">${Object.entries({ abiertas: "A pagar (pendientes y aprobadas)", pendiente: "Pendientes de aprobar", aprobada: "Aprobadas", pagada: "Pagadas", rechazada: "Rechazadas", todas: "Todas" }).map(([k, v]) => `<option value="${k}"${k === F.estado ? " selected" : ""}>${v}</option>`).join("")}</select></div>
+    <button class="btn dark" id="xls" type="button">Excel para la contadora</button></div>
+   <h2 style="font-size:22px;margin:16px 0 6px">Facturas (${l.length})</h2>
+   ${l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Factura</th><th>Vence</th><th>Proveedor</th><th>Empresa</th><th>Comprobante</th><th class="num">Total</th><th class="num">Saldo</th><th>Estado</th><th></th></tr></thead><tbody>
+   ${l.map((f) => { const d = f.vencimiento ? diasA(f.vencimiento) : null, abierta = ["pendiente", "aprobada"].includes(f.estado), pp = puedePagar(f.empresa_id);
+     return `<tr data-id="${esc(f.id)}"><td>${f.foto_path && urls[f.foto_path] ? `<img class="thumb" src="${esc(urls[f.foto_path])}" data-z="${esc(urls[f.foto_path])}" alt="Factura">` : '<span class="mut">Sin foto</span>'}</td>
+      <td>${f.vencimiento ? esc(fechaLinda(f.vencimiento)) : "—"}${abierta && d !== null ? `<div class="${d < 0 ? "venc" : d <= 7 ? "dup" : "mut"}">${d < 0 ? "Vencida hace " + -d + " días" : d === 0 ? "Vence hoy" : "En " + d + " días"}</div>` : ""}</td>
+      <td>${esc(nomProv(f.proveedor_id))}${f.concepto ? `<div class="mut">${esc(f.concepto)}</div>` : ""}</td><td>${esc(nomEmp(f.empresa_id))}</td>
+      <td>${esc([f.tipo, f.numero].filter(Boolean).join(" "))}<div class="mut">${esc(fechaLinda(f.fecha))}</div>${f.oc_id ? `<div class="mut">File ${esc(ocs.find((o) => o.id === f.oc_id)?.numero || "")}</div>` : ""}</td>
+      <td class="num">${esc(fmt(f.monto, f.moneda))}</td><td class="num"><b>${esc(fmt(saldo(f), f.moneda))}</b></td><td>${bdg(f.estado)}${f.motivo ? `<div class="mut">${esc(f.motivo)}</div>` : ""}</td>
+      <td class="wide">${pp ? `<div class="acc">${f.estado === "pendiente" ? '<button class="btn sm" data-a="aprobar">Aprobar</button><button class="btn sm" data-a="rechazar">Rechazar</button>' : ""}${abierta ? '<button class="btn sm pri" data-a="pagar">Registrar pago</button>' : ""}${f.estado === "rechazada" ? '<button class="btn sm" data-a="reabrir">Volver a pendiente</button>' : ""}<button class="btn sm" data-a="pagos">Pagos</button><button class="btn sm" data-a="editar">Editar</button></div>` : '<button class="btn sm" data-a="pagos">Pagos</button>'}</td></tr>`; }).join("")}
+   </tbody></table></div>` : '<p class="mut">No hay facturas con estos filtros.</p>'}`;
+  $("qEmp").onchange = () => { F.empresa = $("qEmp").value; vistaFacturas(); };
+  $("qEst").onchange = () => { F.estado = $("qEst").value; vistaFacturas(); };
+  $("xls").onclick = excel;
+  if (cargar) { $("bCam").onclick = () => $("pCam").click(); $("bGal").onclick = () => $("pGal").click(); $("bMan").onclick = () => formFactura({}); }
+  const tb = T.querySelector("tbody"); if (!tb) return;
+  tb.onclick = async (e) => {
+    const z = e.target.closest("[data-z]"); if (z) return zoom(z.dataset.z);
+    const a = e.target.dataset.a; if (!a) return; const tr = e.target.closest("tr"), f = facts.find((x) => x.id === tr.dataset.id);
+    if (a === "aprobar") return estado(f, "aprobada");
+    if (a === "reabrir") return estado(f, "pendiente");
+    if (a === "editar") return formFactura(f);
+    if (a === "pagos") return verPagos(f);
+    tr.querySelector(".rech")?.remove();
+    const d = document.createElement("div"); d.className = "rech";
+    if (a === "rechazar") {
+      d.innerHTML = '<input placeholder="Motivo (ej: precio mal facturado)" aria-label="Motivo"><button class="btn sm pri">Rechazar</button>';
+      e.target.closest(".acc").after(d); const inp = d.querySelector("input"); inp.focus();
+      d.querySelector("button").onclick = () => estado(f, "rechazada", inp.value.trim());
+    } else if (a === "pagar") {
+      d.style.flexWrap = "wrap";
+      d.innerHTML = `<input class="pM" inputmode="decimal" value="${esc(String(saldo(f)).replace(".", ","))}" aria-label="Monto pagado" style="max-width:130px"><select class="pMed" aria-label="Medio" style="max-width:150px;min-height:36px"><option>Transferencia</option><option>Cheque</option><option>E-cheq</option><option>Efectivo</option><option>Tarjeta</option></select><input class="pF" type="date" value="${hoy()}" aria-label="Fecha" style="max-width:150px"><input class="pR" placeholder="Nº de operación o cheque" aria-label="Referencia"><button class="btn sm pri">Guardar pago</button>`;
+      e.target.closest(".acc").after(d);
+      d.querySelector("button").onclick = async () => {
+        const monto = numero(d.querySelector(".pM").value); if (monto <= 0) return toast("Poné el monto.");
+        const { error } = await sb.from("pagos_prov").insert({ factura_id: f.id, empresa_id: f.empresa_id, monto, medio: d.querySelector(".pMed").value, fecha: d.querySelector(".pF").value || hoy(), referencia: d.querySelector(".pR").value.trim() || null });
+        if (error) return toast("No se pudo guardar: " + error.message);
+        toast(monto >= saldo(f) ? "Pago registrado. Factura pagada." : "Pago parcial registrado."); await cargar(); vistaFacturas();
+      };
+    }
+  };
+}
+async function estado(f, est, motivo = null) {
+  if (f.estado === "pendiente" && est === "pendiente") return;
+  const { error } = await sb.from("facturas_prov").update({ estado: est, motivo: est === "rechazada" ? motivo || null : null, aprobado_por: est === "aprobada" ? ses.user.id : null }).eq("id", f.id);
+  if (error) return toast("No se pudo actualizar: " + error.message);
+  toast(est === "aprobada" ? "Aprobada para pagar." : est === "rechazada" ? "Rechazada." : "Volvió a pendiente."); await cargar(); vistaFacturas();
+}
+async function verPagos(f) {
+  const { data } = await sb.from("pagos_prov").select("*").eq("factura_id", f.id).order("fecha");
+  const ov = document.createElement("div"); ov.className = "prevx"; const pp = puedePagar(f.empresa_id);
+  ov.innerHTML = `<div class="prevbox" style="max-width:640px"><div class="prevtop"><h2 style="font-size:22px;flex:1">Pagos · ${esc(nomProv(f.proveedor_id))} ${esc(f.numero || "")}</h2><button class="btn sm" data-x="c" type="button">Cerrar</button></div>
+   <p>Total ${esc(fmt(f.monto, f.moneda))} · Pagado ${esc(fmt(f.pagado, f.moneda))} · <b>Saldo ${esc(fmt(saldo(f), f.moneda))}</b></p>
+   ${(data || []).length ? `<table><thead><tr><th>Fecha</th><th>Medio</th><th>Referencia</th><th class="num">Monto</th><th></th></tr></thead><tbody>${data.map((p) => `<tr><td>${esc(fechaLinda(p.fecha))}</td><td>${esc(p.medio || "")}</td><td>${esc(p.referencia || "")}</td><td class="num">${esc(fmt(p.monto, f.moneda))}</td><td>${pp ? `<button class="btn sm" data-del="${p.id}" type="button">Anular</button>` : ""}</td></tr>`).join("")}</tbody></table>` : '<p class="mut">Todavía no tiene pagos.</p>'}</div>`;
+  ov.onclick = async (e) => {
+    if (e.target === ov || e.target.dataset.x) return ov.remove();
+    const d = e.target.closest("[data-del]"); if (!d) return;
+    if (d.dataset.ok !== "1") { d.dataset.ok = "1"; d.textContent = "¿Seguro?"; return; }
+    const { error } = await sb.from("pagos_prov").delete().eq("id", Number(d.dataset.del)); if (error) return toast("No se pudo anular.");
+    ov.remove(); toast("Pago anulado."); await cargar(); vistaFacturas();
+  };
+  document.body.appendChild(ov);
+}
+
+/* ---- Escanear o subir una factura ---- */
+let foto = null;
+function aJpeg(src) { const k = Math.min(1, 2000 / Math.max(src.width, src.height)), c = document.createElement("canvas"); c.width = Math.round(src.width * k); c.height = Math.round(src.height * k); const x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height); x.drawImage(src, 0, 0, c.width, c.height); return new Promise((r) => c.toBlob(r, "image/jpeg", 0.85)); }
+let pdfLib = null;
+function script(src) { return new Promise((ok, ko) => { const s = document.createElement("script"); s.src = src; s.onload = ok; s.onerror = ko; document.head.appendChild(s); }); }
+async function pdfPagina(f) {
+  if (!pdfLib) { const b = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/"; await script(b + "pdf.min.js"); pdfLib = window.pdfjsLib; pdfLib.GlobalWorkerOptions.workerSrc = b + "pdf.worker.min.js"; }
+  const doc = await pdfLib.getDocument({ data: new Uint8Array(await f.arrayBuffer()), isEvalSupported: false }).promise;
+  const pg = await doc.getPage(1), v = pg.getViewport({ scale: 2.2 }), c = document.createElement("canvas"); c.width = v.width; c.height = v.height;
+  const x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height); await pg.render({ canvasContext: x, viewport: v }).promise; return c;
+}
+const cargarImg = (f) => new Promise((ok, ko) => { const i = new Image(); i.onload = () => ok(i); i.onerror = ko; i.src = URL.createObjectURL(f); });
+const aB64 = (b) => new Promise((r) => { const f = new FileReader(); f.onload = () => r(String(f.result).split(",")[1]); f.readAsDataURL(b); });
+async function nuevaFactura(file) {
+  if (!file) return;
+  $("tab").innerHTML = '<div class="leyendo"><span class="spin"></span>Preparando la factura…</div>';
+  try { foto = await aJpeg(/pdf$/i.test(file.type) || /\.pdf$/i.test(file.name) ? await pdfPagina(file) : await cargarImg(file)); } catch { toast("No pude abrir ese archivo."); return vistaFacturas(); }
+  $("tab").innerHTML = `<img class="prev" src="${URL.createObjectURL(foto)}" alt="Factura"><div class="leyendo"><span class="spin"></span>Gasti está leyendo la factura…</div>`;
+  let d = {}, aviso = "";
+  try {
+    const { data, error } = await sb.functions.invoke("leer-ticket", { body: { modo: "factura", imagen: await aB64(foto), tipo: "image/jpeg", empresas: empresas.map((e) => e.nombre) } });
+    if (error || !data?.datos) throw error || new Error("sin datos");
+    const x = data.datos; aviso = x.observaciones || "";
+    const cuit = (x.cuit || "").replace(/\D/g, ""), pr = provs.find((p) => cuit && (p.cuit || "").replace(/\D/g, "") === cuit) || provs.find((p) => x.proveedor && p.nombre.toLowerCase() === x.proveedor.toLowerCase());
+    const n = (x.empresa || "").toLowerCase(), em = n && empresas.find((e) => e.nombre.toLowerCase() === n || e.nombre.toLowerCase().includes(n) || n.includes(e.nombre.toLowerCase().split(" ").pop()));
+    d = { proveedor_id: pr?.id, _nuevo: pr ? null : { nombre: x.proveedor, cuit: x.cuit, condicion_iva: x.condicion_iva, cbu: x.cbu }, empresa_id: em?.id, tipo: x.tipo, numero: x.numero, fecha: x.fecha, vencimiento: x.vencimiento, moneda: x.moneda || "ARS", monto: x.monto, iva: x.iva, concepto: x.concepto };
+  } catch (e) {
+    let det = ""; try { det = (await e.context.json()).error; } catch {}
+    aviso = "No pude leer la factura automáticamente" + (det ? " (" + det + ")" : "") + ". Completala a mano.";
+  }
+  formFactura(d, aviso, URL.createObjectURL(foto));
+}
+$("pCam").onchange = (e) => { nuevaFactura(e.target.files[0]); e.target.value = ""; };
+$("pGal").onchange = (e) => { nuevaFactura(e.target.files[0]); e.target.value = ""; };
+
+function formFactura(d, aviso = "", url = "") {
+  const ed = d.id ? d : null; if (!url) foto = ed ? null : foto;
+  const emps = misEmpresas().filter((e) => puedePagar(e.id));
+  $("tab").innerHTML = `<div class="card" style="max-width:720px">${url ? `<img class="prev" src="${url}" alt="Factura">` : ""}${aviso ? `<div class="aviso">${esc(aviso)}</div>` : ""}
+   <h2 style="font-size:22px">${ed ? "Editar factura" : "Nueva factura de proveedor"}</h2>
+   <label for="fProv">Proveedor</label><select id="fProv"><option value="">Elegí…</option>${provs.map((p) => `<option value="${p.id}"${p.id === d.proveedor_id ? " selected" : ""}>${esc(p.nombre)}${p.cuit ? " · " + esc(p.cuit) : ""}</option>`).join("")}<option value="nuevo"${d._nuevo ? " selected" : ""}>➕ Proveedor nuevo…</option></select>
+   <div id="nvBox" class="${d._nuevo ? "" : "hide"} cot"><div class="grid2"><div><label for="nvNom">Razón social</label><input id="nvNom" value="${esc(d._nuevo?.nombre || "")}"></div><div><label for="nvCuit">CUIT</label><input id="nvCuit" value="${esc(d._nuevo?.cuit || "")}"></div>
+    <div><label for="nvIva">Condición IVA</label><input id="nvIva" value="${esc(d._nuevo?.condicion_iva || "")}" placeholder="Responsable Inscripto"></div><div><label for="nvCbu">CBU o alias</label><input id="nvCbu" value="${esc(d._nuevo?.cbu || "")}"></div></div></div>
+   <label for="fEmp">Empresa que paga</label><select id="fEmp">${emps.map((e) => `<option value="${e.id}"${e.id === d.empresa_id ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select>
+   <div class="grid2"><div><label for="fTipo">Tipo</label><input id="fTipo" value="${esc(d.tipo || "")}" placeholder="Factura A"></div><div><label for="fNum">Número</label><input id="fNum" value="${esc(d.numero || "")}" placeholder="0001-00012345"></div>
+   <div><label for="fFecha">Fecha de la factura</label><input id="fFecha" type="date" value="${esc(/^\d{4}-\d{2}-\d{2}$/.test(d.fecha || "") ? d.fecha : hoy())}"></div><div><label for="fVto">Vencimiento</label><input id="fVto" type="date" value="${esc(/^\d{4}-\d{2}-\d{2}$/.test(d.vencimiento || "") ? d.vencimiento : masDias(/^\d{4}-\d{2}-\d{2}$/.test(d.fecha || "") ? d.fecha : hoy(), 30))}"></div>
+   <div><label for="fMonto">Total</label><input id="fMonto" inputmode="decimal" value="${d.monto ? esc(String(d.monto).replace(".", ",")) : ""}"></div><div><label for="fMon">Moneda</label><select id="fMon">${["ARS", "USD", "EUR"].map((m) => `<option${m === (d.moneda || "ARS") ? " selected" : ""}>${m}</option>`).join("")}</select></div>
+   <div><label for="fIva">IVA</label><input id="fIva" inputmode="decimal" value="${d.iva ? esc(String(d.iva).replace(".", ",")) : ""}"></div><div><label for="fCon">Concepto</label><input id="fCon" value="${esc(d.concepto || "")}" placeholder="Ej: mantenimiento noviembre"></div></div>
+   <div style="display:flex;gap:8px;margin-top:16px"><button class="btn pri" id="fOk" style="flex:1">Guardar factura</button><button class="btn" id="fNo">Cancelar</button></div><p class="err" id="fErr"></p></div>`;
+  $("fProv").onchange = () => $("nvBox").classList.toggle("hide", $("fProv").value !== "nuevo");
+  $("fNo").onclick = () => { foto = null; vistaFacturas(); };
+  $("fOk").onclick = async () => {
+    const monto = numero($("fMonto").value); if (monto <= 0) return ($("fErr").textContent = "Poné el total.");
+    let proveedor_id = Number($("fProv").value) || null;
+    if ($("fProv").value === "nuevo") {
+      const nombre = $("nvNom").value.trim(); if (!nombre) return ($("fErr").textContent = "Poné la razón social del proveedor.");
+      const cbu = $("nvCbu").value.trim(), esCbu = /^\d{22}$/.test(cbu.replace(/\D/g, ""));
+      const { data, error } = await sb.from("proveedores").insert({ nombre, cuit: $("nvCuit").value.trim() || null, condicion_iva: $("nvIva").value.trim() || null, cbu: esCbu ? cbu : null, alias: !esCbu && cbu ? cbu : null }).select().single();
+      if (error) return ($("fErr").textContent = "No se pudo crear el proveedor: " + (/duplicate|unique/i.test(error.message) ? "ya existe uno con ese CUIT." : error.message));
+      provs.push(data); proveedor_id = data.id;
+      if (data.cuit) arcaFn({ modo: "consultar", cuit: data.cuit, proveedor_id: data.id }).then((r) => r.estado === "problema" && toast("⚠️ " + data.nombre + " tiene problemas en ARCA: " + r.motivo, 7000));
+    }
+    if (!proveedor_id) return ($("fErr").textContent = "Elegí el proveedor.");
+    $("fOk").disabled = true;
+    let foto_path = ed?.foto_path || null;
+    if (foto) { foto_path = ses.user.id + "/prov-" + crypto.randomUUID() + ".jpg"; const { error } = await sb.storage.from("tickets").upload(foto_path, foto, { contentType: "image/jpeg" }); if (error) { $("fOk").disabled = false; return ($("fErr").textContent = "No se pudo subir la imagen."); } }
+    const datos = { proveedor_id, empresa_id: Number($("fEmp").value), tipo: $("fTipo").value.trim() || null, numero: $("fNum").value.trim() || null, fecha: $("fFecha").value || hoy(), vencimiento: $("fVto").value || null, monto, moneda: $("fMon").value, iva: numero($("fIva").value) || null, concepto: $("fCon").value.trim() || null, foto_path };
+    if (!ed) { const dup = facts.find((f) => f.proveedor_id === proveedor_id && datos.numero && f.numero === datos.numero); if (dup && !$("fOk").dataset.ok) { $("fOk").dataset.ok = "1"; $("fOk").disabled = false; $("fOk").textContent = "Guardar igual"; return ($("fErr").textContent = "⚠️ Ya hay una factura de este proveedor con ese número. ¿Es la misma?"); } }
+    const { error } = ed ? await sb.from("facturas_prov").update(datos).eq("id", ed.id) : await sb.from("facturas_prov").insert(datos);
+    if (error) { $("fOk").disabled = false; return ($("fErr").textContent = "No se pudo guardar: " + error.message); }
+    foto = null; toast(ed ? "Factura actualizada." : "Factura cargada. Queda pendiente de aprobar."); await cargar(); vistaFacturas();
+  };
+}
+
+/* ------------------------------ PROVEEDORES ------------------------------ */
+function vistaProveedores() {
+  const T = $("tab"), edita = esAdmin() || yo.rol === "gerente";
+  const fila = (p) => { const ab = facts.filter((f) => f.proveedor_id === p.id && ["pendiente", "aprobada"].includes(f.estado)); return { p, ab, deuda: sumaPorMon(ab, saldo), nAb: ab.length }; };
+  const l = provs.map(fila).sort((a, b) => b.nAb - a.nAb || a.p.nombre.localeCompare(b.p.nombre));
+  T.innerHTML = `${edita ? `<div class="card" style="margin-bottom:16px"><h2 style="font-size:20px">Agregar proveedor</h2>
+    <div class="grid2"><div><label for="aNom">Razón social</label><input id="aNom"></div><div><label for="aCuit">CUIT</label><div style="display:flex;gap:6px"><input id="aCuit" placeholder="30-12345678-9"><button class="btn sm" id="aArca" type="button" style="white-space:nowrap">🔎 Buscar en ARCA</button></div></div>
+    <div><label for="aIva">Condición IVA</label><select id="aIva"><option>Responsable Inscripto</option><option>Monotributo</option><option>Exento</option><option>Consumidor final</option></select></div><div><label for="aCbu">CBU</label><input id="aCbu" inputmode="numeric"></div>
+    <div><label for="aAli">Alias</label><input id="aAli"></div><div><label for="aCon">Contacto (nombre, mail o teléfono)</label><input id="aCon"></div></div>
+    <div id="aRes"></div><div style="margin-top:12px"><button class="btn pri" id="aOk" type="button">Agregar</button></div><p class="err" id="aErr"></p></div>` : ""}
+   ${l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Proveedor</th><th>CUIT</th><th>Para pagar</th><th>Contacto</th><th>ARCA</th><th class="num">Facturas abiertas</th><th class="num">Saldo</th></tr></thead><tbody>
+   ${l.map(({ p, deuda, nAb }) => `<tr data-p="${p.id}"><td><b>${esc(p.nombre)}</b><div class="mut">${esc(p.condicion_iva || "")}</div></td><td>${esc(p.cuit || "")}</td><td>${p.cbu ? "CBU " + esc(p.cbu) : ""}${p.alias ? `<div>Alias ${esc(p.alias)}</div>` : ""}</td><td>${esc(p.contacto || "")}</td><td class="wide">${chipArca(p)}<div class="acc" style="justify-content:flex-start;margin-top:4px">${p.constancia_path && urls[p.constancia_path] ? `<a class="btn sm" href="${esc(urls[p.constancia_path])}" target="_blank" rel="noopener">📄 Constancia</a>` : ""}${edita && p.cuit ? `<button class="btn sm" data-arca="${p.id}" type="button">🔄 Consultar</button>` : ""}${esAdmin() && p.arca_estado === "problema" ? `<button class="btn sm" data-exc="${p.id}" type="button">${p.arca_forzado_motivo ? "Quitar excepción" : "Autorizar excepción"}</button>` : ""}</div></td><td class="num">${nAb}</td><td class="num"><b>${esc(deuda)}</b></td></tr>`).join("")}
+   </tbody></table></div>` : '<p class="mut">Todavía no hay proveedores. Se crean solos al escanear una factura, o agregalos acá.</p>'}`;
+  T.querySelector("tbody")?.addEventListener("click", async (e) => {
+    const c = e.target.closest("[data-arca]");
+    if (c) { const p = provs.find((x) => x.id === Number(c.dataset.arca)); c.disabled = true; c.textContent = "Consultando…"; const r = await arcaFn({ modo: "consultar", cuit: p.cuit, proveedor_id: p.id }); toast(textoArca(r), 6000); await cargar(); return vistaProveedores(); }
+    const x = e.target.closest("[data-exc]"); if (!x) return;
+    const p = provs.find((y) => y.id === Number(x.dataset.exc));
+    if (p.arca_forzado_motivo) { const { error } = await sb.from("proveedores").update({ arca_forzado_motivo: null }).eq("id", p.id); if (error) return toast(error.message); toast("Excepción quitada."); await cargar(); return vistaProveedores(); }
+    if (x.nextElementSibling?.classList.contains("rech")) return;
+    const d = document.createElement("div"); d.className = "rech"; d.innerHTML = '<input placeholder="Motivo de la excepción (queda registrado)"><button class="btn sm pri" type="button">Autorizar</button>'; x.after(d); d.querySelector("input").focus();
+    d.querySelector("button").onclick = async () => { const { error } = await sb.from("proveedores").update({ arca_forzado_motivo: d.querySelector("input").value.trim() }).eq("id", p.id); if (error) return toast(error.message.replace(/^.*?: /, ""), 5000); toast("Excepción autorizada y registrada."); await cargar(); vistaProveedores(); };
+  });
+  if (!edita) return;
+  let previa = null;
+  $("aArca").onclick = async () => {
+    const cuit = $("aCuit").value.trim(); if (!cuit) return ($("aErr").textContent = "Poné el CUIT.");
+    $("aArca").disabled = true; $("aArca").textContent = "Buscando…"; $("aErr").textContent = "";
+    previa = await arcaFn({ modo: "consultar", cuit });
+    $("aArca").disabled = false; $("aArca").textContent = "🔎 Buscar en ARCA";
+    const d = previa.datos;
+    if (d?.razon_social && !$("aNom").value.trim()) $("aNom").value = d.razon_social;
+    if (d?.condicion_iva) { const o = [...$("aIva").options].find((x) => x.text.startsWith(d.condicion_iva.split(" ")[0])); if (o) $("aIva").value = o.value; }
+    $("aRes").innerHTML = `<div class="aviso${previa.estado === "ok" ? " ok" : previa.estado === "error" ? "" : " mal"}" style="margin-top:12px">${previa.estado === "ok" ? "✅ ARCA: sin observaciones." : previa.estado === "problema" ? "⛔ Con problemas en ARCA: " + esc(previa.motivo) + ". Se puede agregar, pero no se le van a poder emitir órdenes de compra ni de pago." : "⚠️ " + esc(previa.motivo)}${d ? `<div style="margin-top:6px;font-size:14px">${esc([d.razon_social, d.condicion_iva + (d.monotributo ? " " + d.monotributo : ""), d.domicilio].filter(Boolean).join(" · "))}${d.actividades?.length ? "<br>Actividad: " + esc(d.actividades[0].nombre) : ""}</div>` : ""}</div>`;
+  };
+  $("aOk").onclick = async () => {
+    const nombre = $("aNom").value.trim(); if (!nombre) return ($("aErr").textContent = "Poné la razón social.");
+    const cuit = $("aCuit").value.trim() || null;
+    $("aOk").disabled = true;
+    const { data, error } = await sb.from("proveedores").insert({ nombre, cuit, condicion_iva: $("aIva").value, cbu: $("aCbu").value.trim() || null, alias: $("aAli").value.trim() || null, contacto: $("aCon").value.trim() || null }).select().single();
+    if (error) { $("aOk").disabled = false; return ($("aErr").textContent = /duplicate|unique/i.test(error.message) ? "Ya existe un proveedor con ese CUIT." : "No se pudo guardar: " + error.message); }
+    if (cuit) { $("aOk").textContent = "Guardando la constancia…"; const r = await arcaFn({ modo: "consultar", cuit, proveedor_id: data.id }); toast("Proveedor agregado. " + textoArca(r), 6000); } else toast("Proveedor agregado.");
+    await cargar(); vistaProveedores();
+  };
+}
+
+/* ------------------------------ ARCA ------------------------------ */
+async function arcaFn(body) {
+  try { const { data, error } = await sb.functions.invoke("arca", { body }); if (error) throw error; return data; }
+  catch { return { estado: "error", motivo: "No se pudo conectar con la función arca de Supabase (¿está desplegada?)." }; }
+}
+const textoArca = (r) => r.estado === "ok" ? "✅ ARCA sin observaciones, constancia guardada." : r.estado === "problema" ? "⛔ Con problemas en ARCA: " + r.motivo : "⚠️ " + r.motivo;
+const chipArca = (p) => p.arca_estado === "ok" ? `<span class="badge b-aprobado">✓ ARCA OK</span><div class="mut">${esc(new Date(p.arca_fecha).toLocaleDateString("es-AR"))}</div>`
+  : p.arca_estado === "problema" ? `<span class="badge b-rechazado">Con problemas en ARCA</span><div class="venc">${esc(p.arca_motivo || "")}</div>${p.arca_forzado_motivo ? `<div class="mut">Excepción del admin: ${esc(p.arca_forzado_motivo)}</div>` : ""}`
+  : '<span class="mut">Sin consultar</span>';
+const bloqueado = (id) => { const p = provDe(id); return p.arca_estado === "problema" && !p.arca_forzado_motivo; };
+
+async function vistaArca() {
+  const T = $("tab");
+  T.innerHTML = '<div class="leyendo"><span class="spin"></span>Viendo la conexión con ARCA…</div>';
+  const st = await arcaFn({ modo: "estado" });
+  if (st.estado === "error") { T.innerHTML = `<div class="card"><h2>Falta un paso</h2><p>${esc(st.motivo)}</p><p>Hay que correr <b>supabase/arca.sql</b> y crear la función <b>arca</b> en Supabase.</p></div>`; return; }
+  const paso = (n, ok, t, c) => `<div class="paso${ok ? " ok" : ""}"><div class="pn">${ok ? "✓" : n}</div><div style="flex:1"><b>${t}</b>${c}</div></div>`;
+  T.innerHTML = `<div class="card" style="max-width:820px"><h2 style="font-size:22px">Conexión de Gasti con ARCA</h2>
+   <p class="mut">Sirve para traer la constancia de inscripción de cada proveedor con solo poner el CUIT. ${st.tiene_cert ? `<b>Estado: conectado</b> (${st.entorno === "homologacion" ? "ambiente de prueba" : "producción"}, CUIT ${esc(st.cuit)}, certificado vence el ${esc(new Date(st.cert_vence).toLocaleDateString("es-AR"))}).` : "<b>Estado: sin conectar.</b>"}</p>
+   ${paso(1, st.tiene_csr, "Generar el pedido de certificado", `<div class="grid2" style="margin-top:6px"><div><label for="kCuit">CUIT con el que entrás a ARCA</label><input id="kCuit" value="${esc(st.cuit)}" placeholder="20-12345678-9"></div><div><label for="kOrg">Nombre (empresa o persona)</label><input id="kOrg" placeholder="Grupo Cibus"></div>
+     <div><label for="kAli">Nombre del certificado</label><input id="kAli" value="${esc(st.alias || "gasti")}"></div><div><label for="kEnt">Ambiente</label><select id="kEnt"><option value="produccion"${st.entorno !== "homologacion" ? " selected" : ""}>Producción (datos reales)</option><option value="homologacion"${st.entorno === "homologacion" ? " selected" : ""}>Prueba (homologación)</option></select></div></div>
+     <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn pri sm" id="kGen" type="button">${st.tiene_csr ? "Generar uno nuevo" : "Generar pedido"}</button>${st.csr ? '<button class="btn sm" id="kBaj" type="button">⬇️ Bajar gasti.csr</button>' : ""}</div>
+     <p class="mut">La clave privada se crea y se guarda adentro de Supabase. No sale de ahí ni la tenés que copiar en ningún lado.</p>`)}
+   ${paso(2, st.tiene_cert, "Subir el pedido a ARCA y bajar el certificado", `<div class="mut">En ARCA, entrá con tu clave fiscal a <b>Administración de Certificados Digitales</b>, agregá un alias "${esc(st.alias || "gasti")}", subí el archivo <b>gasti.csr</b> y descargá el certificado (.crt). Después, en <b>Administrador de Relaciones de Clave Fiscal</b>, agregá el servicio <b>Consulta de Padrón Constancia de Inscripción</b> (ws_sr_constancia_inscripcion) y elegí como representante ese certificado. Te guío paso a paso en el chat.</div>`)}
+   ${paso(3, st.tiene_cert, "Subir acá el certificado de ARCA", `<div style="margin-top:6px"><input type="file" id="kCrt" accept=".crt,.pem,.cer,.txt" style="min-height:0"></div>`)}
+   ${paso(4, false, "Probar con un CUIT", `<div class="rech"><input id="kPru" placeholder="CUIT a consultar"><button class="btn sm" id="kOk" type="button">Consultar</button></div><div id="kRes"></div>`)}
+   <p class="err" id="kErr"></p></div>`;
+  const err = (t) => ($("kErr").textContent = t);
+  const bajar = (txt) => { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([txt], { type: "application/pkcs10" })); a.download = "gasti.csr"; document.body.appendChild(a); a.click(); a.remove(); };
+  if ($("kBaj")) $("kBaj").onclick = () => bajar(st.csr);
+  $("kGen").onclick = async () => {
+    if (st.tiene_cert && $("kGen").dataset.ok !== "1") { $("kGen").dataset.ok = "1"; $("kGen").textContent = "¿Seguro? El certificado actual deja de servir"; return; }
+    $("kGen").disabled = true; $("kGen").textContent = "Generando…";
+    const r = await arcaFn({ modo: "preparar", cuit: $("kCuit").value, organizacion: $("kOrg").value.trim() || "Gasti", alias: $("kAli").value.trim(), entorno: $("kEnt").value });
+    if (!r.csr) { $("kGen").disabled = false; $("kGen").textContent = "Generar pedido"; return err(r.error || r.motivo || "No se pudo generar."); }
+    bajar(r.csr); toast("Listo: se bajó gasti.csr. Ahora subilo en ARCA.", 5000); vistaArca();
+  };
+  $("kCrt").onchange = async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    const r = await arcaFn({ modo: "certificado", pem: await f.text() });
+    if (!r.ok) return err(r.error || r.motivo || "No se pudo guardar el certificado.");
+    toast("Certificado guardado. ¡Gasti ya está conectado con ARCA!", 5000); vistaArca();
+  };
+  $("kOk").onclick = async () => {
+    $("kOk").disabled = true; const r = await arcaFn({ modo: "consultar", cuit: $("kPru").value }); $("kOk").disabled = false;
+    $("kRes").innerHTML = `<div class="aviso${r.estado === "ok" ? " ok" : r.estado === "problema" ? " mal" : ""}" style="margin-top:8px">${esc(textoArca(r).replace(", constancia guardada", ""))}${r.datos ? `<div style="font-size:14px;margin-top:4px">${esc([r.datos.razon_social, r.datos.condicion_iva, r.datos.domicilio].filter(Boolean).join(" · "))}</div>` : ""}</div>`;
+  };
+}
+
+/* ------------------------------ ÓRDENES DE COMPRA ------------------------------
+   Circuito: orden de compra → remito → factura → orden de pago → pago. */
+const FO = { empresa: "", estado: "abiertas" };
+const pasoChips = (oc) => oc.estado === "anulada" ? '<span class="badge b-rechazado">Anulada</span>'
+  : `<span class="pasos">${OC_PASOS.map((p, i) => `<i class="${OC_PASOS.indexOf(oc.estado) >= i ? "ok" : ""}" title="${esc(OC_EST[p])}"></i>`).join("")}</span> <small>${esc(OC_EST[oc.estado])}</small>`;
+const provDe = (id) => provs.find((p) => p.id === Number(id)) || {};
+const facDe = (oc) => oc.factura_id ? facts.find((f) => f.id === oc.factura_id) : null;
+
+function vistaCompras() {
+  const T = $("tab"), emite = misEmpresas().some((e) => puedePagar(e.id));
+  if (ocsFalta) { T.innerHTML = '<div class="card"><h2>Falta un paso</h2><p>Hay que correr <b>supabase/compras.sql</b> en Supabase para activar las órdenes de compra.</p></div>'; return; }
+  const l = ocs.filter((o) => (!FO.empresa || String(o.empresa_id) === FO.empresa) && (FO.estado === "todas" || (FO.estado === "abiertas" ? !["pagada", "anulada"].includes(o.estado) : o.estado === FO.estado)));
+  const cuenta = (e) => ocs.filter((o) => o.estado === e).length;
+  T.innerHTML = `<div class="kpis"><div class="kpi main">Esperando remito<b>${cuenta("emitida")}</b></div><div class="kpi">Para facturar<b>${cuenta("remito")}</b></div><div class="kpi">Para emitir orden de pago<b>${cuenta("facturada")}</b></div></div>
+   <div class="filt" style="grid-template-columns:repeat(2,minmax(0,1fr)) auto auto"><div><label for="oEmp">Empresa</label><select id="oEmp"><option value="">Todas</option>${misEmpresas().map((e) => `<option value="${e.id}"${String(e.id) === FO.empresa ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div>
+   <div><label for="oEst">Estado</label><select id="oEst">${[["abiertas", "En curso"], ["todas", "Todas"], ...Object.entries(OC_EST)].map(([v, n]) => `<option value="${v}"${v === FO.estado ? " selected" : ""}>${esc(n)}</option>`).join("")}</select></div>
+   ${emite ? '<button class="btn pri" id="oNueva" type="button">➕ Nueva orden de compra</button>' : "<span></span>"}<span></span></div>
+   ${l.length ? `<div class="scroll" style="margin-top:14px"><table class="stack"><thead><tr><th>File</th><th>Fecha</th><th>Proveedor</th><th>Empresa</th><th class="num">Total</th><th>Estado</th><th></th></tr></thead><tbody>
+   ${l.map((o) => `<tr data-o="${o.id}"><td><b>${esc(o.numero)}</b>${o.op_numero ? `<div class="mut">${esc(o.op_numero)}</div>` : ""}</td><td>${esc(fechaLinda(o.fecha))}</td><td>${esc(nomProv(o.proveedor_id))}</td><td>${esc(nomEmp(o.empresa_id))}</td><td class="num">${esc(fmt(o.total, o.moneda))}</td><td>${pasoChips(o)}</td><td><button class="btn sm" data-ab="${o.id}" type="button">Abrir</button></td></tr>`).join("")}
+   </tbody></table></div>` : '<p class="mut" style="margin-top:14px">No hay órdenes de compra con estos filtros.</p>'}`;
+  $("oEmp").onchange = (e) => { FO.empresa = e.target.value; vistaCompras(); };
+  $("oEst").onchange = (e) => { FO.estado = e.target.value; vistaCompras(); };
+  if (emite) $("oNueva").onclick = () => formOC();
+  T.querySelector("tbody")?.addEventListener("click", (e) => { const b = e.target.closest("[data-ab]"); if (b) detalleOC(ocs.find((o) => o.id === Number(b.dataset.ab))); });
+}
+
+function formOC() {
+  const emps = misEmpresas().filter((e) => puedePagar(e.id));
+  const T = $("tab");
+  T.innerHTML = `<div class="card" style="max-width:860px"><h2 style="font-size:22px">Nueva orden de compra</h2>
+   <div class="grid2"><div><label for="nEmp">Empresa que compra</label><select id="nEmp">${emps.map((e) => `<option value="${e.id}"${String(e.id) === FO.empresa ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div>
+   <div><label for="nProv">Proveedor</label><select id="nProv"><option value="">Elegí…</option>${provs.map((p) => `<option value="${p.id}"${bloqueado(p.id) ? " disabled" : ""}>${esc(p.nombre)}${p.cuit ? " · " + esc(p.cuit) : ""}${bloqueado(p.id) ? " · ⛔ con problemas en ARCA" : ""}</option>`).join("")}</select></div>
+   <div><label for="nEnt">Fecha de entrega</label><input id="nEnt" type="date"></div><div><label for="nMon">Moneda</label><select id="nMon"><option>ARS</option><option>USD</option></select></div></div>
+   <label>Ítems</label><div class="scroll"><table class="items"><thead><tr><th>Descripción</th><th style="width:90px">Cantidad</th><th style="width:140px">Precio unitario</th><th class="num" style="width:130px">Subtotal</th><th style="width:40px"></th></tr></thead><tbody id="nIt"></tbody></table></div>
+   <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px"><button class="btn sm" id="nMas" type="button">+ Agregar ítem</button><b id="nTot" style="font-size:20px"></b></div>
+   <label for="nCond">Condiciones</label><input id="nCond" value="Pago a 30 días de recibida la factura. Entregar con remito.">
+   <div style="display:flex;gap:8px;margin-top:16px"><button class="btn pri" id="nOk" type="button" style="flex:1">Emitir orden de compra</button><button class="btn" id="nNo" type="button">Cancelar</button></div><p class="err" id="nErr"></p>
+   ${provs.length ? "" : '<p class="mut">Primero agregá un proveedor en la pestaña Proveedores.</p>'}</div>`;
+  const fila = () => { const tr = document.createElement("tr"); tr.innerHTML = '<td><input class="iD" placeholder="Producto o servicio"></td><td><input class="iC" inputmode="decimal" value="1"></td><td><input class="iP" inputmode="decimal" placeholder="0,00"></td><td class="num iS"></td><td><button class="btn sm iX" type="button" aria-label="Quitar">✕</button></td>'; $("nIt").appendChild(tr); };
+  const leer = () => [...$("nIt").rows].map((r) => ({ d: r.querySelector(".iD").value.trim(), c: numero(r.querySelector(".iC").value), p: numero(r.querySelector(".iP").value), r }));
+  const calc = () => { const m = $("nMon").value; let t = 0; leer().forEach((i) => { const s = i.c * i.p; t += s; i.r.querySelector(".iS").textContent = s ? fmt(s, m) : ""; }); $("nTot").textContent = "Total " + fmt(t, m); return t; };
+  fila(); calc();
+  $("nMas").onclick = () => { fila(); calc(); };
+  $("nIt").oninput = calc; $("nMon").onchange = calc;
+  $("nIt").onclick = (e) => { if (e.target.closest(".iX") && $("nIt").rows.length > 1) { e.target.closest("tr").remove(); calc(); } };
+  $("nNo").onclick = () => vistaCompras();
+  $("nOk").onclick = async () => {
+    const items = leer().filter((i) => i.d || i.p).map(({ d, c, p }) => ({ d, c, p }));
+    if (!$("nProv").value) return ($("nErr").textContent = "Elegí el proveedor.");
+    if (!items.length || items.some((i) => !i.d || i.c <= 0 || i.p <= 0)) return ($("nErr").textContent = "Cada ítem necesita descripción, cantidad y precio.");
+    const total = Math.round(items.reduce((s, i) => s + i.c * i.p, 0) * 100) / 100;
+    $("nOk").disabled = true; $("nOk").textContent = "Emitiendo…";
+    const { data, error } = await sb.from("ordenes_compra").insert({ empresa_id: Number($("nEmp").value), proveedor_id: Number($("nProv").value), entrega: $("nEnt").value || null, moneda: $("nMon").value, condiciones: $("nCond").value.trim() || null, items, total }).select().single();
+    if (error) { $("nOk").disabled = false; $("nOk").textContent = "Emitir orden de compra"; return ($("nErr").textContent = "No se pudo emitir: " + error.message); }
+    toast(`Orden ${data.numero} emitida. Le avisamos al proveedor.`, 4000);
+    await cargar(); vistaCompras(); detalleOC(ocs.find((o) => o.id === data.id));
+  };
+}
+
+function detalleOC(oc) {
+  if (!oc) return;
+  document.querySelector(".prevx")?.remove();
+  const pp = puedePagar(oc.empresa_id), pr = provDe(oc.proveedor_id), fac = facDe(oc), anulada = oc.estado === "anulada";
+  const libres = facts.filter((f) => f.proveedor_id === oc.proveedor_id && f.empresa_id === oc.empresa_id && !f.oc_id && f.estado !== "rechazada");
+  const docArgs = { empresa: nomEmp(oc.empresa_id), proveedor: pr, factura: fac };
+  const paso = (n, t, cuerpo, ok) => `<div class="paso${ok ? " ok" : ""}"><div class="pn">${ok ? "✓" : n}</div><div style="flex:1"><b>${t}</b>${cuerpo}</div></div>`;
+  const ov = document.createElement("div"); ov.className = "prevx";
+  ov.innerHTML = `<div class="prevbox" style="max-width:760px"><div class="prevtop"><div style="flex:1"><h2 style="margin:0">File ${esc(oc.numero)}</h2><div class="mut">${esc(nomProv(oc.proveedor_id))} · ${esc(nomEmp(oc.empresa_id))} · ${esc(fmt(oc.total, oc.moneda))}</div></div><button class="btn" data-x type="button">Cerrar</button></div>
+   <div style="overflow:auto">
+   ${anulada ? '<div class="aviso">Esta orden está anulada.</div>' : ""}
+   ${paso(1, "Orden de compra emitida", `<div class="mut">${esc(fechaLinda(oc.fecha))}${oc.entrega ? " · entrega " + esc(fechaLinda(oc.entrega)) : ""}</div><div class="mut">${(oc.items || []).map((i) => esc(`${i.c} × ${i.d}`)).join(" · ")}</div><button class="btn sm" data-doc="OC" type="button">📄 Ver / imprimir OC</button>`, true)}
+   ${paso(2, "Remito", oc.remito_path ? `<div class="mut">${esc(oc.remito_nro ? "N° " + oc.remito_nro + " · " : "")}${esc(fechaLinda(oc.remito_fecha))}</div><button class="btn sm" data-z="${esc(urls[oc.remito_path] || "")}" type="button">🖼 Ver remito</button>`
+     : `<div class="mut">Lo sube el proveedor desde el Área Proveedores.</div>${pp && !anulada ? '<div class="rech"><input id="dRn" placeholder="N° de remito (opcional)"><button class="btn sm" data-rem type="button">Subir remito yo</button></div>' : ""}`, !!oc.remito_path)}
+   ${paso(3, "Factura", fac ? `<div class="mut">${esc([fac.tipo, fac.numero].filter(Boolean).join(" ") || "Factura")} · ${esc(fmt(fac.monto, fac.moneda))} · ${esc(ESTF[fac.estado])}${Number(fac.pagado) ? " · pagado " + esc(fmt(fac.pagado, fac.moneda)) : ""}</div>${fac.foto_path && urls[fac.foto_path] ? `<button class="btn sm" data-z="${esc(urls[fac.foto_path])}" type="button">🖼 Ver factura</button>` : ""}`
+     : `<div class="mut">La sube el proveedor indicando esta OC, o la vinculás acá.</div>${pp && !anulada && libres.length ? `<div class="rech"><select id="dFac">${libres.map((f) => `<option value="${f.id}">${esc([f.tipo, f.numero].filter(Boolean).join(" ") || "Factura")} · ${esc(fmt(f.monto, f.moneda))} · ${esc(fechaLinda(f.fecha))}</option>`).join("")}</select><button class="btn sm" data-vin type="button">Vincular</button></div>` : ""}`, !!fac)}
+   ${paso(4, "Orden de pago", oc.op_numero ? `<div class="mut">${esc(oc.op_numero)} · ${esc(fechaLinda(oc.op_fecha))} · ${esc(oc.op_medio || "")} · ${esc(fmt(oc.op_monto, fac?.moneda || oc.moneda))}</div><button class="btn sm" data-doc="OP" type="button">📄 Ver / imprimir OP</button>`
+     : !fac ? '<div class="mut">Se habilita cuando está la factura.</div>'
+     : pp && !anulada ? `<div class="grid2" style="margin-top:6px"><div><label for="dMonto">Importe</label><input id="dMonto" inputmode="decimal" value="${esc(String(saldo(fac)).replace(".", ","))}"></div><div><label for="dMed">Medio</label><select id="dMed"><option>Transferencia</option><option>Cheque</option><option>E-cheq</option><option>Efectivo</option><option>Tarjeta</option></select></div></div>
+        <label for="dNota">Nota (opcional)</label><input id="dNota" placeholder="Retenciones, cuenta, etc."><div style="margin-top:8px"><button class="btn pri sm" data-op type="button">Generar orden de pago</button></div>${fac.estado === "pendiente" ? '<p class="mut">Al generarla, la factura queda aprobada.</p>' : ""}`
+     : '<div class="mut">La emite el administrador o el gerente de la empresa.</div>', !!oc.op_numero)}
+   ${paso(5, "Pago", oc.estado === "pagada" ? `<div class="mut">Pagada${fac ? " · " + esc(fmt(fac.pagado, fac.moneda)) : ""}</div>`
+     : oc.op_numero && fac && pp ? `<div class="rech"><input id="dPago" inputmode="decimal" value="${esc(String(saldo(fac)).replace(".", ","))}"><input id="dRef" placeholder="Referencia / N° de transferencia"><button class="btn pri sm" data-pag type="button">Registrar pago</button></div>${Number(fac.pagado) ? `<div class="mut">Ya pagado ${esc(fmt(fac.pagado, fac.moneda))}, saldo ${esc(fmt(saldo(fac), fac.moneda))}</div>` : ""}`
+     : '<div class="mut">Después de la orden de pago.</div>', oc.estado === "pagada")}
+   ${bloqueado(oc.proveedor_id) && !oc.op_numero ? `<div class="aviso mal" style="margin-top:12px">⛔ Este proveedor tiene problemas en ARCA (${esc(provDe(oc.proveedor_id).arca_motivo || "")}). No se le puede emitir la orden de pago hasta resolverlo o que el admin autorice una excepción.</div>` : ""}
+   ${pp && ["emitida", "remito"].includes(oc.estado) ? '<div style="margin-top:14px;text-align:right"><button class="btn sm" data-anu type="button">Anular orden</button></div>' : ""}
+   </div><p class="err" id="dErr"></p></div>`;
+  document.body.appendChild(ov);
+  const err = (t) => (ov.querySelector("#dErr").textContent = t);
+  const listo = async (msg) => { if (msg) toast(msg, 3500); await cargar(); render(); detalleOC(ocs.find((o) => o.id === oc.id)); };
+  ov.onclick = async (e) => {
+    if (e.target === ov || e.target.closest("[data-x]")) return ov.remove();
+    const z = e.target.closest("[data-z]"); if (z) return z.dataset.z ? zoom(z.dataset.z) : toast("No se pudo abrir la imagen.");
+    const dc = e.target.closest("[data-doc]"); if (dc) return imprimirOC(oc, { ...docArgs, tipo: dc.dataset.doc });
+    if (e.target.closest("[data-rem]")) {
+      const inp = document.createElement("input"); inp.type = "file"; inp.accept = "image/*,application/pdf";
+      inp.onchange = async () => {
+        const f = inp.files[0]; if (!f) return;
+        try {
+          const jpg = await aJpeg(/pdf$/i.test(f.type) || /\.pdf$/i.test(f.name) ? await pdfPagina(f) : await cargarImg(f));
+          const path = ses.user.id + "/remito-" + crypto.randomUUID() + ".jpg";
+          const up = await sb.storage.from("tickets").upload(path, jpg, { contentType: "image/jpeg" }); if (up.error) throw up.error;
+          const { error } = await sb.from("ordenes_compra").update({ remito_path: path, remito_nro: ov.querySelector("#dRn").value.trim() || null, remito_fecha: hoy() }).eq("id", oc.id); if (error) throw error;
+          listo("Remito cargado.");
+        } catch (x) { err("No se pudo subir el remito: " + (x.message || x)); }
+      };
+      return inp.click();
+    }
+    if (e.target.closest("[data-vin]")) {
+      const { error } = await sb.from("facturas_prov").update({ oc_id: oc.id }).eq("id", ov.querySelector("#dFac").value);
+      return error ? err("No se pudo vincular: " + error.message) : listo("Factura vinculada al file.");
+    }
+    const b = e.target.closest("[data-op]");
+    if (b) {
+      const monto = numero(ov.querySelector("#dMonto").value); if (monto <= 0) return err("Poné el importe.");
+      if (monto > saldo(fac) + 0.01) return err("El importe supera el saldo de la factura (" + fmt(saldo(fac), fac.moneda) + ").");
+      b.disabled = true;
+      if (fac.estado === "pendiente") { const r = await sb.from("facturas_prov").update({ estado: "aprobada", aprobado_por: ses.user.id }).eq("id", fac.id); if (r.error) { b.disabled = false; return err("No se pudo aprobar la factura: " + r.error.message); } }
+      const { error } = await sb.from("ordenes_compra").update({ op_fecha: hoy(), op_monto: monto, op_medio: ov.querySelector("#dMed").value, op_nota: ov.querySelector("#dNota").value.trim() || null }).eq("id", oc.id);
+      if (error) { b.disabled = false; return err("No se pudo generar: " + error.message); }
+      return listo("Orden de pago generada.");
+    }
+    const pg = e.target.closest("[data-pag]");
+    if (pg) {
+      const monto = numero(ov.querySelector("#dPago").value); if (monto <= 0) return err("Poné el monto pagado.");
+      pg.disabled = true;
+      const { error } = await sb.from("pagos_prov").insert({ factura_id: fac.id, empresa_id: fac.empresa_id, monto, fecha: hoy(), medio: oc.op_medio, referencia: ov.querySelector("#dRef").value.trim() || oc.op_numero });
+      if (error) { pg.disabled = false; return err("No se pudo registrar: " + error.message); }
+      return listo(monto >= saldo(fac) - 0.01 ? "¡Pagada! El file quedó cerrado." : "Pago parcial registrado.");
+    }
+    const an = e.target.closest("[data-anu]");
+    if (an) {
+      if (an.dataset.ok !== "1") { an.dataset.ok = "1"; an.textContent = "¿Seguro? Tocá de nuevo para anular"; return; }
+      const { error } = await sb.from("ordenes_compra").update({ estado: "anulada" }).eq("id", oc.id);
+      return error ? err("No se pudo anular: " + error.message) : listo("Orden anulada.");
+    }
+  };
+}
+
+/* ------------------------------ EXCEL ------------------------------ */
+const COLC = ["FFD54F", "4FC3F7", "AED581", "FFB74D", "BA68C8", "4DB6AC", "F06292", "90A4AE", "A1887F", "7986CB", "81C784", "E57373", "FF8A65"];
+const EMPC = { cibus: ["2E7D32", "E8F5E9"], domus: ["1565C0", "E3F2FD"], craso: ["E65100", "FFF3E0"], picta: ["6A1B9A", "F3E5F5"], viatana: ["00838F", "E0F7FA"] };
+const colorEmp = (id) => { const n = nomEmp(id).toLowerCase(), k = Object.keys(EMPC).find((x) => n.includes(x)); return k ? EMPC[k] : ["455A64", "ECEFF1"]; };
+async function excel() {
+  if (!window.ExcelJS) return toast("No se pudo cargar el generador de Excel.");
+  const l = filtradas(), wb = new ExcelJS.Workbook();
+  const cab = ["Vencimiento", "Empresa", "Proveedor", "CUIT", "Tipo", "Número", "Fecha", "Concepto", "Moneda", "Total", "IVA", "Pagado", "Saldo", "Estado"];
+  const fila = (f) => { const p = provs.find((x) => x.id === f.proveedor_id) || {}; return [f.vencimiento || "", nomEmp(f.empresa_id), p.nombre || "", p.cuit || "", f.tipo || "", f.numero || "", f.fecha, f.concepto || "", f.moneda, Number(f.monto), Number(f.iva) || 0, Number(f.pagado) || 0, saldo(f), ESTF[f.estado]]; };
+  const hoja = (nombre, lista, color) => {
+    const ws = wb.addWorksheet(nombre.slice(0, 31), { properties: { tabColor: { argb: "FF" + (color ? color[0] : "1F5FD6") } } });
+    ws.columns = [12, 20, 28, 15, 11, 16, 11, 30, 8, 14, 12, 14, 14, 11].map((w) => ({ width: w }));
+    const h = ws.addRow(cab); h.eachCell((c, n) => { c.font = { bold: true }; c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF" + COLC[(n - 1) % COLC.length] } }; });
+    lista.forEach((f) => { const r = ws.addRow(fila(f)), ec = colorEmp(f.empresa_id); r.eachCell({ includeEmpty: true }, (c, n) => { c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF" + ec[1] } }; if (n >= 10 && n <= 13) c.numFmt = "#,##0.00"; }); });
+    const t = {}; lista.forEach((f) => { const x = (t[f.moneda] = t[f.moneda] || [0, 0, 0, 0]); x[0] += Number(f.monto); x[1] += Number(f.iva) || 0; x[2] += Number(f.pagado) || 0; x[3] += saldo(f); });
+    Object.entries(t).forEach(([m, v]) => { const r = ws.addRow(["", "", "", "", "", "", "", "TOTAL", m, ...v, ""]); r.font = { bold: true }; r.eachCell((c, n) => { if (n >= 10 && n <= 13) c.numFmt = "#,##0.00"; }); });
+    ws.views = [{ state: "frozen", ySplit: 1 }];
+  };
+  const res = wb.addWorksheet("Por proveedor", { properties: { tabColor: { argb: "FF1F5FD6" } } });
+  res.columns = [30, 16, 22, 10, 16].map((w) => ({ width: w }));
+  res.addRow(["Proveedores · saldo a pagar al " + fechaLinda(hoy())]).font = { bold: true, size: 14 }; res.addRow([]);
+  const h = res.addRow(["Proveedor", "CUIT", "Empresa", "Moneda", "Saldo"]); h.eachCell((c, n) => { c.font = { bold: true }; c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF" + COLC[n - 1] } }; });
+  const g = {}; l.filter((f) => ["pendiente", "aprobada"].includes(f.estado)).forEach((f) => { const k = f.proveedor_id + "|" + f.empresa_id + "|" + f.moneda; g[k] = (g[k] || 0) + saldo(f); });
+  Object.entries(g).sort((a, b) => b[1] - a[1]).forEach(([k, v]) => { const [p, e, m] = k.split("|"); const r = res.addRow([nomProv(p), provs.find((x) => x.id === +p)?.cuit || "", nomEmp(e), m, v]); r.getCell(5).numFmt = "#,##0.00"; r.eachCell((c) => (c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF" + colorEmp(e)[1] } })); });
+  hoja("Todas las facturas", l, null);
+  misEmpresas().filter((e) => !F.empresa || String(e.id) === F.empresa).forEach((e) => hoja(e.nombre, l.filter((f) => f.empresa_id === e.id), colorEmp(e.id)));
+  const blob = new Blob([await wb.xlsx.writeBuffer()], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `proveedores-${hoy()}.xlsx`; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
+$("salir").onclick = async () => { await sb.auth.signOut(); location.reload(); };
+alCambiarSesion(() => { if (!ses) iniciar(); });
+iniciar().catch(() => {});
+}

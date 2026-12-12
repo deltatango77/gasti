@@ -53,6 +53,7 @@ Deno.serve(async (req) => {
   try { body = await req.json(); } catch { return json({ error: "Pedido inválido" }, 400); }
   if (body.modo === "cotizacion") return cotizacion(body);
   if (body.modo === "serie") return serie(body);
+  if (body.modo === "factura") return conClaude(() => facturaProv(body));
   if (body.modo === "resumen") return conClaude(() => resumen(body));
   if (body.modo === "pregunta") return conClaude(() => pregunta(body, sb));
   const imagen = body.imagen ?? "";
@@ -236,4 +237,44 @@ async function serie(b: { casa?: string }) {
     console.error(e);
     return json({ error: "No se pudo obtener la serie del dólar" }, 502);
   }
+}
+
+/* ---------------- Factura de proveedor ---------------- */
+const esquemaFactura = {
+  type: "object", additionalProperties: false,
+  required: ["proveedor", "cuit", "condicion_iva", "tipo", "numero", "fecha", "vencimiento", "moneda", "monto", "iva", "concepto", "empresa", "cbu", "observaciones"],
+  properties: {
+    proveedor: { type: "string", description: "Razón social del EMISOR de la factura" },
+    cuit: { type: "string", description: "CUIT del emisor, formato 30-12345678-9, o vacío" },
+    condicion_iva: { type: "string", description: "Condición frente al IVA del emisor (Responsable Inscripto, Monotributo, Exento) o vacío" },
+    tipo: { type: "string", description: "Factura A, Factura B, Factura C, Nota de crédito A/B/C, Recibo, o vacío" },
+    numero: { type: "string", description: "Punto de venta y número, formato 0001-00012345" },
+    fecha: { type: "string", description: "Fecha de emisión AAAA-MM-DD" },
+    vencimiento: { type: "string", description: "Fecha de vencimiento de pago AAAA-MM-DD, o vacío si no figura" },
+    moneda: { type: "string", description: "ARS o USD" },
+    monto: { type: "number", description: "TOTAL de la factura" },
+    iva: { type: "number", description: "IVA total discriminado, 0 si no está discriminado" },
+    concepto: { type: "string", description: "Resumen breve de lo facturado (ej: Servicio de mantenimiento noviembre)" },
+    empresa: { type: "string", description: "Empresa del grupo a la que está dirigida la factura (el CLIENTE), exactamente uno de los nombres dados, o vacío" },
+    cbu: { type: "string", description: "CBU o alias para pagar si figura, o vacío" },
+    observaciones: { type: "string", description: "Aviso breve si algo no se leyó bien, o vacío" },
+  },
+};
+async function facturaProv(b: { imagen?: string; tipo?: string; empresas?: string[] }) {
+  const imagen = b.imagen ?? "";
+  if (!imagen || imagen.length > 8_000_000) return json({ error: "Falta la imagen o es muy grande" }, 400);
+  const tipo = ["image/jpeg", "image/png", "image/webp"].includes(b.tipo ?? "") ? b.tipo! : "image/jpeg";
+  const empresas = (Array.isArray(b.empresas) ? b.empresas : []).map((x) => String(x).slice(0, 80)).slice(0, 20);
+  const r: any = await cliente().messages.create({
+    model: modelo(), max_tokens: 4000,
+    output_config: { effort: "low", format: { type: "json_schema", schema: esquemaFactura } },
+    messages: [{ role: "user", content: [
+      { type: "image", source: { type: "base64", media_type: tipo, data: imagen } },
+      { type: "text", text: "Es una factura argentina de un PROVEEDOR a una empresa del grupo. Extraé los datos del EMISOR (proveedor), no del cliente. " +
+        (empresas.length ? `Empresas del grupo (posibles clientes): ${empresas.join(", ")}. ` : "") +
+        "Fechas en AAAA-MM-DD. Si algo no se lee, dejalo vacío y avisalo en observaciones." },
+    ] }],
+  } as any);
+  if (r.stop_reason === "refusal") return json({ error: "No se pudo leer la factura" }, 422);
+  return json({ datos: JSON.parse(textoDe(r)) });
 }
