@@ -20,8 +20,8 @@
     "path": "./gasti-upload.jks",
     "alias": "gasti"
   },
-  "appVersionName": "1.0.0",
-  "appVersionCode": 1,
+  "appVersionName": "1.1.0",
+  "appVersionCode": 2,
   "shortcuts": [],
   "generatorApp": "unknown",
   "webManifestUrl": "https://gasti-web.vercel.app/manifest.webmanifest",
@@ -35,6 +35,25 @@
   "isMetaQuest": false,
   "fullScopeUrl": "https://gasti-web.vercel.app/",
   "minSdkVersion": 24,
+  "shareTarget": {
+    "action": "https://gasti-web.vercel.app/compartir",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "title": "titulo",
+      "text": "texto",
+      "files": [
+        {
+          "name": "archivo",
+          "accept": [
+            "image/*",
+            "application/pdf",
+            ".pdf"
+          ]
+        }
+      ]
+    }
+  },
   "orientation": "default",
   "fingerprints": [],
   "additionalTrustedOrigins": [],
@@ -43,5 +62,5 @@
   "fileHandlers": [],
   "launchHandlerClientMode": "",
   "displayOverride": [],
-  "appVersion": "1.0.0"
+  "appVersion": "1.1.0"
 }
