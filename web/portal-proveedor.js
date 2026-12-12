@@ -1,5 +1,7 @@
 /* Portal del proveedor: carga facturas solo para las empresas a las que provee y ve su estado y pagos */
 window.portalProveedor = async function ({ main, perfil, empresas, ses }) {
+  document.body.classList.add("prov");
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", "#004225");
   const misEmp = empresas.filter((e) => (perfil.empresas_ver || []).includes(e.id));
   const ESTF = { pendiente: "En revisión", aprobada: "Aprobada para pago", rechazada: "Rechazada", pagada: "Pagada" };
   const BAD = { pendiente: "b-pendiente", aprobada: "b-observado", rechazada: "b-rechazado", pagada: "b-aprobado" };

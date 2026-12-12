@@ -31,7 +31,7 @@
 @media(prefers-reduced-motion:reduce){.spin{animation:none}}
 </style>
 </head>
-<body>
+<body class="prov">
 <div class="bar">${GASTI}<div class="sp"><h1 style="font-size:28px">Área Proveedores</h1><div style="font-size:13px;opacity:.9" id="quien">Gasti · Facturas y pagos</div></div><button id="salir" class="hide" type="button">Salir</button></div>
 <div class="wrap" id="main" style="max-width:640px"><p class="mut">Cargando…</p></div>
 <input type="file" id="cam" accept="image/*" capture="environment" class="hide">
@@ -50,7 +50,7 @@ async function iniciar() {
   if (!ses) {
     $("salir").classList.add("hide");
     montarLogin(main, () => iniciar());
-    main.insertAdjacentHTML("afterbegin", '<div class="aviso" style="max-width:420px;margin:20px auto 0;background:#e8effc;color:#123">Acá entran los <b>proveedores</b> del grupo para enviar sus facturas y ver cuándo se las pagan. Si todavía no tenés acceso, pedíselo a administración.</div>');
+    main.insertAdjacentHTML("afterbegin", '<div class="aviso info" style="max-width:420px;margin:20px auto 0">Acá entran los <b>proveedores</b> del grupo para enviar sus facturas y ver cuándo se las pagan. Si todavía no tenés acceso, pedíselo a administración.</div>');
     main.insertAdjacentHTML("beforeend", '<p style="text-align:center"><a href="./">¿Sos empleado? Entrá acá</a></p>');
     return;
   }

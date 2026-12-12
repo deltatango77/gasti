@@ -53,4 +53,6 @@ th{font-size:13px;color:var(--mut);font-weight:600}
 @media(max-width:600px){.hola svg{width:104px;height:104px}.globo{font-size:15px}}
 .monsel{display:inline-flex;align-items:center;gap:4px;margin:8px 0}.monsel button{border:1px solid #c7d7f7;background:#fff;color:#1f5fd6;border-radius:16px;padding:5px 12px;font-weight:600;cursor:pointer}.monsel button.on{background:#1f5fd6;color:#fff;border-color:#1f5fd6}.monsel .mut{margin-right:4px;font-size:13px}
 .prevbot input[type=checkbox]{width:18px;height:18px;min-height:0}
-.btn.areaprov{display:flex;justify-content:center;width:100%;background:#fff7e6;border:2px solid #f0b54a;color:#7a4a00;font-weight:700;text-decoration:none}
+.btn.areaprov{display:flex;justify-content:center;width:100%;background:#004225;border:2px solid #004225;color:#fff;font-weight:700;text-decoration:none}
+/* Área Proveedores: verde inglés */
+.prov{--red:#004225}.prov .globo{background:#e3efe8}.prov .globo:before{border-right-color:#e3efe8}.prov .aviso.info{background:#e3efe8;color:#0b2b1a}
