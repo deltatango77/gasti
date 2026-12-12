@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.gasti.rendiciones",
+      "sha256_cert_fingerprints": [
+        "2D:DE:D4:9B:03:48:4D:81:20:D2:47:1F:59:AB:39:D8:DC:D9:16:CF:3D:C2:E5:3C:FE:9A:BA:BA:33:E1:C2:3D"
+      ]
+    }
+  }
+]
