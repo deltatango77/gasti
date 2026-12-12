@@ -50,7 +50,7 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catc
 async function iniciar() {
   if (!sb) { main.innerHTML = '<div class="card"><h2>Falta configurar</h2><p>La app todavía no está conectada a la base de datos. Completá el archivo config.js.</p></div>'; return; }
   const { data } = await sb.auth.getSession(); ses = data.session;
-  if (!ses) { $("salir").classList.add("hide"); montarLogin(main, (s) => { ses = s; iniciar(); }); return; }
+  if (!ses) { $("salir").classList.add("hide"); montarLogin(main, (s) => { ses = s; iniciar(); }); main.insertAdjacentHTML("beforeend", '<div style="max-width:420px;margin:0 auto 30px"><a class="btn areaprov" href="proveedor/">🏭 Área Proveedores</a><p class="mut" style="text-align:center;font-size:13px;margin-top:6px">Para proveedores del grupo: enviar facturas y ver pagos.</p></div>'); return; }
   $("salir").classList.remove("hide");
   if (necesitaClave(ses)) return crearClave(main, async () => { const r = await sb.auth.getSession(); ses = r.data.session; iniciar(); });
   const [p, e] = await Promise.all([sb.from("perfiles").select("*").eq("id", ses.user.id).maybeSingle(), sb.from("empresas").select("*").order("nombre")]);

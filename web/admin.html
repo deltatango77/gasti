@@ -558,6 +558,7 @@ async function vistaEmpleados() {
    <div id="nEvBox"><label id="nEvLbl">${etEmp("empleado")}</label><div class="evs">${chEmp([], "nEv")}</div></div>
    <div style="margin-top:14px"><button class="btn pri" id="nOk" type="button">Habilitar</button></div><p class="err" id="nErr"></p></div>
    <div class="card" style="margin-bottom:16px"><p style="margin:0">Después mandale este link por WhatsApp: <b id="lnk"></b> <button class="btn sm" id="cp" type="button">Copiar</button></p>
+   <p style="margin:8px 0 0">A los proveedores mandales este otro: <b id="lnkP"></b> <button class="btn sm" id="cpP" type="button">Copiar</button></p>
    <p class="mut" style="margin:6px 0 0">Entra con su mail. En el celular: Android, menú ⋮ y "Instalar app"; iPhone, botón Compartir y "Agregar a inicio".</p></div>
    <div class="scroll"><table class="stack"><thead><tr><th>Nombre</th><th>Cargo</th><th>Mail</th><th>Empresa</th><th>Nivel</th><th>Jefe / proveedor</th><th>Empresas</th><th>Estado</th><th></th></tr></thead><tbody>
    ${autorizados.map((a) => `<tr data-m="${esc(a.email)}"><td><input data-f="nombre" aria-label="Nombre" value="${esc(a.nombre)}" style="min-height:38px"></td>
@@ -573,6 +574,8 @@ async function vistaEmpleados() {
    <div style="display:flex;gap:8px"><input id="nEmp" placeholder="Nombre de la nueva empresa" aria-label="Nueva empresa"><button class="btn sm pri" id="aEmp" type="button">Agregar</button></div></div>`;
   const link = location.href.replace(/admin\.html.*$/, ""); $("lnk").textContent = link;
   $("cp").onclick = async () => { try { await navigator.clipboard.writeText(link); toast("Link copiado."); } catch { toast("Copialo a mano."); } };
+  const linkP = link + "proveedor/"; $("lnkP").textContent = linkP;
+  $("cpP").onclick = async () => { try { await navigator.clipboard.writeText(linkP); toast("Link copiado."); } catch { toast("Copialo a mano."); } };
   $("nOk").onclick = async () => {
     const email = $("nMail").value.trim().toLowerCase(), nombre = $("nNom").value.trim();
     if (!/^\S+@\S+\.\S+$/.test(email) || !nombre) return ($("nErr").textContent = "Completá el mail y el nombre.");
