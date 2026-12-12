@@ -93,7 +93,8 @@ async function inicio() {
   const { data, error } = await sb.from("gastos").select("*").eq("usuario_id", ses.user.id).order("fecha", { ascending: false }).order("creado", { ascending: false }).limit(80);
   if (error) { $("lista").innerHTML = '<p class="err">No se pudieron cargar tus gastos.</p>'; return; }
   const mes = mesActual(), delMes = data.filter((g) => (g.fecha || "").startsWith(mes) && g.estado !== "rechazado");
-  $("tMes").textContent = fmt(delMes.reduce((a, g) => a + Number(g.monto_ars ?? (g.moneda === "ARS" ? g.monto : 0)), 0));
+  const t = {}; delMes.forEach((g) => (t[g.moneda] = (t[g.moneda] || 0) + Number(g.monto)));
+  $("tMes").textContent = Object.keys(t).length ? Object.entries(t).sort((a) => (a[0] === "ARS" ? -1 : 1)).map(([m, v]) => fmt(v, m)).join(" + ") : fmt(0);
   mostrarSaldo();
   misGastos = data;
   const revisar = data.filter((g) => g.estado === "observado" || g.estado === "rechazado");

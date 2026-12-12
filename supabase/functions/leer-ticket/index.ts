@@ -52,6 +52,7 @@ Deno.serve(async (req) => {
   let body: { modo?: string; imagen?: string; imagenes?: string[]; tipo?: string; texto?: string; empresas?: string[]; moneda?: string; fecha?: string; casa?: string; pregunta?: string };
   try { body = await req.json(); } catch { return json({ error: "Pedido inválido" }, 400); }
   if (body.modo === "cotizacion") return cotizacion(body);
+  if (body.modo === "serie") return serie(body);
   if (body.modo === "resumen") return conClaude(() => resumen(body));
   if (body.modo === "pregunta") return conClaude(() => pregunta(body, sb));
   const imagen = body.imagen ?? "";
@@ -220,4 +221,19 @@ async function pregunta(b: { pregunta?: string }, sb: any) {
   } as any);
   if (r.stop_reason === "refusal") return json({ error: "No puedo responder eso" }, 422);
   return json({ respuesta: textoDe(r), filas: filas.length });
+}
+
+/* Serie histórica del dólar (para ver totales en dólares) */
+async function serie(b: { casa?: string }) {
+  const casa = ["oficial", "blue", "bolsa", "contadoconliqui", "tarjeta", "mayorista"].includes(b.casa || "") ? b.casa! : "oficial";
+  try {
+    const d = await traer(`https://api.argentinadatos.com/v1/cotizaciones/dolares/${casa}`);
+    const out = (Array.isArray(d) ? d : []).filter((x: any) => x?.fecha && Number(x.venta) > 0).map((x: any) => ({ f: String(x.fecha).slice(0, 10), v: Number(x.venta) })).slice(-900);
+    try { const h = await traer(`https://dolarapi.com/v1/dolares/${casa}`); out.push({ f: new Date().toLocaleDateString("sv-SE", { timeZone: "America/Argentina/Buenos_Aires" }), v: Number(h.venta) }); } catch (_) { /* sin dato de hoy */ }
+    out.sort((x: any, y: any) => x.f.localeCompare(y.f));
+    return json({ casa, serie: out });
+  } catch (e) {
+    console.error(e);
+    return json({ error: "No se pudo obtener la serie del dólar" }, 502);
+  }
 }

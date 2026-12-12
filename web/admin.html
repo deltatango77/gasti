@@ -52,6 +52,21 @@ const main = $("main");
 let ses = null, yo = null, empresas = [], perfiles = [], gastos = [], urls = {}, tab = "gastos", sel = new Set();
 const gastosTodos = () => gastos;
 const ars = (g) => Number(g.monto_ars ?? (g.moneda === "ARS" ? g.monto : 0)) || 0;
+/* Totales en pesos o en dólares (cada gasto se guarda en su moneda original) */
+let MON = localStorage.getItem("gasti-mon") || "ARS", serieUSD = null;
+const SIM = () => (MON === "USD" ? "US$" : "$");
+async function cargarDolar() {
+  if (serieUSD) return true;
+  try { const c = JSON.parse(localStorage.getItem("gasti-serie") || "null"); if (c && c.dia === hoy() && c.casa === casaDolar) { serieUSD = c.serie; return true; } } catch {}
+  const { data, error } = await sb.functions.invoke("leer-ticket", { body: { modo: "serie", casa: casaDolar } });
+  if (error || !data?.serie?.length) { toast("No pude traer la cotización del dólar. ¿Actualizaste la función en Supabase?"); return false; }
+  serieUSD = data.serie; localStorage.setItem("gasti-serie", JSON.stringify({ dia: hoy(), casa: casaDolar, serie: serieUSD })); return true;
+}
+function dolarDe(f) { if (!serieUSD) return 0; let lo = 0, hi = serieUSD.length - 1, r = 0; while (lo <= hi) { const m = (lo + hi) >> 1; if (serieUSD[m].f <= f) { r = serieUSD[m].v; lo = m + 1; } else hi = m - 1; } return r || serieUSD[0].v; }
+const cv = (g) => MON === "ARS" ? ars(g) : g.moneda === "USD" ? Number(g.monto) : (dolarDe(g.fecha) ? Math.round(ars(g) / dolarDe(g.fecha) * 100) / 100 : 0);
+const fmtM = (v) => fmt(v, MON);
+const monSel = () => `<div class="monsel" role="group" aria-label="Ver totales en"><span class="mut">Totales en</span><button type="button" data-mon="ARS" class="${MON === "ARS" ? "on" : ""}">Pesos</button><button type="button" data-mon="USD" class="${MON === "USD" ? "on" : ""}">Dólares</button></div>`;
+async function ponerMon(m) { if (m === "USD" && !(await cargarDolar())) return false; MON = m; localStorage.setItem("gasti-mon", m); return true; }
 const MEDIO = { propio: "Plata propia", anticipo: "Anticipo", tarjeta: "Tarjeta corporativa" };
 let viajes = [];
 const nomViaje = (id) => viajes.find((v) => v.id === id)?.nombre || "";
@@ -76,7 +91,9 @@ async function iniciar() {
   if (!yo || !yo.activo || !yo.rol || yo.rol === "empleado") { main.innerHTML = `<div class="card"><h2>Sin permiso</h2><p>Tu usuario (${esc(ses.user.email)}) no tiene permiso para ver la Central. Pedile al administrador que te asigne un nivel (jefe, gerente o contadora).</p></div>`; return; }
   if (esAdmin()) $("chats").classList.remove("hide");
   else tab = "gastos";
-  await cargarBase(); await cargarAjustes(); render();
+  await cargarBase(); await cargarAjustes();
+  if (MON === "USD" && !(await cargarDolar())) MON = "ARS";
+  render();
 }
 async function cargarBase() {
   const [e, p] = await Promise.all([sb.from("empresas").select("*").order("nombre"), sb.from("perfiles").select("*").order("nombre")]);
@@ -135,10 +152,12 @@ async function vistaGastos() {
    <div><label for="qPer">Empleado</label><select id="qPer"><option value="">Todos</option>${perfiles.filter((p) => !F.empresa || String(p.empresa_id) === F.empresa).map((p) => `<option value="${esc(p.id)}"${p.id === F.empleado ? " selected" : ""}>${esc(p.nombre || p.email)}</option>`).join("")}</select></div>
    <div><label for="qEst">Estado</label><select id="qEst"><option value="">Todos</option>${Object.entries(ESTADOS).map(([k, v]) => `<option value="${k}"${k === F.estado ? " selected" : ""}>${v}</option>`).join("")}</select></div>
    <button class="btn dark" id="xls" type="button">Ver Excel para la contadora</button></div>
+   <div id="monG">${monSel()}</div>
    <div id="res"><p class="mut" style="margin-top:16px">Cargando…</p></div>`;
   const cambio = () => { F.mes = $("qMes").value || mesActual(); F.empresa = $("qEmp").value; F.empleado = $("qPer").value; F.estado = $("qEst").value; vistaGastos(); };
   ["qMes", "qEmp", "qPer", "qEst"].forEach((i) => ($(i).onchange = cambio));
   $("xls").onclick = excel;
+  $("monG").onclick = async (e) => { const b = e.target.closest("[data-mon]"); if (b && (await ponerMon(b.dataset.mon))) { $("monG").innerHTML = monSel(); resultados(); } };
   T.onclick = async (e) => {
     const cx = e.target.closest("[data-cx]"), ce = e.target.closest("[data-ce]");
     if (cx) { F.mes = cx.dataset.cx; await vistaGastos(); return excel(); }
@@ -146,11 +165,11 @@ async function vistaGastos() {
   };
   await cargarGastos(); resultados();
 }
-function sumar(list) { return fmt(list.reduce((a, g) => a + ars(g), 0)); }
+function sumar(list) { return fmtM(list.reduce((a, g) => a + cv(g), 0)); }
 function barras(list, key, nombre) {
-  const t = {}; list.forEach((g) => (t[g[key]] = (t[g[key]] || 0) + ars(g)));
+  const t = {}; list.forEach((g) => (t[g[key]] = (t[g[key]] || 0) + cv(g)));
   const arr = Object.entries(t).sort((a, b) => b[1] - a[1]); const mx = Math.max(1, ...arr.map((x) => x[1]));
-  return arr.length ? arr.map(([k, v]) => `<div class="bar2"><span>${esc(nombre(key === "empresa_id" ? Number(k) : k))}</span><i style="width:${(v / mx * 100).toFixed(1)}%"></i><span class="num">${esc(fmt(v))}</span></div>`).join("") : '<p class="mut">Sin datos.</p>';
+  return arr.length ? arr.map(([k, v]) => `<div class="bar2"><span>${esc(nombre(key === "empresa_id" ? Number(k) : k))}</span><i style="width:${(v / mx * 100).toFixed(1)}%"></i><span class="num">${esc(fmtM(v))}</span></div>`).join("") : '<p class="mut">Sin datos.</p>';
 }
 function resultados() {
   const vivos = gastos.filter((g) => g.estado !== "rechazado"), pend = gastos.filter((g) => g.estado === "pendiente"), apr = gastos.filter((g) => g.estado === "aprobado");
@@ -225,21 +244,21 @@ const esTot = (f) => f.some((v) => typeof v === "string" && v.startsWith("TOTAL"
 function armarHojas() {
   const gastos = soloApr ? gastosTodos().filter((g) => g.estado === "aprobado") : gastosTodos();
   const iva = (g) => Number(g.iva) || 0;
-  const fila = (g) => [g.fecha, nomEmp(g.empresa_id), nomPer(g.usuario_id), carPer(g.usuario_id), g.comercio || "", g.cuit || "", g.tipo_comprobante || "", g.nro_comprobante || "", g.categoria, g.nota || "", nomViaje(g.viaje_id), MEDIO[g.medio_pago] || "", g.km ? Number(g.km) : "", g.moneda, Number(g.monto), g.moneda === "ARS" ? "" : Number(g.cotizacion) || "", ars(g), iva(g), ars(g) - iva(g), ESTADOS[g.estado], g.motivo || "", g.foto_path ? "Sí" : "No"];
-  const cab = ["Fecha", "Empresa", "Empleado", "Cargo", "Comercio", "CUIT", "Comprobante", "Nº comprobante", "Categoría", "Nota", "Viaje", "Pagado con", "Km", "Moneda", "Monto", "Cotización", "Monto en pesos", "IVA", "Neto", "Estado", "Motivo", "Foto"];
+  const fila = (g) => [g.fecha, nomEmp(g.empresa_id), nomPer(g.usuario_id), carPer(g.usuario_id), g.comercio || "", g.cuit || "", g.tipo_comprobante || "", g.nro_comprobante || "", g.categoria, g.nota || "", nomViaje(g.viaje_id), MEDIO[g.medio_pago] || "", g.km ? Number(g.km) : "", g.moneda, Number(g.monto), g.moneda === "ARS" ? "" : Number(g.cotizacion) || "", cv(g), iva(g), cv(g) - iva(g) * (Number(g.monto) ? cv(g) / Number(g.monto) : 0), ESTADOS[g.estado], g.motivo || "", g.foto_path ? "Sí" : "No"];
+  const cab = ["Fecha", "Empresa", "Empleado", "Cargo", "Comercio", "CUIT", "Comprobante", "Nº comprobante", "Categoría", "Nota", "Viaje", "Pagado con", "Km", "Moneda", "Monto", "Cotización", MON === "USD" ? "Monto en dólares" : "Monto en pesos", "IVA (moneda original)", "Neto " + SIM(), "Estado", "Motivo", "Foto"];
   const anchos = [11, 20, 22, 20, 26, 14, 13, 16, 18, 28, 18, 16, 7, 8, 13, 11, 15, 12, 14, 11, 22, 6];
   const plata = [14, 16, 17, 18];
-  const totalFilas = (l) => { const v = l.filter((g) => g.estado !== "rechazado"); const t = v.reduce((a, g) => a + ars(g), 0), i = v.reduce((a, g) => a + iva(g), 0); return v.length ? [["", "", "", "", "", "", "", "", "", "TOTAL EN PESOS (sin rechazados)", "", "", "", "", "", "", t, i, t - i, "", "", ""]] : []; };
+  const totalFilas = (l) => { const v = l.filter((g) => g.estado !== "rechazado"); const t = v.reduce((a, g) => a + cv(g), 0), i = v.reduce((a, g) => a + iva(g), 0); return v.length ? [["", "", "", "", "", "", "", "", "", MON === "USD" ? "TOTAL EN DÓLARES (sin rechazados)" : "TOTAL EN PESOS (sin rechazados)", "", "", "", "", "", "", t, i, t - v.reduce((a, g) => a + iva(g) * (Number(g.monto) ? cv(g) / Number(g.monto) : 0), 0), "", "", ""]] : []; };
   const vivos = gastos.filter((g) => g.estado !== "rechazado");
-  const res = [["Rendición de gastos " + F.mes + (soloApr ? " (solo aprobados)" : "")], ["Generado el " + fechaLinda(hoy()) + ". Montos en pesos (moneda extranjera convertida a la cotización de cada gasto)."], [], ["Empresa", "Empleado", "Cargo", "Comprobantes", "Total $", "Aprobado $", "Pendiente $"]];
+  const res = [["Rendición de gastos " + F.mes + (soloApr ? " (solo aprobados)" : "")], ["Generado el " + fechaLinda(hoy()) + ". Cada gasto en su moneda original; totales en " + (MON === "USD" ? "dólares (dólar " + casaDolar + " del día de cada gasto)" : "pesos (a la cotización de cada gasto)") + "."], [], ["Empresa", "Empleado", "Cargo", "Comprobantes", "Total " + SIM(), "Aprobado " + SIM(), "Pendiente " + SIM()]];
   const resEmp = {};
   const grupos = {}; vivos.forEach((g) => { const k = g.empresa_id + "|" + g.usuario_id; (grupos[k] = grupos[k] || []).push(g); });
   Object.entries(grupos).sort(([a], [b]) => (nomEmp(+a.split("|")[0]) + nomPer(a.split("|")[1])).localeCompare(nomEmp(+b.split("|")[0]) + nomPer(b.split("|")[1]))).forEach(([k, l]) => {
-    const [e, u] = k.split("|"); const s = (f) => l.filter(f).reduce((a, g) => a + ars(g), 0);
+    const [e, u] = k.split("|"); const s = (f) => l.filter(f).reduce((a, g) => a + cv(g), 0);
     res.push([nomEmp(+e), nomPer(u), carPer(u), l.length, s(() => true), s((g) => g.estado === "aprobado"), s((g) => g.estado !== "aprobado")]); resEmp[res.length - 1] = +e;
   });
   res.push([]); res.push(["Totales por empresa"]);
-  const pe = {}; vivos.forEach((g) => (pe[g.empresa_id] = (pe[g.empresa_id] || 0) + ars(g)));
+  const pe = {}; vivos.forEach((g) => (pe[g.empresa_id] = (pe[g.empresa_id] || 0) + cv(g)));
   Object.entries(pe).forEach(([e, v]) => { res.push([nomEmp(+e), "", "", "", v]); resEmp[res.length - 1] = +e; });
   const hojas = [{ nombre: "Resumen", filas: res, anchos: [24, 24, 20, 13, 15, 15, 15], cab: 3, plata: [4, 5, 6], emp: (r) => resEmp[r] }];
   hojas.push({ nombre: "Todos los gastos", filas: [cab, ...gastos.map(fila), ...totalFilas(gastos)], anchos, cab: 0, plata, emp: (r) => gastos[r - 1]?.empresa_id });
@@ -249,7 +268,7 @@ function armarHojas() {
   });
   return hojas;
 }
-const nombreArchivo = () => `gastos-${F.mes}${soloApr ? "-aprobados" : ""}${F.empresa ? "-" + nomEmp(+F.empresa).toLowerCase().replace(/\s+/g, "-") : ""}.xlsx`;
+const nombreArchivo = () => `gastos-${F.mes}${MON === "USD" ? "-usd" : ""}${soloApr ? "-aprobados" : ""}${F.empresa ? "-" + nomEmp(+F.empresa).toLowerCase().replace(/\s+/g, "-") : ""}.xlsx`;
 async function libro() {
   const wb = new window.ExcelJS.Workbook();
   armarHojas().forEach((s) => {
@@ -291,8 +310,9 @@ function excel() {
     ov.innerHTML = `<div class="prevbox"><div class="prevtop"><h2 style="font-size:24px;flex:1">Vista previa · ${esc(nombreArchivo())}</h2><button class="btn sm" data-x="cerrar" type="button">Cerrar</button></div>
      <div class="prevtabs">${hojas.map((h, k) => { const ec = h.empresa ? colorEmp(h.empresa) : null; return `<button type="button" data-h="${k}" class="${k === i ? "on" : ""}" style="${ec ? (k === i ? `background:#${ec[0]};border-color:#${ec[0]};color:#fff` : `border-top:4px solid #${ec[0]}`) : ""}">${esc(h.nombre)}${h.vacia ? " (vacía)" : ""}</button>`; }).join("")}</div>
      <div class="scroll prevtab">${s.vacia ? '<p class="mut" style="padding:12px">Sin gastos de esta empresa con los filtros elegidos.</p>' : `<table>${cuerpo}</table>`}</div>
-     <div class="prevbot"><label style="display:flex;gap:6px;align-items:center;font-weight:600"><input type="checkbox" id="soloApr"${soloApr ? " checked" : ""}> Solo aprobados</label><button class="btn pri" data-x="bajar" type="button">Descargar Excel</button>${navigator.canShare ? '<button class="btn dark" data-x="compartir" type="button">Enviar (WhatsApp, mail…)</button>' : ""}<span class="mut">El archivo trae ${hojas.length} pestañas: ${esc(hojas.map((h) => h.nombre).join(", "))}.</span></div></div>`;
+     <div class="prevbot">${monSel()}<label style="display:flex;gap:6px;align-items:center;font-weight:600"><input type="checkbox" id="soloApr"${soloApr ? " checked" : ""}> Solo aprobados</label><button class="btn pri" data-x="bajar" type="button">Descargar Excel</button>${navigator.canShare ? '<button class="btn dark" data-x="compartir" type="button">Enviar (WhatsApp, mail…)</button>' : ""}<span class="mut">El archivo trae ${hojas.length} pestañas: ${esc(hojas.map((h) => h.nombre).join(", "))}.</span></div></div>`;
   };
+  ov.addEventListener("click", async (e) => { const b = e.target.closest("[data-mon]"); if (!b) return; e.stopPropagation(); if (await ponerMon(b.dataset.mon)) { hojas = armarHojas(); blobP = libro(); pinta(); resultados(); } }, true);
   ov.onchange = (e) => { if (e.target.id === "soloApr") { soloApr = e.target.checked; hojas = armarHojas(); i = Math.min(i, hojas.length - 1); blobP = libro(); pinta(); } };
   ov.onclick = async (e) => {
     if (e.target === ov) return ov.remove();
@@ -313,10 +333,10 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape") document.q
 /* ---------------------------- EMPLEADOS ---------------------------- */
 /* ------------------------------ TABLERO ------------------------------ */
 const MESES = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
-const fmtCorto = (v) => v >= 1e6 ? "$ " + (v / 1e6).toLocaleString("es-AR", { maximumFractionDigits: 1 }) + " M" : v >= 1e3 ? "$ " + Math.round(v / 1e3).toLocaleString("es-AR") + " mil" : fmt(v);
+const fmtCorto = (v) => v >= 1e6 ? SIM() + " " + (v / 1e6).toLocaleString("es-AR", { maximumFractionDigits: 1 }) + " M" : v >= 1e4 ? SIM() + " " + Math.round(v / 1e3).toLocaleString("es-AR") + " mil" : fmtM(v);
 function hbar(pares, color) {
   const mx = Math.max(1, ...pares.map((x) => x[1]));
-  return pares.length ? pares.map(([n, v, c]) => `<div class="bar2" title="${esc(n)}: ${esc(fmt(v))}"><span>${c ? `<i class="pt" style="background:#${c}"></i>` : ""}${esc(n)}</span><i style="width:${(v / mx * 100).toFixed(1)}%;background:${color || "#1f5fd6"}"></i><span class="num">${esc(fmtCorto(v))}</span></div>`).join("") : '<p class="mut">Sin datos.</p>';
+  return pares.length ? pares.map(([n, v, c]) => `<div class="bar2" title="${esc(n)}: ${esc(fmtM(v))}"><span>${c ? `<i class="pt" style="background:#${c}"></i>` : ""}${esc(n)}</span><i style="width:${(v / mx * 100).toFixed(1)}%;background:${color || "#1f5fd6"}"></i><span class="num">${esc(fmtCorto(v))}</span></div>`).join("") : '<p class="mut">Sin datos.</p>';
 }
 let tabEmp = "";
 async function vistaTablero() {
@@ -326,7 +346,7 @@ async function vistaTablero() {
     <div style="display:flex;gap:8px;flex-wrap:wrap"><input id="pq" placeholder="Ej: ¿Cuánto gastó Domus en combustible este mes?" aria-label="Pregunta" style="flex:1;min-width:220px"><button class="btn pri" id="pOk" type="button">Preguntar</button></div>
     <div class="chips">${["¿Cuánto se gastó este mes por empresa?", "¿Quién gastó más en comida este mes?", "¿Cuántos gastos quedan pendientes de aprobar?", "¿Qué empleados tienen anticipos sin rendir?"].map((q) => `<button type="button" class="chip">${esc(q)}</button>`).join("")}</div>
     <div id="pRes"></div><p class="mut" style="margin:6px 0 0;font-size:12px">Gasti responde solo con los gastos que vos tenés permiso de ver.</p></div>
-   <div class="filt card" style="grid-template-columns:minmax(0,260px)"><div><label for="tbEmp">Empresa</label><select id="tbEmp"><option value="">Todas</option>${misEmpresas().map((e) => `<option value="${e.id}"${String(e.id) === tabEmp ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div></div>
+   <div class="filt card" style="grid-template-columns:minmax(0,260px) auto;align-items:end"><div><label for="tbEmp">Empresa</label><select id="tbEmp"><option value="">Todas</option>${misEmpresas().map((e) => `<option value="${e.id}"${String(e.id) === tabEmp ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div><div id="monT">${monSel()}</div></div>
    <div id="tbRes"><p class="mut">Cargando…</p></div>`;
   const preguntar = async (q) => {
     q = (q || $("pq").value).trim(); if (!q) return; $("pq").value = q;
@@ -337,20 +357,21 @@ async function vistaTablero() {
   };
   $("pOk").onclick = () => preguntar(); $("pq").onkeydown = (k) => { if (k.key === "Enter") preguntar(); };
   T.querySelector(".chips").onclick = (e) => { const c = e.target.closest(".chip"); if (c) preguntar(c.textContent); };
+  $("monT").onclick = async (e) => { const b = e.target.closest("[data-mon]"); if (b && (await ponerMon(b.dataset.mon))) vistaTablero(); };
   $("tbEmp").onchange = () => { tabEmp = $("tbEmp").value; vistaTablero(); };
   let q = sb.from("gastos").select("fecha,empresa_id,usuario_id,categoria,monto,moneda,monto_ars,estado").gte("fecha", desde).neq("estado", "rechazado").limit(10000);
   if (tabEmp) q = q.eq("empresa_id", Number(tabEmp));
   const { data, error } = await q; if (error) { $("tbRes").innerHTML = '<p class="err">No se pudieron cargar los datos.</p>'; return; }
   const meses = []; for (let i = 0; i < 12; i++) { const m = new Date(d.getFullYear(), d.getMonth() + i, 1); meses.push(m.getFullYear() + "-" + String(m.getMonth() + 1).padStart(2, "0")); }
-  const porMes = Object.fromEntries(meses.map((m) => [m, 0])); data.forEach((g) => { const m = g.fecha.slice(0, 7); if (m in porMes) porMes[m] += ars(g); });
-  const sumaPor = (k, nom) => { const t = {}; data.filter((g) => g.fecha.slice(0, 7) === mesActual()).forEach((g) => (t[g[k]] = (t[g[k]] || 0) + ars(g))); return Object.entries(t).sort((a, b) => b[1] - a[1]).map(([x, v]) => [nom(x), v, k === "empresa_id" ? colorEmp(+x)?.[0] : null]); };
-  const total = data.reduce((a, g) => a + ars(g), 0), mesV = porMes[mesActual()] || 0, pend = data.filter((g) => g.estado !== "aprobado").length;
+  const porMes = Object.fromEntries(meses.map((m) => [m, 0])); data.forEach((g) => { const m = g.fecha.slice(0, 7); if (m in porMes) porMes[m] += cv(g); });
+  const sumaPor = (k, nom) => { const t = {}; data.filter((g) => g.fecha.slice(0, 7) === mesActual()).forEach((g) => (t[g[k]] = (t[g[k]] || 0) + cv(g))); return Object.entries(t).sort((a, b) => b[1] - a[1]).map(([x, v]) => [nom(x), v, k === "empresa_id" ? colorEmp(+x)?.[0] : null]); };
+  const total = data.reduce((a, g) => a + cv(g), 0), mesV = porMes[mesActual()] || 0, pend = data.filter((g) => g.estado !== "aprobado").length;
   const mx = Math.max(1, ...Object.values(porMes)), W = 720, H = 220, bw = W / 12;
-  const svg = `<svg viewBox="0 0 ${W} ${H + 24}" class="colchart" role="img" aria-label="Gasto por mes en pesos">
+  const svg = `<svg viewBox="0 0 ${W} ${H + 24}" class="colchart" role="img" aria-label="Gasto por mes">
     <line x1="0" x2="${W}" y1="${H}" y2="${H}" stroke="#d0d5dd"/>
-    ${meses.map((m, i) => { const v = porMes[m], h = v / mx * (H - 24), x = i * bw + 8, w = bw - 16; return `<g><title>${MESES[+m.slice(5) - 1]} ${m.slice(0, 4)}: ${fmt(v)}</title><rect x="${i * bw}" y="0" width="${bw}" height="${H}" fill="transparent"/>${v ? `<path d="M${x},${H} v${-(h - 4)} q0,-4 4,-4 h${w - 8} q4,0 4,4 v${h - 4} z" fill="${m === mesActual() ? "#1f5fd6" : "#8fb0ec"}"/>` : ""}${v === mx || m === mesActual() ? `<text x="${x + w / 2}" y="${H - h - 6}" text-anchor="middle" font-size="12" fill="#333">${fmtCorto(v)}</text>` : ""}<text x="${x + w / 2}" y="${H + 16}" text-anchor="middle" font-size="12" fill="#666">${MESES[+m.slice(5) - 1]}</text></g>`; }).join("")}</svg>`;
-  $("tbRes").innerHTML = `<div class="kpis"><div class="kpi main">Este mes<b>${esc(fmt(mesV))}</b></div><div class="kpi">Últimos 12 meses<b>${esc(fmtCorto(total))}</b></div><div class="kpi">Sin aprobar<b>${pend}</b></div></div>
-   <div class="card" style="margin-bottom:12px"><h2 style="font-size:20px">Gasto por mes (en pesos)</h2>${svg}</div>
+    ${meses.map((m, i) => { const v = porMes[m], h = v / mx * (H - 24), x = i * bw + 8, w = bw - 16; return `<g><title>${MESES[+m.slice(5) - 1]} ${m.slice(0, 4)}: ${fmtM(v)}</title><rect x="${i * bw}" y="0" width="${bw}" height="${H}" fill="transparent"/>${v ? `<path d="M${x},${H} v${-(h - 4)} q0,-4 4,-4 h${w - 8} q4,0 4,4 v${h - 4} z" fill="${m === mesActual() ? "#1f5fd6" : "#8fb0ec"}"/>` : ""}${v === mx || m === mesActual() ? `<text x="${x + w / 2}" y="${H - h - 6}" text-anchor="middle" font-size="12" fill="#333">${fmtCorto(v)}</text>` : ""}<text x="${x + w / 2}" y="${H + 16}" text-anchor="middle" font-size="12" fill="#666">${MESES[+m.slice(5) - 1]}</text></g>`; }).join("")}</svg>`;
+  $("tbRes").innerHTML = `<div class="kpis"><div class="kpi main">Este mes<b>${esc(fmtM(mesV))}</b></div><div class="kpi">Últimos 12 meses<b>${esc(fmtCorto(total))}</b></div><div class="kpi">Sin aprobar<b>${pend}</b></div></div>
+   <div class="card" style="margin-bottom:12px"><h2 style="font-size:20px">Gasto por mes (en ${MON === "USD" ? "dólares" : "pesos"})</h2>${svg}</div>
    <div class="cols"><div class="card"><h2 style="font-size:20px;margin-bottom:8px">Este mes por empresa</h2>${hbar(sumaPor("empresa_id", (x) => nomEmp(+x)))}</div>
    <div class="card"><h2 style="font-size:20px;margin-bottom:8px">Este mes por categoría</h2>${hbar(sumaPor("categoria", (x) => x))}</div></div>
    <div class="card" style="margin-top:12px"><h2 style="font-size:20px;margin-bottom:8px">Este mes por empleado</h2>${hbar(sumaPor("usuario_id", (x) => nomPer(x)).slice(0, 15))}</div>`;
@@ -377,7 +398,7 @@ async function vistaCuentas() {
   const pEmp = (u) => perfiles.find((p) => p.id === u)?.empresa_id;
   const puedeCargar = (u) => esAdmin() || (u !== yo.id && ((yo.rol === "gerente" && (yo.empresas_ver || []).includes(pEmp(u))) || (yo.rol === "jefe" && esDeMiEquipo(u))));
   const saldoTxt = (s) => s > 0 ? `<span class="b-observado badge">Debe rendir o devolver ${esc(fmt(s))}</span>` : s < 0 ? `<span class="b-pendiente badge">A reintegrarle ${esc(fmt(-s))}</span>` : '<span class="b-aprobado badge">En cero</span>';
-  const vt = viajes.map((x) => { const l = gs.filter((y) => y.viaje_id === x.id); const f = l.map((y) => y.fecha).sort(); return { ...x, l, total: l.reduce((a, y) => a + ars(y), 0), ini: f[0], fin: f[f.length - 1] }; });
+  const vt = viajes.map((x) => { const l = gs.filter((y) => y.viaje_id === x.id); const f = l.map((y) => y.fecha).sort(); return { ...x, l, total: l.reduce((a, y) => a + cv(y), 0), ini: f[0], fin: f[f.length - 1] }; });
   T.innerHTML = `<div class="card" style="margin-bottom:16px"><h2 style="font-size:20px">Cuenta de cada empleado</h2>
     <p class="mut">Recibido = anticipos y reintegros que le diste, menos lo que devolvió. Rendido = gastos pagados con plata propia o con anticipo (no cuenta la tarjeta corporativa ni lo rechazado).</p>
     ${filas.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Empleado</th><th class="num">Recibido</th><th class="num">Rendido</th><th>Saldo</th><th></th></tr></thead><tbody>
@@ -385,7 +406,7 @@ async function vistaCuentas() {
     </tbody></table></div>` : '<p class="mut">Todavía no hay datos.</p>'}
     <details style="margin-top:12px"><summary>Últimos movimientos (${movs.length})</summary>${movs.length ? `<table><thead><tr><th>Fecha</th><th>Empleado</th><th>Tipo</th><th class="num">Monto</th><th>Motivo</th></tr></thead><tbody>${movs.slice(0, 50).map((x) => `<tr><td>${esc(fechaLinda(x.fecha))}</td><td>${esc(nomPer(x.usuario_id))}</td><td>${esc(TIPOS_MOV[x.tipo])}</td><td class="num">${esc(fmt(x.monto))}</td><td>${esc(x.motivo || "")}</td></tr>`).join("")}</tbody></table>` : '<p class="mut">Sin movimientos.</p>'}</details></div>
    <div class="card"><h2 style="font-size:20px">✈️ Viajes</h2><p class="mut">Los empleados agrupan sus gastos en un viaje al cargarlos.</p>
-    ${vt.length ? `<div class="scroll"><table><thead><tr><th>Viaje</th><th>Empleado</th><th>Fechas</th><th class="num">Gastos</th><th class="num">Total</th><th></th></tr></thead><tbody>${vt.map((x) => `<tr><td>${esc(x.nombre)}</td><td>${esc(nomPer(x.usuario_id))}</td><td>${x.ini ? esc(fechaLinda(x.ini)) + (x.fin !== x.ini ? " al " + esc(fechaLinda(x.fin)) : "") : "—"}</td><td class="num">${x.l.length}</td><td class="num"><b>${esc(fmt(x.total))}</b></td><td><button class="btn sm" data-vj="${x.id}" type="button">Ver</button></td></tr><tr class="hide" id="vj${x.id}"><td colspan="6">${x.l.map((y) => `${esc(fechaLinda(y.fecha))} · ${esc(y.comercio || "")} · ${esc(y.categoria)} · <b>${esc(fmt(ars(y)))}</b> ${badge(y.estado)}`).join("<br>") || "Sin gastos"}</td></tr>`).join("")}</tbody></table></div>` : '<p class="mut">Todavía no hay viajes.</p>'}</div>`;
+    ${vt.length ? `<div class="scroll"><table><thead><tr><th>Viaje</th><th>Empleado</th><th>Fechas</th><th class="num">Gastos</th><th class="num">Total</th><th></th></tr></thead><tbody>${vt.map((x) => `<tr><td>${esc(x.nombre)}</td><td>${esc(nomPer(x.usuario_id))}</td><td>${x.ini ? esc(fechaLinda(x.ini)) + (x.fin !== x.ini ? " al " + esc(fechaLinda(x.fin)) : "") : "—"}</td><td class="num">${x.l.length}</td><td class="num"><b>${esc(fmtM(x.total))}</b></td><td><button class="btn sm" data-vj="${x.id}" type="button">Ver</button></td></tr><tr class="hide" id="vj${x.id}"><td colspan="6">${x.l.map((y) => `${esc(fechaLinda(y.fecha))} · ${esc(y.comercio || "")} · ${esc(y.categoria)} · <b>${esc(fmt(y.monto, y.moneda))}</b> ${badge(y.estado)}`).join("<br>") || "Sin gastos"}</td></tr>`).join("")}</tbody></table></div>` : '<p class="mut">Todavía no hay viajes.</p>'}</div>`;
   T.onclick = async (e) => {
     const vj = e.target.closest("[data-vj]"); if (vj) return $("vj" + vj.dataset.vj).classList.toggle("hide");
     const r = e.target.closest("[data-reg]"); if (!r) return;
