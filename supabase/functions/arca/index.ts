@@ -230,6 +230,13 @@ Deno.serve(async (req) => {
     if (b.modo === "consultar") {
       const cuit = soloDigitos(b.cuit);
       const pid = b.proveedor_id ? Number(b.proveedor_id) : null;
+      // Seguridad: el resultado se guarda en la ficha solo si el CUIT consultado es el de ese proveedor
+      // (si no, se podría marcar "ok" a un proveedor con problemas consultando otro CUIT).
+      if (pid) {
+        const { data: prov } = await adm.from("proveedores").select("cuit").eq("id", pid).maybeSingle();
+        if (!prov) return json({ error: "Proveedor inexistente" }, 404);
+        if (soloDigitos(prov.cuit) !== cuit) return json({ error: "El CUIT no coincide con el de la ficha del proveedor. Guardá primero el CUIT correcto en la ficha." }, 400);
+      }
       let r;
       if (!cuitValido(cuit)) r = { estado: "problema", motivos: ["El CUIT " + (b.cuit || "") + " no es válido (revisá los números)"], datos: null };
       else {

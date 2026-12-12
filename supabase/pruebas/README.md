@@ -1,0 +1,16 @@
+# Pruebas de seguridad (Postgres local, no toca producción)
+
+Simulan Supabase (roles anon/authenticated, auth.uid(), storage) en un Postgres 16 local,
+corren los SQL de producción y prueban ataques reales por nivel (empleado, jefe, gerente,
+contadora, proveedor, sin login).
+
+```bash
+createdb g && P="psql -d g -q"
+$P -f supabase/pruebas/stub.sql
+sed 's/create extension if not exists pg_cron;//' supabase/mejoras-2026-12.sql > /tmp/m.sql
+for f in schema permisos identidad; do $P -f supabase/$f.sql; done
+$P -f /tmp/m.sql; for f in todo-junto compras arca seguridad; do $P -f supabase/$f.sql; done
+$P -f supabase/pruebas/seed.sql
+$P -f supabase/pruebas/ataques.sql   2>&1 | grep -E "OK|FALLA"   # todo tiene que dar OK
+$P -f supabase/pruebas/normales.sql  2>&1 | grep -E "OK|FALLA"   # lo que sí tiene que funcionar
+```
