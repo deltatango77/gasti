@@ -31,7 +31,7 @@ td input[type=checkbox]{width:20px;height:20px;min-height:0}
 .prevtabs button{flex:none;font:600 14px "Instrument Sans";min-height:38px;padding:0 14px;border-radius:10px 10px 0 0;border:1px solid var(--line);border-bottom:0;background:var(--card);cursor:pointer}
 .prevtabs button.on{background:var(--red);color:#fff;border-color:var(--red)}
 .prevtab{flex:1;min-height:200px;overflow:auto;border:1px solid var(--line);border-radius:0 10px 10px 10px}
-.prevtab table{font-size:13px}.prevtab th{background:var(--card);position:sticky;top:0}.prevtab td,.prevtab th{white-space:nowrap}
+.prevtab table{font-size:13px}.prevtab th{background:var(--card);position:sticky;top:0}.prevtab td,.prevtab th{white-space:nowrap}.prevtab th{color:#111}
 .prevtab tr.tot td{font-weight:700;border-top:2px solid #111}
 @media(max-width:860px){.filt{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.cols{grid-template-columns:1fr}.kpis{grid-template-columns:1fr 1fr}.kpi.main{grid-column:1/-1}}
 @media(max-width:600px){table.stack thead{display:none}table.stack tr{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;padding:10px 0;border-bottom:1px solid var(--line)}table.stack td{border:0;padding:2px 0}table.stack td.wide{grid-column:1/-1}}
@@ -42,6 +42,7 @@ td input[type=checkbox]{width:20px;height:20px;min-height:0}
 <div class="wrap" id="main"><p class="mut">Cargando…</p></div>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
 <script src="config.js"></script>
 <script src="common.js"></script>
 <script>
@@ -151,6 +152,10 @@ async function cambiar(ids, estado, motivo = null) {
   await cargarGastos(); resultados();
 }
 
+/* Colores: uno por columna (encabezados) y uno por empresa (pestaña y filas) */
+const COL_COLORES = ["FFD54F", "4FC3F7", "AED581", "FFB74D", "BA68C8", "4DB6AC", "F06292", "90A4AE", "A1887F", "7986CB", "81C784", "E57373", "FF8A65", "9575CD"];
+const EMP_COLORES = [["2E7D32", "E8F5E9"], ["1565C0", "E3F2FD"], ["E65100", "FFF3E0"], ["6A1B9A", "F3E5F5"], ["00838F", "E0F7FA"], ["AD1457", "FCE4EC"], ["5D4037", "EFEBE9"], ["455A64", "ECEFF1"]];
+const colorEmp = (id) => { const i = empresas.findIndex((e) => e.id === Number(id)); return i < 0 ? null : EMP_COLORES[i % EMP_COLORES.length]; };
 /* Arma las hojas del Excel: Resumen, Todos los gastos y una pestaña por empresa */
 function armarHojas() {
   const fila = (g) => [g.fecha, nomEmp(g.empresa_id), nomPer(g.usuario_id), carPer(g.usuario_id), g.comercio || "", g.cuit || "", g.tipo_comprobante || "", g.categoria, g.nota || "", g.moneda, Number(g.monto), ESTADOS[g.estado], g.motivo || "", g.foto_path ? "Sí" : "No"];
@@ -159,39 +164,64 @@ function armarHojas() {
   const totalFilas = (l) => { const t = {}; l.filter((g) => g.estado !== "rechazado").forEach((g) => (t[g.moneda] = (t[g.moneda] || 0) + Number(g.monto))); return Object.entries(t).map(([m, v]) => ["", "", "", "", "", "", "", "", "TOTAL (sin rechazados)", m, v, "", "", ""]); };
   const vivos = gastos.filter((g) => g.estado !== "rechazado");
   const res = [["Rendición de gastos " + F.mes], ["Generado el " + fechaLinda(hoy())], [], ["Empresa", "Empleado", "Cargo", "Comprobantes", "Moneda", "Total", "Aprobado", "Pendiente"]];
+  const resEmp = {};
   const grupos = {}; vivos.forEach((g) => { const k = g.empresa_id + "|" + g.usuario_id + "|" + g.moneda; (grupos[k] = grupos[k] || []).push(g); });
   Object.entries(grupos).sort(([a], [b]) => (nomEmp(+a.split("|")[0]) + nomPer(a.split("|")[1])).localeCompare(nomEmp(+b.split("|")[0]) + nomPer(b.split("|")[1]))).forEach(([k, l]) => {
     const [e, u, m] = k.split("|"); const s = (f) => l.filter(f).reduce((a, g) => a + Number(g.monto), 0);
-    res.push([nomEmp(+e), nomPer(u), carPer(u), l.length, m, s(() => true), s((g) => g.estado === "aprobado"), s((g) => g.estado === "pendiente")]);
+    res.push([nomEmp(+e), nomPer(u), carPer(u), l.length, m, s(() => true), s((g) => g.estado === "aprobado"), s((g) => g.estado === "pendiente")]); resEmp[res.length - 1] = +e;
   });
   res.push([]); res.push(["Totales por empresa"]);
   const pe = {}; vivos.forEach((g) => { const k = g.empresa_id + "|" + g.moneda; pe[k] = (pe[k] || 0) + Number(g.monto); });
-  Object.entries(pe).forEach(([k, v]) => { const [e, m] = k.split("|"); res.push([nomEmp(+e), "", "", "", m, v]); });
-  const hojas = [{ nombre: "Resumen", filas: res, anchos: [24, 24, 20, 13, 8, 14, 14, 14], cab: 3, plata: [5, 6, 7] }];
-  hojas.push({ nombre: "Todos los gastos", filas: [cab, ...gastos.map(fila), ...totalFilas(gastos)], anchos, cab: 0, plata: [10] });
+  Object.entries(pe).forEach(([k, v]) => { const [e, m] = k.split("|"); res.push([nomEmp(+e), "", "", "", m, v]); resEmp[res.length - 1] = +e; });
+  const hojas = [{ nombre: "Resumen", filas: res, anchos: [24, 24, 20, 13, 8, 14, 14, 14], cab: 3, plata: [5, 6, 7], emp: (r) => resEmp[r] }];
+  hojas.push({ nombre: "Todos los gastos", filas: [cab, ...gastos.map(fila), ...totalFilas(gastos)], anchos, cab: 0, plata: [10], emp: (r) => gastos[r - 1]?.empresa_id });
   empresas.filter((e) => !F.empresa || String(e.id) === F.empresa).forEach((e) => {
     const l = gastos.filter((g) => g.empresa_id === e.id);
-    hojas.push({ nombre: e.nombre.slice(0, 31), filas: [cab, ...l.map(fila), ...totalFilas(l)], anchos, cab: 0, plata: [10], vacia: !l.length });
+    hojas.push({ nombre: e.nombre.slice(0, 31), filas: [cab, ...l.map(fila), ...totalFilas(l)], anchos, cab: 0, plata: [10], vacia: !l.length, empresa: e.id, emp: () => e.id });
   });
   return hojas;
 }
 const nombreArchivo = () => `gastos-${F.mes}${F.empresa ? "-" + nomEmp(+F.empresa).toLowerCase().replace(/\s+/g, "-") : ""}.xlsx`;
-function libro() {
-  const X = window.XLSX, wb = X.utils.book_new();
-  armarHojas().forEach((s) => { const ws = X.utils.aoa_to_sheet(s.filas.length > 1 || s.nombre === "Resumen" ? s.filas : [...s.filas, ["Sin gastos este mes"]]); ws["!cols"] = s.anchos.map((w) => ({ wch: w })); X.utils.book_append_sheet(wb, ws, s.nombre); });
-  return wb;
+async function libro() {
+  const wb = new window.ExcelJS.Workbook();
+  armarHojas().forEach((s) => {
+    const ce = s.empresa ? colorEmp(s.empresa) : null;
+    const ws = wb.addWorksheet(s.nombre, ce ? { properties: { tabColor: { argb: "FF" + ce[0] } } } : { properties: { tabColor: { argb: "FF1F5FD6" } } });
+    ws.columns = s.anchos.map((w) => ({ width: w }));
+    const filas = s.filas.length > 1 || s.nombre === "Resumen" ? s.filas : [...s.filas, ["Sin gastos este mes"]];
+    filas.forEach((f, r) => {
+      const row = ws.addRow(f);
+      if (r === s.cab) {
+        row.eachCell((c, n) => { c.font = { bold: true, color: { argb: "FF111111" } }; c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF" + COL_COLORES[(n - 1) % COL_COLORES.length] } }; c.alignment = { vertical: "middle" }; c.border = { bottom: { style: "thin" } }; });
+        row.height = 22;
+      } else if (r > s.cab) {
+        const tot = String(f[8] || "").startsWith("TOTAL"), ec = colorEmp(s.emp && s.emp(r));
+        row.eachCell({ includeEmpty: true }, (c, n) => {
+          if (n > f.length) return;
+          if (ec) c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF" + (tot ? ec[0] : ec[1]) } };
+          if (tot) c.font = { bold: true, color: { argb: ec ? "FFFFFFFF" : "FF111111" } };
+          if (s.plata.includes(n - 1) && typeof c.value === "number") c.numFmt = "#,##0.00";
+        });
+        if (ec && !tot && (s.nombre === "Todos los gastos" || s.nombre === "Resumen")) row.getCell(s.nombre === "Resumen" ? 1 : 2).font = { bold: true, color: { argb: "FF" + ec[0] } };
+      } else if (r === 0) row.getCell(1).font = { bold: true, size: 14 };
+    });
+    ws.views = [{ state: "frozen", ySplit: s.cab + 1 }];
+  });
+  const buf = await wb.xlsx.writeBuffer();
+  return new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
 }
 /* Vista previa antes de bajar o enviar */
 function excel() {
-  if (!window.XLSX) return toast("No se pudo cargar el generador de Excel. Revisá tu conexión.");
-  const hojas = armarHojas(); let i = 0;
+  if (!window.ExcelJS) return toast("No se pudo cargar el generador de Excel. Revisá tu conexión.");
+  const hojas = armarHojas(); let i = 0; const blobP = libro();
   const ov = document.createElement("div"); ov.className = "prevx";
   const pinta = () => {
     const s = hojas[i];
     const celda = (v, c, r) => typeof v === "number" && s.plata.includes(c) && r > s.cab ? `<td class="num">${esc(fmt(v))}</td>` : `<td${typeof v === "number" ? ' class="num"' : ""}>${esc(v ?? "")}</td>`;
-    const cuerpo = s.filas.map((f, r) => r === s.cab ? `<tr>${f.map((v) => `<th>${esc(v)}</th>`).join("")}</tr>` : `<tr${String(f[8] || "").startsWith("TOTAL") ? ' class="tot"' : ""}>${f.map((v, c) => celda(v, c, r)).join("")}</tr>`).join("");
+    const fondo = (r, tot) => { const ec = r > s.cab ? colorEmp(s.emp && s.emp(r)) : null; return ec ? ` style="background:#${tot ? ec[0] : ec[1]}${tot ? ";color:#fff" : ""}"` : ""; };
+    const cuerpo = s.filas.map((f, r) => { const tot = String(f[8] || "").startsWith("TOTAL"); return r === s.cab ? `<tr>${f.map((v, c) => `<th style="background:#${COL_COLORES[c % COL_COLORES.length]}">${esc(v)}</th>`).join("")}</tr>` : `<tr${tot ? ' class="tot"' : ""}${fondo(r, tot)}>${f.map((v, c) => celda(v, c, r)).join("")}</tr>`; }).join("");
     ov.innerHTML = `<div class="prevbox"><div class="prevtop"><h2 style="font-size:24px;flex:1">Vista previa · ${esc(nombreArchivo())}</h2><button class="btn sm" data-x="cerrar" type="button">Cerrar</button></div>
-     <div class="prevtabs">${hojas.map((h, k) => `<button type="button" data-h="${k}" class="${k === i ? "on" : ""}">${esc(h.nombre)}${h.vacia ? " (vacía)" : ""}</button>`).join("")}</div>
+     <div class="prevtabs">${hojas.map((h, k) => { const ec = h.empresa ? colorEmp(h.empresa) : null; return `<button type="button" data-h="${k}" class="${k === i ? "on" : ""}" style="${ec ? (k === i ? `background:#${ec[0]};border-color:#${ec[0]};color:#fff` : `border-top:4px solid #${ec[0]}`) : ""}">${esc(h.nombre)}${h.vacia ? " (vacía)" : ""}</button>`; }).join("")}</div>
      <div class="scroll prevtab">${s.vacia ? '<p class="mut" style="padding:12px">Sin gastos de esta empresa con los filtros elegidos.</p>' : `<table>${cuerpo}</table>`}</div>
      <div class="prevbot"><button class="btn pri" data-x="bajar" type="button">Descargar Excel</button>${navigator.canShare ? '<button class="btn dark" data-x="compartir" type="button">Enviar (WhatsApp, mail…)</button>' : ""}<span class="mut">El archivo trae ${hojas.length} pestañas: ${esc(hojas.map((h) => h.nombre).join(", "))}.</span></div></div>`;
   };
@@ -200,10 +230,9 @@ function excel() {
     const h = e.target.closest("[data-h]"); if (h) { i = +h.dataset.h; return pinta(); }
     const x = e.target.closest("[data-x]")?.dataset.x; if (!x) return;
     if (x === "cerrar") return ov.remove();
-    if (x === "bajar") return window.XLSX.writeFile(libro(), nombreArchivo());
+    if (x === "bajar") { const b = await blobP; const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = nombreArchivo(); document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); return; }
     if (x === "compartir") {
-      const buf = window.XLSX.write(libro(), { type: "array", bookType: "xlsx" });
-      const file = new File([buf], nombreArchivo(), { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+      const file = new File([await blobP], nombreArchivo(), { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
       if (!navigator.canShare({ files: [file] })) { toast("Este navegador no permite enviar archivos. Descargalo y adjuntalo."); return; }
       try { await navigator.share({ files: [file], title: nombreArchivo(), text: "Rendición de gastos " + F.mes }); } catch (err) { if (err && err.name !== "AbortError") toast("No se pudo enviar. Descargalo y adjuntalo."); }
     }
