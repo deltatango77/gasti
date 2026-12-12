@@ -28,6 +28,8 @@ jobs:
           mkdir -p ../salida
           cp app/build/outputs/apk/release/*.apk ../salida/gasti-sin-firmar.apk
           cp app/build/outputs/bundle/release/*.aab ../salida/gasti-sin-firmar.aab
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          cp "$BT/lib/apksigner.jar" ../salida/apksigner.jar
       - name: Publicar en un Release
         env:
           GH_TOKEN: ${{ github.token }}
