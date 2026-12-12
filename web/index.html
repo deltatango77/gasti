@@ -70,7 +70,9 @@ const ICAM = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-
 const IGAL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/></svg>';
 
 async function inicio() {
-  main.innerHTML = `<div class="tot"><span>Tus gastos de este mes</span><b id="tMes">…</b></div>
+  const nom = (perfil.nombre || "").split(" ")[0];
+  main.innerHTML = `<div class="hola">${GASTI_SVG}<div class="globo">¡Hola${nom ? " " + esc(nom) : ""}! ¿Qué gasto cargamos hoy? Sacale una foto al ticket o dictámelo.</div></div>
+   <div class="tot"><span>Tus gastos de este mes</span><b id="tMes">…</b></div>
    <div class="hero"><button class="btn pri" id="bCam" type="button">${ICAM}Escanear ticket</button><button class="btn" id="bGal" type="button">${IGAL}Subir foto o PDF</button></div>
    <button class="btn voz" id="bVoz" type="button">🎤 Dictar un gasto</button>
    <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" id="bMan" type="button">Cargar un gasto sin foto</button><button class="btn sm" id="bKm" type="button">🚗 Cargar kilómetros</button></div>
