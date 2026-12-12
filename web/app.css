@@ -40,3 +40,10 @@ th{font-size:13px;color:var(--mut);font-weight:600}
 .btn.voz{width:100%;margin:10px 0;background:#e8effc;border-color:#c7d7f7;color:#1f5fd6;font-weight:700}
 .btn.mic{display:block;margin:18px auto 6px;width:96px;height:96px;border-radius:50%;font-size:40px;background:#1f5fd6;color:#fff;border:none}
 .btn.mic.on{background:#d93025;animation:lat 1s infinite}@keyframes lat{50%{transform:scale(1.08)}}
+.cot{background:#f3f6fd;border-radius:12px;padding:4px 12px 10px;margin-top:10px}.enars{font-size:20px;font-weight:700;padding:10px 0}
+.saldo{margin-top:14px;display:grid;gap:2px}.saldo b{font-size:24px}
+.rech{display:flex;gap:6px;margin-top:6px}.rech input{min-height:36px;font-size:14px}
+.hist{min-height:30px;padding:2px 8px;margin-bottom:4px}.hlist{list-style:none;padding:0;margin:0}.hlist li{padding:10px 0;border-bottom:1px solid #eee}
+.bar2 i.pt,.pt{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:middle}
+.preg{margin-bottom:12px;background:#f3f6fd}.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.chip{border:1px solid #c7d7f7;background:#fff;border-radius:16px;padding:5px 10px;font-size:13px;cursor:pointer;color:#1f5fd6}
+.resp{background:#fff;border-radius:12px;padding:12px 14px;margin-top:10px;line-height:1.5}.colchart{width:100%;height:auto;display:block}

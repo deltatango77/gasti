@@ -51,6 +51,10 @@ $("gs").innerHTML = GASTI_SVG;
 const main = $("main");
 let ses = null, yo = null, empresas = [], perfiles = [], gastos = [], urls = {}, tab = "gastos", sel = new Set();
 const gastosTodos = () => gastos;
+const ars = (g) => Number(g.monto_ars ?? (g.moneda === "ARS" ? g.monto : 0)) || 0;
+const MEDIO = { propio: "Plata propia", anticipo: "Anticipo", tarjeta: "Tarjeta corporativa" };
+let viajes = [];
+const nomViaje = (id) => viajes.find((v) => v.id === id)?.nombre || "";
 const F = { mes: mesActual(), empresa: "", empleado: "", estado: "" };
 const nomEmp = (id) => empresas.find((e) => e.id === id)?.nombre || "Sin empresa";
 const nomPer = (id) => { const p = perfiles.find((x) => x.id === id); return p ? p.nombre || p.email : "?"; };
@@ -78,20 +82,21 @@ async function cargarBase() {
   const [e, p] = await Promise.all([sb.from("empresas").select("*").order("nombre"), sb.from("perfiles").select("*").order("nombre")]);
   empresas = e.data || []; perfiles = p.data || [];
 }
-let topes = [], valorKm = 0, cierres = [];
+let topes = [], valorKm = 0, cierres = [], casaDolar = "oficial";
 async function cargarAjustes() {
+  sb.from("viajes").select("*").then(({ data }) => (viajes = data || []));
   const [t, a, c] = await Promise.all([sb.from("topes").select("*"), sb.from("ajustes").select("*"), sb.from("cierres").select("*").order("mes", { ascending: false }).limit(12)]);
-  topes = t.data || []; valorKm = Number((a.data || []).find((x) => x.clave === "valor_km")?.valor) || 0; cierres = c.data || [];
+  topes = t.data || []; valorKm = Number((a.data || []).find((x) => x.clave === "valor_km")?.valor) || 0; casaDolar = (a.data || []).find((x) => x.clave === "tipo_dolar")?.valor || "oficial"; cierres = c.data || [];
 }
 /* Marca los gastos que pasan un tope (el del empleado manda sobre el general) */
 function marcarTopes() {
   gastos.forEach((g) => delete g._tope);
   if (!topes.length) return;
-  const vivos = gastos.filter((g) => g.estado !== "rechazado" && g.moneda === "ARS");
+  const vivos = gastos.filter((g) => g.estado !== "rechazado");
   vivos.forEach((g) => {
     const mios = topes.filter((t) => (!t.categoria || t.categoria === g.categoria) && (!t.usuario_id || t.usuario_id === g.usuario_id));
     mios.filter((t) => t.usuario_id || !mios.some((o) => o.usuario_id && o.periodo === t.periodo && (o.categoria || "") === (t.categoria || ""))).forEach((t) => {
-      const suma = vivos.filter((x) => x.usuario_id === g.usuario_id && (!t.categoria || x.categoria === t.categoria) && (t.periodo === "mes" || x.fecha === g.fecha)).reduce((a, x) => a + Number(x.monto), 0);
+      const suma = vivos.filter((x) => x.usuario_id === g.usuario_id && (!t.categoria || x.categoria === t.categoria) && (t.periodo === "mes" || x.fecha === g.fecha)).reduce((a, x) => a + ars(x), 0);
       if (suma > Number(t.monto)) g._tope = `Supera tope ${t.periodo === "dia" ? "diario" : "mensual"} de ${t.categoria || "gastos"} (${fmt(t.monto)})`;
     });
   });
@@ -113,9 +118,11 @@ async function cargarGastos() {
 }
 
 function render() {
-  main.innerHTML = `<div class="tabs"><button data-t="gastos" class="${tab === "gastos" ? "on" : ""}">Gastos</button>${esAdmin() ? `<button data-t="empleados" class="${tab === "empleados" ? "on" : ""}">Empleados y empresas</button><button data-t="ajustes" class="${tab === "ajustes" ? "on" : ""}">Topes, km y cierres</button>` : `<span class="mut" style="align-self:center;margin-left:8px">Tu nivel: ${esc(NIVELES[yo.rol] || yo.rol)}</span>`}</div><div id="tab"></div>`;
+  const b = (t, n) => `<button data-t="${t}" class="${tab === t ? "on" : ""}">${n}</button>`;
+  main.innerHTML = `<div class="tabs">${b("gastos", "Gastos")}${b("tablero", "📊 Tablero")}${b("cuentas", "Anticipos y viajes")}${esAdmin() ? b("tarjeta", "💳 Tarjeta") + b("empleados", "Empleados y empresas") + b("ajustes", "Topes, km y cierres") : `<span class="mut" style="align-self:center;margin-left:8px">Tu nivel: ${esc(NIVELES[yo.rol] || yo.rol)}</span>`}</div><div id="tab"></div>`;
   main.querySelector(".tabs").onclick = (e) => { const t = e.target.dataset.t; if (t) { tab = t; render(); } };
-  return tab === "gastos" ? vistaGastos() : tab === "ajustes" ? vistaAjustes() : vistaEmpleados();
+  const V = { gastos: vistaGastos, tablero: vistaTablero, cuentas: vistaCuentas, tarjeta: vistaTarjeta, ajustes: vistaAjustes, empleados: vistaEmpleados };
+  return (V[tab] || vistaGastos)();
 }
 
 /* ------------------------------ GASTOS ------------------------------ */
@@ -139,9 +146,9 @@ async function vistaGastos() {
   };
   await cargarGastos(); resultados();
 }
-function sumar(list) { const t = {}; list.forEach((g) => (t[g.moneda] = (t[g.moneda] || 0) + Number(g.monto))); return Object.keys(t).length ? Object.entries(t).map(([m, v]) => fmt(v, m)).join(" + ") : fmt(0); }
+function sumar(list) { return fmt(list.reduce((a, g) => a + ars(g), 0)); }
 function barras(list, key, nombre) {
-  const t = {}; list.forEach((g) => (t[g[key]] = (t[g[key]] || 0) + Number(g.monto)));
+  const t = {}; list.forEach((g) => (t[g[key]] = (t[g[key]] || 0) + ars(g)));
   const arr = Object.entries(t).sort((a, b) => b[1] - a[1]); const mx = Math.max(1, ...arr.map((x) => x[1]));
   return arr.length ? arr.map(([k, v]) => `<div class="bar2"><span>${esc(nombre(key === "empresa_id" ? Number(k) : k))}</span><i style="width:${(v / mx * 100).toFixed(1)}%"></i><span class="num">${esc(fmt(v))}</span></div>`).join("") : '<p class="mut">Sin datos.</p>';
 }
@@ -157,8 +164,8 @@ function resultados() {
     <td>${g.foto_path && urls[g.foto_path] ? `<img class="thumb" src="${esc(urls[g.foto_path])}" data-z="${esc(urls[g.foto_path])}" alt="Ticket">` : '<span class="mut">Sin foto</span>'}</td>
     <td>${esc(fechaLinda(g.fecha))}</td><td>${esc(nomPer(g.usuario_id))}${carPer(g.usuario_id) ? `<div class="mut">${esc(carPer(g.usuario_id))}</div>` : ""}</td><td>${esc(nomEmp(g.empresa_id))}</td>
     <td>${esc(g.comercio || "")}${g.nota ? `<div class="mut">${esc(g.nota)}</div>` : ""}${g.cuit || g.tipo_comprobante ? `<div class="mut">${esc([g.tipo_comprobante, g.cuit && "CUIT " + g.cuit, g.iva && "IVA " + fmt(g.iva)].filter(Boolean).join(" · "))}</div>` : ""}</td><td>${esc(g.categoria)}</td>
-    <td class="num">${esc(fmt(g.monto, g.moneda))}</td><td>${badge(g.estado)}${g._dup ? '<div class="dup" title="Mismo comercio, fecha y monto que otro gasto">⚠️ Posible duplicado</div>' : ""}${g._tope ? `<div class="dup">⚠️ ${esc(g._tope)}</div>` : ""}${g.km ? `<div class="mut">${esc(String(g.km))} km</div>` : ""}${g.motivo ? `<div class="mut">${esc(g.motivo)}</div>` : ""}</td>
-    <td class="wide">${!puedeAprobar(g) ? '<span class="mut">Solo lectura</span>' : `<div class="acc">${g.estado !== "aprobado" ? '<button class="btn sm" data-a="aprobado">Aprobar</button>' : ""}${g.estado !== "observado" && g.estado !== "aprobado" ? '<button class="btn sm" data-a="observar">Falta ticket</button>' : ""}${g.estado !== "rechazado" ? '<button class="btn sm" data-a="rechazar">Rechazar</button>' : ""}${g.estado !== "pendiente" ? '<button class="btn sm" data-a="pendiente">Deshacer</button>' : ""}</div>`}</td></tr>`).join("")}
+    <td class="num">${esc(fmt(g.monto, g.moneda))}${g.moneda !== "ARS" ? `<div class="mut">${g.monto_ars != null ? esc(fmt(g.monto_ars)) + " (a " + esc(String(g.cotizacion)) + ")" : "sin cotización"}</div>` : ""}${g.medio_pago && g.medio_pago !== "propio" ? `<div class="mut">${esc(MEDIO[g.medio_pago])}</div>` : ""}</td><td>${badge(g.estado)}${g._dup ? '<div class="dup" title="Mismo comercio, fecha y monto que otro gasto">⚠️ Posible duplicado</div>' : ""}${g._tope ? `<div class="dup">⚠️ ${esc(g._tope)}</div>` : ""}${g.km ? `<div class="mut">${esc(String(g.km))} km</div>` : ""}${g.viaje_id ? `<div class="mut">✈️ ${esc(nomViaje(g.viaje_id))}</div>` : ""}${g.motivo ? `<div class="mut">${esc(g.motivo)}</div>` : ""}</td>
+    <td class="wide"><button class="btn sm hist" data-a="hist" type="button" title="Ver historial">🕘</button>${!puedeAprobar(g) ? '<span class="mut">Solo lectura</span>' : `<div class="acc">${g.estado !== "aprobado" ? '<button class="btn sm" data-a="aprobado">Aprobar</button>' : ""}${g.estado !== "observado" && g.estado !== "aprobado" ? '<button class="btn sm" data-a="observar">Falta ticket</button>' : ""}${g.estado !== "rechazado" ? '<button class="btn sm" data-a="rechazar">Rechazar</button>' : ""}${g.estado !== "pendiente" ? '<button class="btn sm" data-a="pendiente">Deshacer</button>' : ""}</div>`}</td></tr>`).join("")}
    </tbody></table></div>` : '<p class="mut">No hay comprobantes con estos filtros.</p>'}`;
   const tb = $("res").querySelector("tbody"); if (!tb) return;
   const upd = () => { $("apSel").disabled = !sel.size; $("apSel").textContent = sel.size ? `Aprobar seleccionados (${sel.size})` : "Aprobar seleccionados"; };
@@ -169,6 +176,7 @@ function resultados() {
     const tr = e.target.closest("tr"); const id = tr?.dataset.id;
     if (e.target.classList.contains("ck")) { e.target.checked ? sel.add(id) : sel.delete(id); return upd(); }
     const a = e.target.dataset.a; if (!a) return;
+    if (a === "hist") return historial(id);
     if (a === "rechazar" || a === "observar") {
       tr.querySelector(".rech")?.remove();
       const obs = a === "observar", est = obs ? "observado" : "rechazado";
@@ -181,6 +189,18 @@ function resultados() {
     }
     cambiar([id], a);
   };
+}
+/* Registro de cambios de un gasto */
+async function historial(id) {
+  const { data, error } = await sb.from("historial").select("*").eq("gasto_id", id).order("creado");
+  const NOM = { fecha: "fecha", comercio: "comercio", monto: "monto", moneda: "moneda", categoria: "categoría", empresa_id: "empresa", cuit: "CUIT", tipo_comprobante: "comprobante", nro_comprobante: "Nº", iva: "IVA", nota: "nota", foto_path: "foto", km: "km", cotizacion: "cotización", medio_pago: "medio de pago", viaje_id: "viaje", motivo: "motivo" };
+  const val = (k, v) => v == null || v === "" ? "—" : k === "empresa_id" ? nomEmp(v) : k === "foto_path" ? "foto" : k === "viaje_id" ? nomViaje(v) || v : String(v);
+  const ov = document.createElement("div"); ov.className = "prevx";
+  ov.innerHTML = `<div class="prevbox" style="max-width:640px"><div class="prevtop"><h2 style="font-size:22px;flex:1">🕘 Historial del gasto</h2><button class="btn sm" type="button" data-x="c">Cerrar</button></div>
+   ${error ? '<p class="err">No se pudo cargar (¿corriste el SQL de mejoras 2?).</p>' : !(data || []).length ? '<p class="mut">Sin registros todavía (el historial empieza a contar desde que se instaló).</p>' :
+   `<ul class="hlist">${data.map((h) => `<li><b>${esc(h.accion)}</b> · ${esc(h.actor || "")}<span class="mut"> · ${esc(new Date(h.creado).toLocaleString("es-AR", { dateStyle: "short", timeStyle: "short" }))}</span>${h.cambios ? `<div class="mut">${Object.entries(h.cambios).map(([k, [a, b]]) => `${esc(NOM[k] || k)}: ${esc(val(k, a))} → ${esc(val(k, b))}`).join("<br>")}</div>` : ""}</li>`).join("")}</ul>`}</div>`;
+  ov.onclick = (e) => { if (e.target === ov || e.target.dataset.x) ov.remove(); };
+  document.body.appendChild(ov);
 }
 async function cambiar(ids, estado, motivo = null) {
   if (!ids.length) return;
@@ -205,26 +225,27 @@ const esTot = (f) => f.some((v) => typeof v === "string" && v.startsWith("TOTAL"
 function armarHojas() {
   const gastos = soloApr ? gastosTodos().filter((g) => g.estado === "aprobado") : gastosTodos();
   const iva = (g) => Number(g.iva) || 0;
-  const fila = (g) => [g.fecha, nomEmp(g.empresa_id), nomPer(g.usuario_id), carPer(g.usuario_id), g.comercio || "", g.cuit || "", g.tipo_comprobante || "", g.nro_comprobante || "", g.categoria, g.nota || "", g.km ? Number(g.km) : "", g.moneda, Number(g.monto), iva(g), Number(g.monto) - iva(g), ESTADOS[g.estado], g.motivo || "", g.foto_path ? "Sí" : "No"];
-  const cab = ["Fecha", "Empresa", "Empleado", "Cargo", "Comercio", "CUIT", "Comprobante", "Nº comprobante", "Categoría", "Nota", "Km", "Moneda", "Monto", "IVA", "Neto", "Estado", "Motivo", "Foto"];
-  const anchos = [11, 20, 22, 20, 26, 14, 13, 16, 18, 28, 7, 8, 14, 12, 14, 11, 22, 6];
-  const totalFilas = (l) => { const t = {}; l.filter((g) => g.estado !== "rechazado").forEach((g) => { const x = (t[g.moneda] = t[g.moneda] || [0, 0]); x[0] += Number(g.monto); x[1] += iva(g); }); return Object.entries(t).map(([m, [v, i]]) => ["", "", "", "", "", "", "", "", "", "TOTAL (sin rechazados)", "", m, v, i, v - i, "", "", ""]); };
+  const fila = (g) => [g.fecha, nomEmp(g.empresa_id), nomPer(g.usuario_id), carPer(g.usuario_id), g.comercio || "", g.cuit || "", g.tipo_comprobante || "", g.nro_comprobante || "", g.categoria, g.nota || "", nomViaje(g.viaje_id), MEDIO[g.medio_pago] || "", g.km ? Number(g.km) : "", g.moneda, Number(g.monto), g.moneda === "ARS" ? "" : Number(g.cotizacion) || "", ars(g), iva(g), ars(g) - iva(g), ESTADOS[g.estado], g.motivo || "", g.foto_path ? "Sí" : "No"];
+  const cab = ["Fecha", "Empresa", "Empleado", "Cargo", "Comercio", "CUIT", "Comprobante", "Nº comprobante", "Categoría", "Nota", "Viaje", "Pagado con", "Km", "Moneda", "Monto", "Cotización", "Monto en pesos", "IVA", "Neto", "Estado", "Motivo", "Foto"];
+  const anchos = [11, 20, 22, 20, 26, 14, 13, 16, 18, 28, 18, 16, 7, 8, 13, 11, 15, 12, 14, 11, 22, 6];
+  const plata = [14, 16, 17, 18];
+  const totalFilas = (l) => { const v = l.filter((g) => g.estado !== "rechazado"); const t = v.reduce((a, g) => a + ars(g), 0), i = v.reduce((a, g) => a + iva(g), 0); return v.length ? [["", "", "", "", "", "", "", "", "", "TOTAL EN PESOS (sin rechazados)", "", "", "", "", "", "", t, i, t - i, "", "", ""]] : []; };
   const vivos = gastos.filter((g) => g.estado !== "rechazado");
-  const res = [["Rendición de gastos " + F.mes], ["Generado el " + fechaLinda(hoy())], [], ["Empresa", "Empleado", "Cargo", "Comprobantes", "Moneda", "Total", "Aprobado", "Pendiente"]];
+  const res = [["Rendición de gastos " + F.mes + (soloApr ? " (solo aprobados)" : "")], ["Generado el " + fechaLinda(hoy()) + ". Montos en pesos (moneda extranjera convertida a la cotización de cada gasto)."], [], ["Empresa", "Empleado", "Cargo", "Comprobantes", "Total $", "Aprobado $", "Pendiente $"]];
   const resEmp = {};
-  const grupos = {}; vivos.forEach((g) => { const k = g.empresa_id + "|" + g.usuario_id + "|" + g.moneda; (grupos[k] = grupos[k] || []).push(g); });
+  const grupos = {}; vivos.forEach((g) => { const k = g.empresa_id + "|" + g.usuario_id; (grupos[k] = grupos[k] || []).push(g); });
   Object.entries(grupos).sort(([a], [b]) => (nomEmp(+a.split("|")[0]) + nomPer(a.split("|")[1])).localeCompare(nomEmp(+b.split("|")[0]) + nomPer(b.split("|")[1]))).forEach(([k, l]) => {
-    const [e, u, m] = k.split("|"); const s = (f) => l.filter(f).reduce((a, g) => a + Number(g.monto), 0);
-    res.push([nomEmp(+e), nomPer(u), carPer(u), l.length, m, s(() => true), s((g) => g.estado === "aprobado"), s((g) => g.estado === "pendiente")]); resEmp[res.length - 1] = +e;
+    const [e, u] = k.split("|"); const s = (f) => l.filter(f).reduce((a, g) => a + ars(g), 0);
+    res.push([nomEmp(+e), nomPer(u), carPer(u), l.length, s(() => true), s((g) => g.estado === "aprobado"), s((g) => g.estado !== "aprobado")]); resEmp[res.length - 1] = +e;
   });
   res.push([]); res.push(["Totales por empresa"]);
-  const pe = {}; vivos.forEach((g) => { const k = g.empresa_id + "|" + g.moneda; pe[k] = (pe[k] || 0) + Number(g.monto); });
-  Object.entries(pe).forEach(([k, v]) => { const [e, m] = k.split("|"); res.push([nomEmp(+e), "", "", "", m, v]); resEmp[res.length - 1] = +e; });
-  const hojas = [{ nombre: "Resumen", filas: res, anchos: [24, 24, 20, 13, 8, 14, 14, 14], cab: 3, plata: [5, 6, 7], emp: (r) => resEmp[r] }];
-  hojas.push({ nombre: "Todos los gastos", filas: [cab, ...gastos.map(fila), ...totalFilas(gastos)], anchos, cab: 0, plata: [12, 13, 14], emp: (r) => gastos[r - 1]?.empresa_id });
+  const pe = {}; vivos.forEach((g) => (pe[g.empresa_id] = (pe[g.empresa_id] || 0) + ars(g)));
+  Object.entries(pe).forEach(([e, v]) => { res.push([nomEmp(+e), "", "", "", v]); resEmp[res.length - 1] = +e; });
+  const hojas = [{ nombre: "Resumen", filas: res, anchos: [24, 24, 20, 13, 15, 15, 15], cab: 3, plata: [4, 5, 6], emp: (r) => resEmp[r] }];
+  hojas.push({ nombre: "Todos los gastos", filas: [cab, ...gastos.map(fila), ...totalFilas(gastos)], anchos, cab: 0, plata, emp: (r) => gastos[r - 1]?.empresa_id });
   misEmpresas().filter((e) => !F.empresa || String(e.id) === F.empresa).forEach((e) => {
     const l = gastos.filter((g) => g.empresa_id === e.id);
-    hojas.push({ nombre: e.nombre.slice(0, 31), filas: [cab, ...l.map(fila), ...totalFilas(l)], anchos, cab: 0, plata: [12, 13, 14], vacia: !l.length, empresa: e.id, emp: () => e.id });
+    hojas.push({ nombre: e.nombre.slice(0, 31), filas: [cab, ...l.map(fila), ...totalFilas(l)], anchos, cab: 0, plata, vacia: !l.length, empresa: e.id, emp: () => e.id });
   });
   return hojas;
 }
@@ -290,13 +311,178 @@ function excel() {
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") document.querySelector(".prevx")?.remove(); });
 
 /* ---------------------------- EMPLEADOS ---------------------------- */
+/* ------------------------------ TABLERO ------------------------------ */
+const MESES = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+const fmtCorto = (v) => v >= 1e6 ? "$ " + (v / 1e6).toLocaleString("es-AR", { maximumFractionDigits: 1 }) + " M" : v >= 1e3 ? "$ " + Math.round(v / 1e3).toLocaleString("es-AR") + " mil" : fmt(v);
+function hbar(pares, color) {
+  const mx = Math.max(1, ...pares.map((x) => x[1]));
+  return pares.length ? pares.map(([n, v, c]) => `<div class="bar2" title="${esc(n)}: ${esc(fmt(v))}"><span>${c ? `<i class="pt" style="background:#${c}"></i>` : ""}${esc(n)}</span><i style="width:${(v / mx * 100).toFixed(1)}%;background:${color || "#1f5fd6"}"></i><span class="num">${esc(fmtCorto(v))}</span></div>`).join("") : '<p class="mut">Sin datos.</p>';
+}
+let tabEmp = "";
+async function vistaTablero() {
+  const T = $("tab");
+  const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 11); const desde = d.toISOString().slice(0, 7) + "-01";
+  T.innerHTML = `<div class="card preg"><h2 style="font-size:20px">💬 Preguntale a Gasti</h2>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><input id="pq" placeholder="Ej: ¿Cuánto gastó Domus en combustible este mes?" aria-label="Pregunta" style="flex:1;min-width:220px"><button class="btn pri" id="pOk" type="button">Preguntar</button></div>
+    <div class="chips">${["¿Cuánto se gastó este mes por empresa?", "¿Quién gastó más en comida este mes?", "¿Cuántos gastos quedan pendientes de aprobar?", "¿Qué empleados tienen anticipos sin rendir?"].map((q) => `<button type="button" class="chip">${esc(q)}</button>`).join("")}</div>
+    <div id="pRes"></div><p class="mut" style="margin:6px 0 0;font-size:12px">Gasti responde solo con los gastos que vos tenés permiso de ver.</p></div>
+   <div class="filt card" style="grid-template-columns:minmax(0,260px)"><div><label for="tbEmp">Empresa</label><select id="tbEmp"><option value="">Todas</option>${misEmpresas().map((e) => `<option value="${e.id}"${String(e.id) === tabEmp ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div></div>
+   <div id="tbRes"><p class="mut">Cargando…</p></div>`;
+  const preguntar = async (q) => {
+    q = (q || $("pq").value).trim(); if (!q) return; $("pq").value = q;
+    $("pRes").innerHTML = '<div class="leyendo"><span class="spin"></span>Gasti está pensando…</div>';
+    const { data, error } = await sb.functions.invoke("leer-ticket", { body: { modo: "pregunta", pregunta: q } });
+    if (error || !data?.respuesta) { let det = ""; try { det = (await error.context.json()).error; } catch {} $("pRes").innerHTML = `<p class="err">No pude responder${det ? ": " + esc(det) : ". ¿Actualizaste la función en Supabase?"}</p>`; return; }
+    $("pRes").innerHTML = `<div class="resp">${esc(data.respuesta).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/\n/g, "<br>")}</div>`;
+  };
+  $("pOk").onclick = () => preguntar(); $("pq").onkeydown = (k) => { if (k.key === "Enter") preguntar(); };
+  T.querySelector(".chips").onclick = (e) => { const c = e.target.closest(".chip"); if (c) preguntar(c.textContent); };
+  $("tbEmp").onchange = () => { tabEmp = $("tbEmp").value; vistaTablero(); };
+  let q = sb.from("gastos").select("fecha,empresa_id,usuario_id,categoria,monto,moneda,monto_ars,estado").gte("fecha", desde).neq("estado", "rechazado").limit(10000);
+  if (tabEmp) q = q.eq("empresa_id", Number(tabEmp));
+  const { data, error } = await q; if (error) { $("tbRes").innerHTML = '<p class="err">No se pudieron cargar los datos.</p>'; return; }
+  const meses = []; for (let i = 0; i < 12; i++) { const m = new Date(d.getFullYear(), d.getMonth() + i, 1); meses.push(m.getFullYear() + "-" + String(m.getMonth() + 1).padStart(2, "0")); }
+  const porMes = Object.fromEntries(meses.map((m) => [m, 0])); data.forEach((g) => { const m = g.fecha.slice(0, 7); if (m in porMes) porMes[m] += ars(g); });
+  const sumaPor = (k, nom) => { const t = {}; data.filter((g) => g.fecha.slice(0, 7) === mesActual()).forEach((g) => (t[g[k]] = (t[g[k]] || 0) + ars(g))); return Object.entries(t).sort((a, b) => b[1] - a[1]).map(([x, v]) => [nom(x), v, k === "empresa_id" ? colorEmp(+x)?.[0] : null]); };
+  const total = data.reduce((a, g) => a + ars(g), 0), mesV = porMes[mesActual()] || 0, pend = data.filter((g) => g.estado !== "aprobado").length;
+  const mx = Math.max(1, ...Object.values(porMes)), W = 720, H = 220, bw = W / 12;
+  const svg = `<svg viewBox="0 0 ${W} ${H + 24}" class="colchart" role="img" aria-label="Gasto por mes en pesos">
+    <line x1="0" x2="${W}" y1="${H}" y2="${H}" stroke="#d0d5dd"/>
+    ${meses.map((m, i) => { const v = porMes[m], h = v / mx * (H - 24), x = i * bw + 8, w = bw - 16; return `<g><title>${MESES[+m.slice(5) - 1]} ${m.slice(0, 4)}: ${fmt(v)}</title><rect x="${i * bw}" y="0" width="${bw}" height="${H}" fill="transparent"/>${v ? `<path d="M${x},${H} v${-(h - 4)} q0,-4 4,-4 h${w - 8} q4,0 4,4 v${h - 4} z" fill="${m === mesActual() ? "#1f5fd6" : "#8fb0ec"}"/>` : ""}${v === mx || m === mesActual() ? `<text x="${x + w / 2}" y="${H - h - 6}" text-anchor="middle" font-size="12" fill="#333">${fmtCorto(v)}</text>` : ""}<text x="${x + w / 2}" y="${H + 16}" text-anchor="middle" font-size="12" fill="#666">${MESES[+m.slice(5) - 1]}</text></g>`; }).join("")}</svg>`;
+  $("tbRes").innerHTML = `<div class="kpis"><div class="kpi main">Este mes<b>${esc(fmt(mesV))}</b></div><div class="kpi">Últimos 12 meses<b>${esc(fmtCorto(total))}</b></div><div class="kpi">Sin aprobar<b>${pend}</b></div></div>
+   <div class="card" style="margin-bottom:12px"><h2 style="font-size:20px">Gasto por mes (en pesos)</h2>${svg}</div>
+   <div class="cols"><div class="card"><h2 style="font-size:20px;margin-bottom:8px">Este mes por empresa</h2>${hbar(sumaPor("empresa_id", (x) => nomEmp(+x)))}</div>
+   <div class="card"><h2 style="font-size:20px;margin-bottom:8px">Este mes por categoría</h2>${hbar(sumaPor("categoria", (x) => x))}</div></div>
+   <div class="card" style="margin-top:12px"><h2 style="font-size:20px;margin-bottom:8px">Este mes por empleado</h2>${hbar(sumaPor("usuario_id", (x) => nomPer(x)).slice(0, 15))}</div>`;
+}
+
+/* ------------------------- ANTICIPOS Y VIAJES ------------------------- */
+const TIPOS_MOV = { anticipo: "Anticipo entregado", reintegro: "Reintegro pagado al empleado", devolucion: "Devolución del empleado" };
+async function vistaCuentas() {
+  const T = $("tab"); T.innerHTML = '<p class="mut">Cargando…</p>';
+  const [m, g, v] = await Promise.all([
+    sb.from("movimientos").select("*").order("fecha", { ascending: false }),
+    sb.from("gastos").select("id,usuario_id,empresa_id,fecha,comercio,categoria,monto,moneda,monto_ars,estado,medio_pago,viaje_id").neq("estado", "rechazado").limit(20000),
+    sb.from("viajes").select("*").order("creado", { ascending: false }),
+  ]);
+  if (m.error) { T.innerHTML = '<div class="card"><p class="err">Falta instalar las mejoras 2 en Supabase.</p></div>'; return; }
+  viajes = v.data || [];
+  const movs = m.data || [], gs = g.data || [];
+  const ids = [...new Set([...movs.map((x) => x.usuario_id), ...gs.map((x) => x.usuario_id)])];
+  const filas = ids.map((u) => {
+    const rec = movs.filter((x) => x.usuario_id === u).reduce((a, x) => a + (x.tipo === "devolucion" ? -1 : 1) * Number(x.monto), 0);
+    const ren = gs.filter((x) => x.usuario_id === u && x.medio_pago !== "tarjeta").reduce((a, x) => a + ars(x), 0);
+    return { u, rec, ren, saldo: Math.round((rec - ren) * 100) / 100 };
+  }).sort((a, b) => Math.abs(b.saldo) - Math.abs(a.saldo));
+  const pEmp = (u) => perfiles.find((p) => p.id === u)?.empresa_id;
+  const puedeCargar = (u) => esAdmin() || (u !== yo.id && ((yo.rol === "gerente" && (yo.empresas_ver || []).includes(pEmp(u))) || (yo.rol === "jefe" && esDeMiEquipo(u))));
+  const saldoTxt = (s) => s > 0 ? `<span class="b-observado badge">Debe rendir o devolver ${esc(fmt(s))}</span>` : s < 0 ? `<span class="b-pendiente badge">A reintegrarle ${esc(fmt(-s))}</span>` : '<span class="b-aprobado badge">En cero</span>';
+  const vt = viajes.map((x) => { const l = gs.filter((y) => y.viaje_id === x.id); const f = l.map((y) => y.fecha).sort(); return { ...x, l, total: l.reduce((a, y) => a + ars(y), 0), ini: f[0], fin: f[f.length - 1] }; });
+  T.innerHTML = `<div class="card" style="margin-bottom:16px"><h2 style="font-size:20px">Cuenta de cada empleado</h2>
+    <p class="mut">Recibido = anticipos y reintegros que le diste, menos lo que devolvió. Rendido = gastos pagados con plata propia o con anticipo (no cuenta la tarjeta corporativa ni lo rechazado).</p>
+    ${filas.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Empleado</th><th class="num">Recibido</th><th class="num">Rendido</th><th>Saldo</th><th></th></tr></thead><tbody>
+    ${filas.map((f) => `<tr data-u="${esc(f.u)}"><td>${esc(nomPer(f.u))}<div class="mut">${esc(nomEmp(pEmp(f.u)))}</div></td><td class="num">${esc(fmt(f.rec))}</td><td class="num">${esc(fmt(f.ren))}</td><td>${saldoTxt(f.saldo)}</td><td class="wide">${puedeCargar(f.u) ? '<button class="btn sm" data-reg="1" type="button">Registrar plata</button>' : ""}</td></tr>`).join("")}
+    </tbody></table></div>` : '<p class="mut">Todavía no hay datos.</p>'}
+    <details style="margin-top:12px"><summary>Últimos movimientos (${movs.length})</summary>${movs.length ? `<table><thead><tr><th>Fecha</th><th>Empleado</th><th>Tipo</th><th class="num">Monto</th><th>Motivo</th></tr></thead><tbody>${movs.slice(0, 50).map((x) => `<tr><td>${esc(fechaLinda(x.fecha))}</td><td>${esc(nomPer(x.usuario_id))}</td><td>${esc(TIPOS_MOV[x.tipo])}</td><td class="num">${esc(fmt(x.monto))}</td><td>${esc(x.motivo || "")}</td></tr>`).join("")}</tbody></table>` : '<p class="mut">Sin movimientos.</p>'}</details></div>
+   <div class="card"><h2 style="font-size:20px">✈️ Viajes</h2><p class="mut">Los empleados agrupan sus gastos en un viaje al cargarlos.</p>
+    ${vt.length ? `<div class="scroll"><table><thead><tr><th>Viaje</th><th>Empleado</th><th>Fechas</th><th class="num">Gastos</th><th class="num">Total</th><th></th></tr></thead><tbody>${vt.map((x) => `<tr><td>${esc(x.nombre)}</td><td>${esc(nomPer(x.usuario_id))}</td><td>${x.ini ? esc(fechaLinda(x.ini)) + (x.fin !== x.ini ? " al " + esc(fechaLinda(x.fin)) : "") : "—"}</td><td class="num">${x.l.length}</td><td class="num"><b>${esc(fmt(x.total))}</b></td><td><button class="btn sm" data-vj="${x.id}" type="button">Ver</button></td></tr><tr class="hide" id="vj${x.id}"><td colspan="6">${x.l.map((y) => `${esc(fechaLinda(y.fecha))} · ${esc(y.comercio || "")} · ${esc(y.categoria)} · <b>${esc(fmt(ars(y)))}</b> ${badge(y.estado)}`).join("<br>") || "Sin gastos"}</td></tr>`).join("")}</tbody></table></div>` : '<p class="mut">Todavía no hay viajes.</p>'}</div>`;
+  T.onclick = async (e) => {
+    const vj = e.target.closest("[data-vj]"); if (vj) return $("vj" + vj.dataset.vj).classList.toggle("hide");
+    const r = e.target.closest("[data-reg]"); if (!r) return;
+    const tr = r.closest("tr"), u = tr.dataset.u; if (tr.nextElementSibling?.classList.contains("regf")) return tr.nextElementSibling.remove();
+    const f = document.createElement("tr"); f.className = "regf";
+    f.innerHTML = `<td colspan="5"><div class="grid2"><div><label>Tipo</label><select class="rTipo">${Object.entries(TIPOS_MOV).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select></div><div><label>Monto en pesos</label><input class="rMonto" inputmode="decimal"></div>
+      <div><label>Fecha</label><input class="rFecha" type="date" value="${hoy()}"></div><div><label>Motivo</label><input class="rMot" placeholder="Ej: viaje a Córdoba"></div></div><div style="margin-top:10px"><button class="btn pri rOk" type="button">Guardar</button></div></td>`;
+    tr.after(f);
+    f.querySelector(".rOk").onclick = async () => {
+      const monto = Number(String(f.querySelector(".rMonto").value).replace(/\./g, "").replace(",", ".")) || 0; if (monto <= 0) return toast("Poné el monto.");
+      const { error } = await sb.from("movimientos").insert({ usuario_id: u, empresa_id: pEmp(u), tipo: f.querySelector(".rTipo").value, monto, fecha: f.querySelector(".rFecha").value || hoy(), motivo: f.querySelector(".rMot").value.trim() || null });
+      if (error) return toast("No se pudo guardar: " + error.message); toast("Guardado."); vistaCuentas();
+    };
+  };
+}
+
+/* ------------------------- TARJETA CORPORATIVA ------------------------- */
+let pdfLibA = null;
+function scriptA(src) { return new Promise((ok, ko) => { const s = document.createElement("script"); s.src = src; s.onload = ok; s.onerror = ko; document.head.appendChild(s); }); }
+const canvasB64 = (c) => c.toDataURL("image/jpeg", 0.85).split(",")[1];
+async function paginasPdf(f, max = 6) {
+  if (!pdfLibA) { const b = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/"; await scriptA(b + "pdf.min.js"); pdfLibA = window.pdfjsLib; pdfLibA.GlobalWorkerOptions.workerSrc = b + "pdf.worker.min.js"; }
+  const doc = await pdfLibA.getDocument({ data: new Uint8Array(await f.arrayBuffer()), isEvalSupported: false }).promise, out = [];
+  for (let i = 1; i <= Math.min(doc.numPages, max); i++) { const pg = await doc.getPage(i), v = pg.getViewport({ scale: 2 }), c = document.createElement("canvas"); c.width = v.width; c.height = v.height; const x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height); await pg.render({ canvasContext: x, viewport: v }).promise; out.push(canvasB64(c)); }
+  return out;
+}
+async function imagenB64(f) { const i = await new Promise((ok, ko) => { const im = new Image(); im.onload = () => ok(im); im.onerror = ko; im.src = URL.createObjectURL(f); }); const k = Math.min(1, 2000 / Math.max(i.width, i.height)), c = document.createElement("canvas"); c.width = i.width * k; c.height = i.height * k; c.getContext("2d").drawImage(i, 0, 0, c.width, c.height); return canvasB64(c); }
+let tjPeriodo = "";
+async function vistaTarjeta() {
+  const T = $("tab");
+  if (!tjPeriodo) { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); tjPeriodo = d.toISOString().slice(0, 7); }
+  T.innerHTML = `<div class="card" style="margin-bottom:16px"><h2 style="font-size:20px">💳 Resumen de la tarjeta corporativa</h2>
+    <p class="mut">Subí el resumen del banco (PDF, foto o Excel). Gasti lista los consumos y marca los que no tienen ticket cargado.</p>
+    <div class="grid2"><div><label for="tjMes">Mes del resumen</label><input type="month" id="tjMes" value="${esc(tjPeriodo)}"></div><div><label for="tjFile">Archivo</label><input type="file" id="tjFile" accept="application/pdf,image/*,.xlsx,.xls,.csv"></div></div>
+    <p class="err" id="tjErr"></p></div><div id="tjRes"><p class="mut">Cargando…</p></div>`;
+  $("tjMes").onchange = () => { tjPeriodo = $("tjMes").value; vistaTarjeta(); };
+  $("tjFile").onchange = async (e) => {
+    const f = e.target.files[0]; if (!f) return; $("tjErr").textContent = "";
+    $("tjRes").innerHTML = '<div class="leyendo"><span class="spin"></span>Gasti está leyendo el resumen… (puede tardar un minuto)</div>';
+    try {
+      const body = { modo: "resumen" };
+      if (/pdf$/i.test(f.type) || /\.pdf$/i.test(f.name)) body.imagenes = await paginasPdf(f);
+      else if (/\.(xlsx|xls|csv)$/i.test(f.name)) { const wb = XLSX.read(await f.arrayBuffer()); body.texto = wb.SheetNames.map((n) => XLSX.utils.sheet_to_csv(wb.Sheets[n])).join("\n"); }
+      else body.imagenes = [await imagenB64(f)];
+      const { data, error } = await sb.functions.invoke("leer-ticket", { body });
+      if (error || !data?.datos) throw error || new Error("sin datos");
+      const cons = (data.datos.consumos || []).filter((c) => c.monto > 0);
+      if (!cons.length) throw new Error("No encontré consumos en el archivo.");
+      if (data.datos.periodo && /^\d{4}-\d{2}$/.test(data.datos.periodo)) tjPeriodo = data.datos.periodo;
+      const dueno = (t) => { const n = normN(t); return n ? perfiles.find((p) => { const q = normN(p.nombre); return q && (q.includes(n) || n.includes(q) || q.split(" ").filter((w) => w.length > 2 && n.includes(w)).length >= 2); })?.id || null : null; };
+      await sb.from("tarjeta").delete().eq("periodo", tjPeriodo);
+      const { error: e2 } = await sb.from("tarjeta").insert(cons.map((c) => ({ periodo: tjPeriodo, fecha: /^\d{4}-\d{2}-\d{2}$/.test(c.fecha) ? c.fecha : null, comercio: c.comercio, monto: c.monto, moneda: c.moneda || "ARS", titular: c.titular || null, usuario_id: dueno(c.titular) })));
+      if (e2) throw e2;
+      toast(cons.length + " consumos leídos."); vistaTarjeta();
+    } catch (err) {
+      let det = err?.message || ""; try { det = (await err.context.json()).error || det; } catch {}
+      $("tjErr").textContent = "No pude leer el resumen" + (det ? ": " + det : "") + "."; $("tjRes").innerHTML = "";
+    }
+  };
+  const { data: cons, error } = await sb.from("tarjeta").select("*").eq("periodo", tjPeriodo).order("fecha");
+  if (error) { $("tjRes").innerHTML = '<div class="card"><p class="err">Falta instalar las mejoras 2 en Supabase.</p></div>'; return; }
+  if (!cons.length) { $("tjRes").innerHTML = '<p class="mut">No hay un resumen cargado para este mes.</p>'; return; }
+  const [y, m] = tjPeriodo.split("-").map(Number), ini = new Date(y, m - 3, 1).toISOString().slice(0, 10), fin = new Date(y, m + 1, 0).toISOString().slice(0, 10);
+  const { data: gs } = await sb.from("gastos").select("id,usuario_id,fecha,comercio,monto,moneda,monto_ars,medio_pago,estado").gte("fecha", ini).lte("fecha", fin).neq("estado", "rechazado");
+  const usados = new Set(), dias = (a, b) => Math.abs((new Date(a) - new Date(b)) / 864e5);
+  const filas = cons.map((c) => {
+    const cand = (gs || []).filter((g) => !usados.has(g.id) && (!c.usuario_id || g.usuario_id === c.usuario_id) && (!c.fecha || dias(g.fecha, c.fecha) <= 5) &&
+      (c.moneda === g.moneda ? Math.abs(Number(g.monto) - Number(c.monto)) <= Math.max(1, c.monto * 0.01) : c.moneda === "ARS" && Math.abs(ars(g) - c.monto) <= c.monto * 0.03))
+      .sort((a, b) => (b.medio_pago === "tarjeta") - (a.medio_pago === "tarjeta"));
+    const g = cand[0]; if (g) usados.add(g.id); return { c, g };
+  });
+  const sin = filas.filter((f) => !f.g), opP = (sel) => '<option value="">¿De quién es?</option>' + perfiles.filter((p) => p.activo !== false).map((p) => `<option value="${p.id}"${p.id === sel ? " selected" : ""}>${esc(p.nombre || p.email)}</option>`).join("");
+  $("tjRes").innerHTML = `<div class="kpis"><div class="kpi main">Consumos del resumen<b>${filas.length}</b></div><div class="kpi">Con ticket<b>${filas.length - sin.length}</b></div><div class="kpi">Sin ticket<b>${sin.length}</b></div></div>
+   ${sin.length ? '<div style="margin-bottom:10px"><button class="btn pri" id="tjAv" type="button">Avisar a los que tienen consumos sin ticket</button></div>' : ""}
+   <div class="scroll"><table class="stack"><thead><tr><th>Fecha</th><th>Comercio</th><th class="num">Monto</th><th>Titular</th><th>Ticket</th></tr></thead><tbody>
+   ${filas.map(({ c, g }) => `<tr data-c="${c.id}"><td>${esc(c.fecha ? fechaLinda(c.fecha) : "")}</td><td>${esc(c.comercio || "")}</td><td class="num">${esc(fmt(c.monto, c.moneda))}</td><td>${esc(c.titular || "")}<select data-tu="1" aria-label="Empleado">${opP(c.usuario_id)}</select></td>
+    <td>${g ? `<span class="badge b-aprobado">✅ Con ticket</span><div class="mut">${esc(nomPer(g.usuario_id))} · ${esc(g.comercio || "")}</div>` : '<span class="badge b-rechazado">⚠️ Sin ticket</span>'}</td></tr>`).join("")}</tbody></table></div>`;
+  $("tjRes").onchange = async (e) => { if (!e.target.dataset.tu) return; const { error } = await sb.from("tarjeta").update({ usuario_id: e.target.value || null }).eq("id", Number(e.target.closest("tr").dataset.c)); if (error) return toast("No se pudo guardar."); vistaTarjeta(); };
+  if ($("tjAv")) $("tjAv").onclick = async () => {
+    const por = {}; sin.forEach(({ c }) => c.usuario_id && (por[c.usuario_id] = por[c.usuario_id] || []).push(c));
+    const sinDueno = sin.filter(({ c }) => !c.usuario_id).length;
+    const av = Object.entries(por).map(([u, l]) => ({ usuario_id: u, texto: `Tarjeta corporativa ${tjPeriodo}: tenés ${l.length} ${l.length === 1 ? "consumo" : "consumos"} sin ticket (${l.slice(0, 3).map((c) => c.comercio + " " + fmt(c.monto, c.moneda)).join(", ")}${l.length > 3 ? "…" : ""}). Cargalos en Gasti eligiendo "tarjeta corporativa".` }));
+    if (!av.length) return toast("Primero elegí de quién es cada consumo.");
+    const { error } = await sb.from("avisos").insert(av); if (error) return toast("No se pudo avisar: " + error.message);
+    toast(`Avisé a ${av.length} ${av.length === 1 ? "persona" : "personas"}.` + (sinDueno ? ` Quedan ${sinDueno} consumos sin dueño asignado.` : ""));
+  };
+}
+const normN = (x) => String(x || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z ]/g, " ").replace(/\s+/g, " ").trim();
+
 /* ------------------------- TOPES, KM Y CIERRES ------------------------- */
 async function vistaAjustes() {
   const T = $("tab"); await cargarAjustes();
   const opCat = '<option value="">Todas las categorías</option>' + CATEGORIAS.map((c) => `<option>${esc(c)}</option>`).join("");
   const opPer = '<option value="">Todos los empleados</option>' + perfiles.filter((p) => p.activo !== false).map((p) => `<option value="${p.id}">${esc(p.nombre || p.email)}</option>`).join("");
-  T.innerHTML = `<div class="card" style="margin-bottom:16px;max-width:560px"><h2 style="font-size:20px">🚗 Valor por kilómetro</h2>
+  T.innerHTML = `<div class="card" style="margin-bottom:16px;max-width:560px"><h2 style="font-size:20px">💱 Cotización y 🚗 kilómetros</h2>
     <p class="mut">Lo que se reintegra por cada km recorrido con vehículo propio.</p>
+    <label for="tDol" style="margin-top:0">Dólar para convertir gastos en moneda extranjera</label><select id="tDol" style="margin-bottom:12px">${Object.entries({ oficial: "Oficial (BNA)", tarjeta: "Tarjeta", bolsa: "MEP", blue: "Blue", mayorista: "Mayorista" }).map(([k, v]) => `<option value="${k}"${k === casaDolar ? " selected" : ""}>${v}</option>`).join("")}</select>
     <div style="display:flex;gap:8px"><input id="vKm" inputmode="decimal" value="${valorKm ? esc(String(valorKm).replace(".", ",")) : ""}" placeholder="Ej: 350" aria-label="Valor por km"><button class="btn sm pri" id="gKm" type="button">Guardar</button></div></div>
    <div class="card" style="margin-bottom:16px"><h2 style="font-size:20px">Topes de gasto (en pesos)</h2>
     <p class="mut">Si un empleado se pasa, la app le avisa antes de guardar y en la Central el gasto aparece marcado. Un tope de un empleado puntual reemplaza al general.</p>
@@ -308,6 +494,7 @@ async function vistaAjustes() {
     <p class="mut">El día 1 a las 00:05 Gasti cierra el mes anterior: arma el resumen, deja el Excel listo acá y avisa a administración, gerentes y contadora. Los lunes y jueves a las 9 recuerda a cada empleado los gastos que tiene para corregir, y desde el 25 les pide cargar los tickets que falten.</p>
     ${cierres.length ? `<table><thead><tr><th>Mes</th><th class="num">Gastos</th><th class="num">Total</th><th>Contadora</th><th></th></tr></thead><tbody>${cierres.map((c) => `<tr><td>${esc(c.mes)}</td><td class="num">${c.cantidad}</td><td class="num">${esc(fmt(c.total))}</td><td>${c.enviado ? "Enviado" : "Falta enviar"}</td><td><button class="btn sm" data-cx="${esc(c.mes)}" type="button">Ver Excel</button></td></tr>`).join("")}</tbody></table>` : '<p class="mut">Todavía no hubo cierres.</p>'}
     <div style="margin-top:12px"><button class="btn sm" id="cAhora" type="button">Cerrar el mes anterior ahora</button></div></div>`;
+  $("tDol").onchange = async () => { const { error } = await sb.from("ajustes").upsert({ clave: "tipo_dolar", valor: $("tDol").value }); if (error) return toast("No se pudo guardar: " + error.message); casaDolar = $("tDol").value; toast("Guardado."); };
   $("gKm").onclick = async () => {
     const v = Number(String($("vKm").value).replace(/\./g, "").replace(",", ".")) || 0;
     const { error } = await sb.from("ajustes").upsert({ clave: "valor_km", valor: v }); if (error) return toast("No se pudo guardar: " + error.message);

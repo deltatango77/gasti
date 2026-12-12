@@ -1,4 +1,5 @@
-// Función "leer-ticket": recibe la foto de un ticket y devuelve sus datos leídos por Claude.
+// Función "leer-ticket": lee tickets (foto o voz), resúmenes de tarjeta, busca cotizaciones
+// y responde preguntas sobre los gastos que el usuario tiene permiso de ver.
 // Se despliega en Supabase > Edge Functions. Necesita el secreto ANTHROPIC_API_KEY.
 // Opcional: el secreto MODELO para elegir el modelo (por defecto claude-opus-5-5).
 import Anthropic from "npm:@anthropic-ai/sdk";
@@ -48,8 +49,11 @@ Deno.serve(async (req) => {
   const { data: u, error: ue } = await sb.auth.getUser();
   if (ue || !u?.user) return json({ error: "Tenés que iniciar sesión" }, 401);
 
-  let body: { imagen?: string; tipo?: string; texto?: string; empresas?: string[] };
+  let body: { modo?: string; imagen?: string; imagenes?: string[]; tipo?: string; texto?: string; empresas?: string[]; moneda?: string; fecha?: string; casa?: string; pregunta?: string };
   try { body = await req.json(); } catch { return json({ error: "Pedido inválido" }, 400); }
+  if (body.modo === "cotizacion") return cotizacion(body);
+  if (body.modo === "resumen") return conClaude(() => resumen(body));
+  if (body.modo === "pregunta") return conClaude(() => pregunta(body, sb));
   const imagen = body.imagen ?? "";
   const texto = String(body.texto ?? "").slice(0, 2000).trim();
   const empresas = (Array.isArray(body.empresas) ? body.empresas : []).map((x) => String(x).slice(0, 80)).slice(0, 20);
@@ -105,3 +109,115 @@ Deno.serve(async (req) => {
     return json({ error: st + ": " + msg.slice(0, 300) + ayuda }, 502);
   }
 });
+
+/* ---------------- Cotización del día (sin IA) ---------------- */
+async function traer(url: string) {
+  const r = await fetch(url, { headers: { Accept: "application/json" } });
+  if (!r.ok) throw new Error(url + " " + r.status);
+  return await r.json();
+}
+async function cotizacion(b: { moneda?: string; fecha?: string; casa?: string }) {
+  const moneda = String(b.moneda || "USD").toUpperCase();
+  const casa = ["oficial", "blue", "bolsa", "contadoconliqui", "tarjeta", "mayorista"].includes(b.casa || "") ? b.casa! : "oficial";
+  const hoy = new Date().toLocaleDateString("sv-SE", { timeZone: "America/Argentina/Buenos_Aires" });
+  const fecha = /^\d{4}-\d{2}-\d{2}$/.test(b.fecha || "") && b.fecha! <= hoy ? b.fecha! : hoy;
+  try {
+    if (moneda === "USD") {
+      if (fecha < hoy) {
+        try {
+          const d = await traer(`https://api.argentinadatos.com/v1/cotizaciones/dolares/${casa}/${fecha.replaceAll("-", "/")}`);
+          const v = Number(Array.isArray(d) ? d[0]?.venta : d?.venta);
+          if (v > 0) return json({ cotizacion: v, fuente: `Dólar ${casa} del ${fecha}` });
+        } catch (_) { /* si no hay dato de ese día, uso el de hoy */ }
+      }
+      const d = await traer(`https://dolarapi.com/v1/dolares/${casa}`);
+      return json({ cotizacion: Number(d.venta), fuente: `Dólar ${casa} de hoy` });
+    }
+    if (!["EUR", "BRL", "CLP", "UYU"].includes(moneda)) return json({ error: "Moneda sin cotización automática" }, 400);
+    const d = await traer(`https://dolarapi.com/v1/cotizaciones/${moneda.toLowerCase()}`);
+    return json({ cotizacion: Number(d.venta), fuente: `${moneda} oficial de hoy` });
+  } catch (e) {
+    console.error(e);
+    return json({ error: "No se pudo obtener la cotización. Cargala a mano." }, 502);
+  }
+}
+
+/* ---------------- Ayudas para Claude ---------------- */
+const modelo = () => (Deno.env.get("MODELO") || "claude-opus-5-5").trim();
+const cliente = () => new Anthropic({ apiKey: Deno.env.get("ANTHROPIC_API_KEY") });
+async function conClaude(f: () => Promise<Response>) {
+  try { return await f(); } catch (e: any) {
+    console.error(e);
+    const msg = e?.error?.error?.message || e?.message || String(e);
+    return json({ error: (e?.status ? "Claude " + e.status + ": " : "") + msg.slice(0, 300) }, 502);
+  }
+}
+const textoDe = (r: any) => r.content.filter((b: any) => b.type === "text").map((b: any) => b.text).join("");
+
+/* ---------------- Resumen de tarjeta corporativa ---------------- */
+const esquemaResumen = {
+  type: "object", additionalProperties: false, required: ["periodo", "consumos"],
+  properties: {
+    periodo: { type: "string", description: "Mes del resumen AAAA-MM (el del cierre), o vacío" },
+    consumos: { type: "array", items: {
+      type: "object", additionalProperties: false, required: ["fecha", "comercio", "monto", "moneda", "titular"],
+      properties: {
+        fecha: { type: "string", description: "AAAA-MM-DD" },
+        comercio: { type: "string" },
+        monto: { type: "number", description: "Importe del consumo (positivo). Cuotas: el importe de la cuota" },
+        moneda: { type: "string", description: "ARS o USD" },
+        titular: { type: "string", description: "Nombre del titular o adicional de la tarjeta si el resumen lo separa, o vacío" },
+      } } },
+  },
+};
+async function resumen(b: { imagenes?: string[]; texto?: string }) {
+  const imgs = (b.imagenes || []).filter((x) => typeof x === "string" && x.length < 8_000_000).slice(0, 6);
+  const texto = String(b.texto || "").slice(0, 150_000);
+  if (!imgs.length && !texto) return json({ error: "Falta el resumen" }, 400);
+  const pedido = "Este es un resumen de tarjeta de crédito corporativa argentina. Listá TODOS los consumos (compras). " +
+    "No incluyas pagos, saldos anteriores, intereses, impuestos (IVA, sellos, percepciones), comisiones ni cargos del banco. " +
+    "Fechas en AAAA-MM-DD (si el año no figura, deducilo del período del resumen).";
+  const content: any[] = imgs.map((data) => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data } }));
+  content.push({ type: "text", text: texto ? pedido + "\n\nContenido del archivo:\n" + texto : pedido });
+  const r: any = await cliente().messages.create({
+    model: modelo(), max_tokens: 16000,
+    output_config: { effort: "low", format: { type: "json_schema", schema: esquemaResumen } },
+    messages: [{ role: "user", content }],
+  } as any);
+  if (r.stop_reason === "refusal") return json({ error: "No se pudo leer el resumen" }, 422);
+  return json({ datos: JSON.parse(textoDe(r)) });
+}
+
+/* ---------------- Preguntas sobre los gastos ---------------- */
+// Usa la sesión del usuario: Supabase solo devuelve lo que su nivel le permite ver.
+async function pregunta(b: { pregunta?: string }, sb: any) {
+  const q = String(b.pregunta || "").slice(0, 500).trim();
+  if (!q) return json({ error: "Falta la pregunta" }, 400);
+  const desde = new Date(Date.now() - 400 * 864e5).toISOString().slice(0, 10);
+  const [g, p, e, v, m] = await Promise.all([
+    sb.from("gastos").select("fecha,empresa_id,usuario_id,comercio,categoria,monto,moneda,monto_ars,estado,km,viaje_id,medio_pago").gte("fecha", desde).order("fecha").limit(6000),
+    sb.from("perfiles").select("id,nombre,cargo"),
+    sb.from("empresas").select("id,nombre"),
+    sb.from("viajes").select("id,nombre"),
+    sb.from("movimientos").select("usuario_id,tipo,fecha,monto"),
+  ]);
+  if (g.error) return json({ error: "No se pudieron leer los gastos" }, 500);
+  const per = Object.fromEntries((p.data || []).map((x: any) => [x.id, x.nombre]));
+  const emp = Object.fromEntries((e.data || []).map((x: any) => [x.id, x.nombre]));
+  const via = Object.fromEntries((v.data || []).map((x: any) => [x.id, x.nombre]));
+  const filas = (g.data || []).map((x: any) => [x.fecha, emp[x.empresa_id] || "", per[x.usuario_id] || "", (x.comercio || "").replace(/[;\n]/g, " "), x.categoria, x.monto, x.moneda, x.monto_ars ?? "", x.estado, x.medio_pago, x.km ?? "", via[x.viaje_id] || ""].join(";"));
+  const movs = (m.data || []).map((x: any) => [x.fecha, per[x.usuario_id] || "", x.tipo, x.monto].join(";"));
+  const hoy = new Date().toLocaleDateString("sv-SE", { timeZone: "America/Argentina/Buenos_Aires" });
+  const r: any = await cliente().messages.create({
+    model: modelo(), max_tokens: 3000,
+    output_config: { effort: "low" },
+    system: "Sos Gasti, el asistente de rendición de gastos de un grupo de empresas argentinas. Respondés en español rioplatense, breve y claro, con montos en formato $ 1.234.567. " +
+      "Usá SOLO los datos que te paso (son los que esta persona tiene permiso de ver). Si la respuesta no está en los datos, decilo. Sumá en pesos usando monto_ars (los rechazados no cuentan salvo que pregunten por ellos). No inventes.",
+    messages: [{ role: "user", content:
+      `Hoy es ${hoy}. Pregunta: ${q}\n\n` +
+      `GASTOS (fecha;empresa;empleado;comercio;categoria;monto;moneda;monto_ars;estado;medio_pago;km;viaje):\n${filas.join("\n") || "(ninguno)"}\n\n` +
+      `ANTICIPOS/REINTEGROS/DEVOLUCIONES (fecha;empleado;tipo;monto):\n${movs.join("\n") || "(ninguno)"}` }],
+  } as any);
+  if (r.stop_reason === "refusal") return json({ error: "No puedo responder eso" }, 422);
+  return json({ respuesta: textoDe(r), filas: filas.length });
+}
