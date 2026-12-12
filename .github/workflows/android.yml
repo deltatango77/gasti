@@ -1,0 +1,40 @@
+# Arma la app Android (Trusted Web Activity) de Gasti sin firmar.
+# Se corre a mano desde GitHub > Actions > "App Android" > Run workflow,
+# o sola cuando cambia la carpeta android/. Deja el APK y el AAB en un Release.
+name: App Android
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, "claude/**"]
+    paths: ["android/**", ".github/workflows/android.yml"]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Armar APK y AAB
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleRelease bundleRelease
+          mkdir -p ../salida
+          cp app/build/outputs/apk/release/*.apk ../salida/gasti-sin-firmar.apk
+          cp app/build/outputs/bundle/release/*.aab ../salida/gasti-sin-firmar.aab
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          cp "$BT/lib/apksigner.jar" ../salida/apksigner.jar
+      - name: Publicar en un Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=$(grep -o '"appVersionName": *"[^"]*"' twa-manifest.json | cut -d'"' -f4)
+          TAG="android-$V-${GITHUB_SHA::7}"
+          gh release create "$TAG" ../salida/* --prerelease --target "$GITHUB_SHA" \
+            --title "Gasti Android $V (sin firmar)" --notes "Build automático de $GITHUB_SHA"
