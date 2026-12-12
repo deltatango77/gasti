@@ -17,13 +17,15 @@ const CATEGORIAS = ["Comida", "Transporte", "Alojamiento", "Combustible", "Peaje
 const esquema = {
   type: "object",
   additionalProperties: false,
-  required: ["es_comprobante", "fecha", "comercio", "cuit", "tipo_comprobante", "categoria", "monto", "moneda", "legible", "observaciones"],
+  required: ["es_comprobante", "fecha", "comercio", "cuit", "tipo_comprobante", "nro_comprobante", "iva", "categoria", "monto", "moneda", "legible", "observaciones"],
   properties: {
     es_comprobante: { type: "boolean", description: "true si la imagen es un ticket, factura o comprobante de pago" },
     fecha: { type: "string", description: "Fecha del comprobante en formato AAAA-MM-DD, o vacío si no se lee" },
     comercio: { type: "string", description: "Nombre del comercio o razón social" },
     cuit: { type: "string", description: "CUIT del emisor si aparece, o vacío" },
-    tipo_comprobante: { type: "string", description: "Ej: Factura A, Factura B, Factura C, Ticket, Recibo, o vacío" },
+    tipo_comprobante: { type: "string", description: "Uno de: Factura A, Factura B, Factura C, Ticket, Ticket factura A, Ticket factura B, Recibo, o vacío" },
+    nro_comprobante: { type: "string", description: "Punto de venta y número, formato 0001-00012345, o vacío" },
+    iva: { type: "number", description: "Monto total de IVA discriminado (sumando todas las alícuotas). 0 si no está discriminado (Factura B/C o ticket común)" },
     categoria: { type: "string", enum: CATEGORIAS },
     monto: { type: "number", description: "TOTAL final pagado (no subtotal, no propina sugerida). 0 si no se lee" },
     moneda: { type: "string", description: "Código ISO, ej ARS, USD" },
@@ -64,6 +66,8 @@ Deno.serve(async (req) => {
           { type: "text", text:
             `Leé este comprobante argentino de un gasto de un empleado (hoy es ${hoy}). ` +
             `Extraé los datos pedidos. El monto es el TOTAL final. Si la fecha tiene formato DD/MM/AA, convertila a AAAA-MM-DD. ` +
+            `Datos fiscales: el CUIT es el del EMISOR (11 dígitos, formato 30-12345678-9), no el del cliente. La letra (A, B o C) suele estar en un recuadro arriba al centro. ` +
+            `El IVA solo se informa si está discriminado en el comprobante. ` +
             `Categorías: ${CATEGORIAS.join(", ")}. Si no estás seguro de un dato, dejalo vacío y avisalo en observaciones.` },
         ],
       }],

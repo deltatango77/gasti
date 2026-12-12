@@ -5,7 +5,7 @@ const fmt = (n, m = "ARS") => { try { return new Intl.NumberFormat("es-AR", { st
 const hoy = () => { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
 const mesActual = () => hoy().slice(0, 7);
 const fechaLinda = (f) => f ? f.split("-").reverse().join("/") : "";
-const CATEGORIAS = ["Comida", "Transporte", "Alojamiento", "Combustible", "Peajes y estacionamiento", "Insumos", "Otros"];
+const CATEGORIAS = ["Comida", "Transporte", "Alojamiento", "Combustible", "Peajes y estacionamiento", "Insumos", "Kilometraje", "Otros"];
 const ESTADOS = { pendiente: "Pendiente", aprobado: "Aprobado", observado: "A corregir", rechazado: "Rechazado" };
 const badge = (e) => `<span class="badge b-${esc(e)}">${esc(ESTADOS[e] || e)}</span>`;
 

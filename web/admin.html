@@ -72,11 +72,29 @@ async function iniciar() {
   if (!yo || !yo.activo || !yo.rol || yo.rol === "empleado") { main.innerHTML = `<div class="card"><h2>Sin permiso</h2><p>Tu usuario (${esc(ses.user.email)}) no tiene permiso para ver la Central. Pedile al administrador que te asigne un nivel (jefe, gerente o contadora).</p></div>`; return; }
   if (esAdmin()) $("chats").classList.remove("hide");
   else tab = "gastos";
-  await cargarBase(); render();
+  await cargarBase(); await cargarAjustes(); render();
 }
 async function cargarBase() {
   const [e, p] = await Promise.all([sb.from("empresas").select("*").order("nombre"), sb.from("perfiles").select("*").order("nombre")]);
   empresas = e.data || []; perfiles = p.data || [];
+}
+let topes = [], valorKm = 0, cierres = [];
+async function cargarAjustes() {
+  const [t, a, c] = await Promise.all([sb.from("topes").select("*"), sb.from("ajustes").select("*"), sb.from("cierres").select("*").order("mes", { ascending: false }).limit(12)]);
+  topes = t.data || []; valorKm = Number((a.data || []).find((x) => x.clave === "valor_km")?.valor) || 0; cierres = c.data || [];
+}
+/* Marca los gastos que pasan un tope (el del empleado manda sobre el general) */
+function marcarTopes() {
+  gastos.forEach((g) => delete g._tope);
+  if (!topes.length) return;
+  const vivos = gastos.filter((g) => g.estado !== "rechazado" && g.moneda === "ARS");
+  vivos.forEach((g) => {
+    const mios = topes.filter((t) => (!t.categoria || t.categoria === g.categoria) && (!t.usuario_id || t.usuario_id === g.usuario_id));
+    mios.filter((t) => t.usuario_id || !mios.some((o) => o.usuario_id && o.periodo === t.periodo && (o.categoria || "") === (t.categoria || ""))).forEach((t) => {
+      const suma = vivos.filter((x) => x.usuario_id === g.usuario_id && (!t.categoria || x.categoria === t.categoria) && (t.periodo === "mes" || x.fecha === g.fecha)).reduce((a, x) => a + Number(x.monto), 0);
+      if (suma > Number(t.monto)) g._tope = `Supera tope ${t.periodo === "dia" ? "diario" : "mensual"} de ${t.categoria || "gastos"} (${fmt(t.monto)})`;
+    });
+  });
 }
 async function cargarGastos() {
   const [y, m] = F.mes.split("-").map(Number); const fin = new Date(y, m, 0).getDate();
@@ -89,20 +107,22 @@ async function cargarGastos() {
   const nc = (x) => String(x || "").toLowerCase().normalize("NFD").replace(/[^a-z0-9]/g, "").slice(0, 6), vistos = {};
   gastos.forEach((g) => { if (g.estado === "rechazado") return; const k = g.fecha + "|" + Number(g.monto) + "|" + nc(g.comercio); (vistos[k] = vistos[k] || []).push(g); });
   Object.values(vistos).forEach((l) => l.length > 1 && l.forEach((g) => (g._dup = l.length)));
+  marcarTopes();
   const paths = gastos.filter((g) => g.foto_path && !urls[g.foto_path]).map((g) => g.foto_path);
   for (let i = 0; i < paths.length; i += 100) { const { data: s } = await sb.storage.from("tickets").createSignedUrls(paths.slice(i, i + 100), 7200); (s || []).forEach((x) => x.signedUrl && (urls[x.path] = x.signedUrl)); }
 }
 
 function render() {
-  main.innerHTML = `<div class="tabs"><button data-t="gastos" class="${tab === "gastos" ? "on" : ""}">Gastos</button>${esAdmin() ? `<button data-t="empleados" class="${tab === "empleados" ? "on" : ""}">Empleados y empresas</button>` : `<span class="mut" style="align-self:center;margin-left:8px">Tu nivel: ${esc(NIVELES[yo.rol] || yo.rol)}</span>`}</div><div id="tab"></div>`;
+  main.innerHTML = `<div class="tabs"><button data-t="gastos" class="${tab === "gastos" ? "on" : ""}">Gastos</button>${esAdmin() ? `<button data-t="empleados" class="${tab === "empleados" ? "on" : ""}">Empleados y empresas</button><button data-t="ajustes" class="${tab === "ajustes" ? "on" : ""}">Topes, km y cierres</button>` : `<span class="mut" style="align-self:center;margin-left:8px">Tu nivel: ${esc(NIVELES[yo.rol] || yo.rol)}</span>`}</div><div id="tab"></div>`;
   main.querySelector(".tabs").onclick = (e) => { const t = e.target.dataset.t; if (t) { tab = t; render(); } };
-  tab === "gastos" ? vistaGastos() : vistaEmpleados();
+  return tab === "gastos" ? vistaGastos() : tab === "ajustes" ? vistaAjustes() : vistaEmpleados();
 }
 
 /* ------------------------------ GASTOS ------------------------------ */
 async function vistaGastos() {
   const T = $("tab");
-  T.innerHTML = `<div class="filt card">
+  const pend = cierres.filter((c) => !c.enviado);
+  T.innerHTML = `${pend.map((c) => `<div class="noti" style="margin:0 0 12px"><span>📅 <b>Cierre de ${esc(c.mes)}</b>: ${c.cantidad} gastos por ${esc(fmt(c.total))}${c.pendientes ? `, ${c.pendientes} sin aprobar` : ", todo aprobado"}. El Excel está listo.</span><span style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn sm pri" data-cx="${esc(c.mes)}" type="button">Ver Excel</button>${esAdmin() ? `<button class="btn sm" data-ce="${esc(c.mes)}" type="button">Ya lo mandé a la contadora</button>` : ""}</span></div>`).join("")}<div class="filt card">
    <div><label for="qMes">Mes</label><input type="month" id="qMes" value="${esc(F.mes)}"></div>
    <div><label for="qEmp">Empresa</label><select id="qEmp"><option value="">Todas</option>${misEmpresas().map((e) => `<option value="${e.id}"${String(e.id) === F.empresa ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div>
    <div><label for="qPer">Empleado</label><select id="qPer"><option value="">Todos</option>${perfiles.filter((p) => !F.empresa || String(p.empresa_id) === F.empresa).map((p) => `<option value="${esc(p.id)}"${p.id === F.empleado ? " selected" : ""}>${esc(p.nombre || p.email)}</option>`).join("")}</select></div>
@@ -112,6 +132,11 @@ async function vistaGastos() {
   const cambio = () => { F.mes = $("qMes").value || mesActual(); F.empresa = $("qEmp").value; F.empleado = $("qPer").value; F.estado = $("qEst").value; vistaGastos(); };
   ["qMes", "qEmp", "qPer", "qEst"].forEach((i) => ($(i).onchange = cambio));
   $("xls").onclick = excel;
+  T.onclick = async (e) => {
+    const cx = e.target.closest("[data-cx]"), ce = e.target.closest("[data-ce]");
+    if (cx) { F.mes = cx.dataset.cx; await vistaGastos(); return excel(); }
+    if (ce) { const { error } = await sb.from("cierres").update({ enviado: true }).eq("mes", ce.dataset.ce); if (error) return toast("No se pudo marcar."); await cargarAjustes(); toast("Listo, marcado como enviado."); vistaGastos(); }
+  };
   await cargarGastos(); resultados();
 }
 function sumar(list) { const t = {}; list.forEach((g) => (t[g.moneda] = (t[g.moneda] || 0) + Number(g.monto))); return Object.keys(t).length ? Object.entries(t).map(([m, v]) => fmt(v, m)).join(" + ") : fmt(0); }
@@ -131,8 +156,8 @@ function resultados() {
    ${gastos.map((g) => `<tr data-id="${esc(g.id)}"><td>${g.estado === "pendiente" && puedeAprobar(g) ? `<input type="checkbox" class="ck" aria-label="Seleccionar">` : ""}</td>
     <td>${g.foto_path && urls[g.foto_path] ? `<img class="thumb" src="${esc(urls[g.foto_path])}" data-z="${esc(urls[g.foto_path])}" alt="Ticket">` : '<span class="mut">Sin foto</span>'}</td>
     <td>${esc(fechaLinda(g.fecha))}</td><td>${esc(nomPer(g.usuario_id))}${carPer(g.usuario_id) ? `<div class="mut">${esc(carPer(g.usuario_id))}</div>` : ""}</td><td>${esc(nomEmp(g.empresa_id))}</td>
-    <td>${esc(g.comercio || "")}${g.nota ? `<div class="mut">${esc(g.nota)}</div>` : ""}${g.cuit ? `<div class="mut">CUIT ${esc(g.cuit)}</div>` : ""}</td><td>${esc(g.categoria)}</td>
-    <td class="num">${esc(fmt(g.monto, g.moneda))}</td><td>${badge(g.estado)}${g._dup ? '<div class="dup" title="Mismo comercio, fecha y monto que otro gasto">⚠️ Posible duplicado</div>' : ""}${g.motivo ? `<div class="mut">${esc(g.motivo)}</div>` : ""}</td>
+    <td>${esc(g.comercio || "")}${g.nota ? `<div class="mut">${esc(g.nota)}</div>` : ""}${g.cuit || g.tipo_comprobante ? `<div class="mut">${esc([g.tipo_comprobante, g.cuit && "CUIT " + g.cuit, g.iva && "IVA " + fmt(g.iva)].filter(Boolean).join(" · "))}</div>` : ""}</td><td>${esc(g.categoria)}</td>
+    <td class="num">${esc(fmt(g.monto, g.moneda))}</td><td>${badge(g.estado)}${g._dup ? '<div class="dup" title="Mismo comercio, fecha y monto que otro gasto">⚠️ Posible duplicado</div>' : ""}${g._tope ? `<div class="dup">⚠️ ${esc(g._tope)}</div>` : ""}${g.km ? `<div class="mut">${esc(String(g.km))} km</div>` : ""}${g.motivo ? `<div class="mut">${esc(g.motivo)}</div>` : ""}</td>
     <td class="wide">${!puedeAprobar(g) ? '<span class="mut">Solo lectura</span>' : `<div class="acc">${g.estado !== "aprobado" ? '<button class="btn sm" data-a="aprobado">Aprobar</button>' : ""}${g.estado !== "observado" && g.estado !== "aprobado" ? '<button class="btn sm" data-a="observar">Falta ticket</button>' : ""}${g.estado !== "rechazado" ? '<button class="btn sm" data-a="rechazar">Rechazar</button>' : ""}${g.estado !== "pendiente" ? '<button class="btn sm" data-a="pendiente">Deshacer</button>' : ""}</div>`}</td></tr>`).join("")}
    </tbody></table></div>` : '<p class="mut">No hay comprobantes con estos filtros.</p>'}`;
   const tb = $("res").querySelector("tbody"); if (!tb) return;
@@ -168,15 +193,22 @@ async function cambiar(ids, estado, motivo = null) {
 /* Colores: uno por columna (encabezados) y uno por empresa (pestaña y filas) */
 const COL_COLORES = ["FFD54F", "4FC3F7", "AED581", "FFB74D", "BA68C8", "4DB6AC", "F06292", "90A4AE", "A1887F", "7986CB", "81C784", "E57373", "FF8A65", "9575CD"];
 const EMP_COLORES = [["2E7D32", "E8F5E9"], ["1565C0", "E3F2FD"], ["E65100", "FFF3E0"], ["6A1B9A", "F3E5F5"], ["00838F", "E0F7FA"], ["AD1457", "FCE4EC"], ["5D4037", "EFEBE9"], ["455A64", "ECEFF1"]];
-const colorEmp = (id) => { const i = empresas.findIndex((e) => e.id === Number(id)); return i < 0 ? null : EMP_COLORES[i % EMP_COLORES.length]; };
+const COLOR_NOMBRE = { cibus: EMP_COLORES[0], domus: EMP_COLORES[1], craso: EMP_COLORES[2], picta: EMP_COLORES[3], viatana: EMP_COLORES[4] };
+const colorEmp = (id) => {
+  const i = empresas.findIndex((e) => e.id === Number(id)); if (i < 0) return null;
+  const n = empresas[i].nombre.toLowerCase(), k = Object.keys(COLOR_NOMBRE).find((x) => n.includes(x));
+  return k ? COLOR_NOMBRE[k] : EMP_COLORES[(5 + i) % EMP_COLORES.length];
+};
 /* Arma las hojas del Excel: Resumen, Todos los gastos y una pestaña por empresa */
 let soloApr = false;
+const esTot = (f) => f.some((v) => typeof v === "string" && v.startsWith("TOTAL"));
 function armarHojas() {
   const gastos = soloApr ? gastosTodos().filter((g) => g.estado === "aprobado") : gastosTodos();
-  const fila = (g) => [g.fecha, nomEmp(g.empresa_id), nomPer(g.usuario_id), carPer(g.usuario_id), g.comercio || "", g.cuit || "", g.tipo_comprobante || "", g.categoria, g.nota || "", g.moneda, Number(g.monto), ESTADOS[g.estado], g.motivo || "", g.foto_path ? "Sí" : "No"];
-  const cab = ["Fecha", "Empresa", "Empleado", "Cargo", "Comercio", "CUIT", "Comprobante", "Categoría", "Nota", "Moneda", "Monto", "Estado", "Motivo rechazo", "Foto"];
-  const anchos = [11, 20, 22, 20, 26, 14, 13, 18, 28, 8, 14, 11, 22, 6];
-  const totalFilas = (l) => { const t = {}; l.filter((g) => g.estado !== "rechazado").forEach((g) => (t[g.moneda] = (t[g.moneda] || 0) + Number(g.monto))); return Object.entries(t).map(([m, v]) => ["", "", "", "", "", "", "", "", "TOTAL (sin rechazados)", m, v, "", "", ""]); };
+  const iva = (g) => Number(g.iva) || 0;
+  const fila = (g) => [g.fecha, nomEmp(g.empresa_id), nomPer(g.usuario_id), carPer(g.usuario_id), g.comercio || "", g.cuit || "", g.tipo_comprobante || "", g.nro_comprobante || "", g.categoria, g.nota || "", g.km ? Number(g.km) : "", g.moneda, Number(g.monto), iva(g), Number(g.monto) - iva(g), ESTADOS[g.estado], g.motivo || "", g.foto_path ? "Sí" : "No"];
+  const cab = ["Fecha", "Empresa", "Empleado", "Cargo", "Comercio", "CUIT", "Comprobante", "Nº comprobante", "Categoría", "Nota", "Km", "Moneda", "Monto", "IVA", "Neto", "Estado", "Motivo", "Foto"];
+  const anchos = [11, 20, 22, 20, 26, 14, 13, 16, 18, 28, 7, 8, 14, 12, 14, 11, 22, 6];
+  const totalFilas = (l) => { const t = {}; l.filter((g) => g.estado !== "rechazado").forEach((g) => { const x = (t[g.moneda] = t[g.moneda] || [0, 0]); x[0] += Number(g.monto); x[1] += iva(g); }); return Object.entries(t).map(([m, [v, i]]) => ["", "", "", "", "", "", "", "", "", "TOTAL (sin rechazados)", "", m, v, i, v - i, "", "", ""]); };
   const vivos = gastos.filter((g) => g.estado !== "rechazado");
   const res = [["Rendición de gastos " + F.mes], ["Generado el " + fechaLinda(hoy())], [], ["Empresa", "Empleado", "Cargo", "Comprobantes", "Moneda", "Total", "Aprobado", "Pendiente"]];
   const resEmp = {};
@@ -189,10 +221,10 @@ function armarHojas() {
   const pe = {}; vivos.forEach((g) => { const k = g.empresa_id + "|" + g.moneda; pe[k] = (pe[k] || 0) + Number(g.monto); });
   Object.entries(pe).forEach(([k, v]) => { const [e, m] = k.split("|"); res.push([nomEmp(+e), "", "", "", m, v]); resEmp[res.length - 1] = +e; });
   const hojas = [{ nombre: "Resumen", filas: res, anchos: [24, 24, 20, 13, 8, 14, 14, 14], cab: 3, plata: [5, 6, 7], emp: (r) => resEmp[r] }];
-  hojas.push({ nombre: "Todos los gastos", filas: [cab, ...gastos.map(fila), ...totalFilas(gastos)], anchos, cab: 0, plata: [10], emp: (r) => gastos[r - 1]?.empresa_id });
+  hojas.push({ nombre: "Todos los gastos", filas: [cab, ...gastos.map(fila), ...totalFilas(gastos)], anchos, cab: 0, plata: [12, 13, 14], emp: (r) => gastos[r - 1]?.empresa_id });
   misEmpresas().filter((e) => !F.empresa || String(e.id) === F.empresa).forEach((e) => {
     const l = gastos.filter((g) => g.empresa_id === e.id);
-    hojas.push({ nombre: e.nombre.slice(0, 31), filas: [cab, ...l.map(fila), ...totalFilas(l)], anchos, cab: 0, plata: [10], vacia: !l.length, empresa: e.id, emp: () => e.id });
+    hojas.push({ nombre: e.nombre.slice(0, 31), filas: [cab, ...l.map(fila), ...totalFilas(l)], anchos, cab: 0, plata: [12, 13, 14], vacia: !l.length, empresa: e.id, emp: () => e.id });
   });
   return hojas;
 }
@@ -210,7 +242,7 @@ async function libro() {
         row.eachCell((c, n) => { c.font = { bold: true, color: { argb: "FF111111" } }; c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF" + COL_COLORES[(n - 1) % COL_COLORES.length] } }; c.alignment = { vertical: "middle" }; c.border = { bottom: { style: "thin" } }; });
         row.height = 22;
       } else if (r > s.cab) {
-        const tot = String(f[8] || "").startsWith("TOTAL"), ec = colorEmp(s.emp && s.emp(r));
+        const tot = esTot(f), ec = colorEmp(s.emp && s.emp(r));
         row.eachCell({ includeEmpty: true }, (c, n) => {
           if (n > f.length) return;
           if (ec) c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF" + (tot ? ec[0] : ec[1]) } };
@@ -234,7 +266,7 @@ function excel() {
     const s = hojas[i];
     const celda = (v, c, r) => typeof v === "number" && s.plata.includes(c) && r > s.cab ? `<td class="num">${esc(fmt(v))}</td>` : `<td${typeof v === "number" ? ' class="num"' : ""}>${esc(v ?? "")}</td>`;
     const fondo = (r, tot) => { const ec = r > s.cab ? colorEmp(s.emp && s.emp(r)) : null; return ec ? ` style="background:#${tot ? ec[0] : ec[1]}${tot ? ";color:#fff" : ""}"` : ""; };
-    const cuerpo = s.filas.map((f, r) => { const tot = String(f[8] || "").startsWith("TOTAL"); return r === s.cab ? `<tr>${f.map((v, c) => `<th style="background:#${COL_COLORES[c % COL_COLORES.length]}">${esc(v)}</th>`).join("")}</tr>` : `<tr${tot ? ' class="tot"' : ""}${fondo(r, tot)}>${f.map((v, c) => celda(v, c, r)).join("")}</tr>`; }).join("");
+    const cuerpo = s.filas.map((f, r) => { const tot = esTot(f); return r === s.cab ? `<tr>${f.map((v, c) => `<th style="background:#${COL_COLORES[c % COL_COLORES.length]}">${esc(v)}</th>`).join("")}</tr>` : `<tr${tot ? ' class="tot"' : ""}${fondo(r, tot)}>${f.map((v, c) => celda(v, c, r)).join("")}</tr>`; }).join("");
     ov.innerHTML = `<div class="prevbox"><div class="prevtop"><h2 style="font-size:24px;flex:1">Vista previa · ${esc(nombreArchivo())}</h2><button class="btn sm" data-x="cerrar" type="button">Cerrar</button></div>
      <div class="prevtabs">${hojas.map((h, k) => { const ec = h.empresa ? colorEmp(h.empresa) : null; return `<button type="button" data-h="${k}" class="${k === i ? "on" : ""}" style="${ec ? (k === i ? `background:#${ec[0]};border-color:#${ec[0]};color:#fff` : `border-top:4px solid #${ec[0]}`) : ""}">${esc(h.nombre)}${h.vacia ? " (vacía)" : ""}</button>`; }).join("")}</div>
      <div class="scroll prevtab">${s.vacia ? '<p class="mut" style="padding:12px">Sin gastos de esta empresa con los filtros elegidos.</p>' : `<table>${cuerpo}</table>`}</div>
@@ -258,6 +290,42 @@ function excel() {
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") document.querySelector(".prevx")?.remove(); });
 
 /* ---------------------------- EMPLEADOS ---------------------------- */
+/* ------------------------- TOPES, KM Y CIERRES ------------------------- */
+async function vistaAjustes() {
+  const T = $("tab"); await cargarAjustes();
+  const opCat = '<option value="">Todas las categorías</option>' + CATEGORIAS.map((c) => `<option>${esc(c)}</option>`).join("");
+  const opPer = '<option value="">Todos los empleados</option>' + perfiles.filter((p) => p.activo !== false).map((p) => `<option value="${p.id}">${esc(p.nombre || p.email)}</option>`).join("");
+  T.innerHTML = `<div class="card" style="margin-bottom:16px;max-width:560px"><h2 style="font-size:20px">🚗 Valor por kilómetro</h2>
+    <p class="mut">Lo que se reintegra por cada km recorrido con vehículo propio.</p>
+    <div style="display:flex;gap:8px"><input id="vKm" inputmode="decimal" value="${valorKm ? esc(String(valorKm).replace(".", ",")) : ""}" placeholder="Ej: 350" aria-label="Valor por km"><button class="btn sm pri" id="gKm" type="button">Guardar</button></div></div>
+   <div class="card" style="margin-bottom:16px"><h2 style="font-size:20px">Topes de gasto (en pesos)</h2>
+    <p class="mut">Si un empleado se pasa, la app le avisa antes de guardar y en la Central el gasto aparece marcado. Un tope de un empleado puntual reemplaza al general.</p>
+    <div class="grid2"><div><label for="tCat">Categoría</label><select id="tCat">${opCat}</select></div><div><label for="tPer">Empleado</label><select id="tPer">${opPer}</select></div>
+    <div><label for="tPeriodo">Período</label><select id="tPeriodo"><option value="dia">Por día</option><option value="mes">Por mes</option></select></div><div><label for="tMonto">Tope</label><input id="tMonto" inputmode="decimal" placeholder="Ej: 25000"></div></div>
+    <div style="margin-top:12px"><button class="btn pri" id="tOk" type="button">Agregar tope</button></div>
+    ${topes.length ? `<div class="scroll" style="margin-top:14px"><table><thead><tr><th>Categoría</th><th>Empleado</th><th>Período</th><th class="num">Tope</th><th></th></tr></thead><tbody>${topes.map((t) => `<tr><td>${esc(t.categoria || "Todas")}</td><td>${esc(t.usuario_id ? nomPer(t.usuario_id) : "Todos")}</td><td>${t.periodo === "dia" ? "Por día" : "Por mes"}</td><td class="num">${esc(fmt(t.monto))}</td><td><button class="btn sm" data-tb="${t.id}" type="button">Quitar</button></td></tr>`).join("")}</tbody></table></div>` : '<p class="mut" style="margin-top:12px">Todavía no hay topes.</p>'}</div>
+   <div class="card"><h2 style="font-size:20px">📅 Cierre de mes y recordatorios</h2>
+    <p class="mut">El día 1 a las 00:05 Gasti cierra el mes anterior: arma el resumen, deja el Excel listo acá y avisa a administración, gerentes y contadora. Los lunes y jueves a las 9 recuerda a cada empleado los gastos que tiene para corregir, y desde el 25 les pide cargar los tickets que falten.</p>
+    ${cierres.length ? `<table><thead><tr><th>Mes</th><th class="num">Gastos</th><th class="num">Total</th><th>Contadora</th><th></th></tr></thead><tbody>${cierres.map((c) => `<tr><td>${esc(c.mes)}</td><td class="num">${c.cantidad}</td><td class="num">${esc(fmt(c.total))}</td><td>${c.enviado ? "Enviado" : "Falta enviar"}</td><td><button class="btn sm" data-cx="${esc(c.mes)}" type="button">Ver Excel</button></td></tr>`).join("")}</tbody></table>` : '<p class="mut">Todavía no hubo cierres.</p>'}
+    <div style="margin-top:12px"><button class="btn sm" id="cAhora" type="button">Cerrar el mes anterior ahora</button></div></div>`;
+  $("gKm").onclick = async () => {
+    const v = Number(String($("vKm").value).replace(/\./g, "").replace(",", ".")) || 0;
+    const { error } = await sb.from("ajustes").upsert({ clave: "valor_km", valor: v }); if (error) return toast("No se pudo guardar: " + error.message);
+    toast("Valor por km guardado."); vistaAjustes();
+  };
+  $("tOk").onclick = async () => {
+    const monto = Number(String($("tMonto").value).replace(/\./g, "").replace(",", ".")) || 0; if (monto <= 0) return toast("Poné el monto del tope.");
+    const { error } = await sb.from("topes").insert({ categoria: $("tCat").value || null, usuario_id: $("tPer").value || null, periodo: $("tPeriodo").value, monto });
+    if (error) return toast("No se pudo guardar: " + error.message); toast("Tope agregado."); vistaAjustes();
+  };
+  $("cAhora").onclick = async () => { const { error } = await sb.rpc("cerrar_mes"); if (error) return toast("No se pudo cerrar: " + error.message); toast("Mes cerrado. Mirá el aviso en Gastos."); vistaAjustes(); };
+  T.onclick = async (e) => {
+    const b = e.target.closest("[data-tb]"), cx = e.target.closest("[data-cx]");
+    if (b) { const { error } = await sb.from("topes").delete().eq("id", Number(b.dataset.tb)); if (error) return toast("No se pudo quitar."); toast("Tope quitado."); vistaAjustes(); }
+    if (cx) { F.mes = cx.dataset.cx; tab = "gastos"; await render(); excel(); }
+  };
+}
+
 let autorizados = [];
 async function vistaEmpleados() {
   const T = $("tab");

@@ -36,3 +36,4 @@ th{font-size:13px;color:var(--mut);font-weight:600}
 @media(max-width:600px){.grid2{grid-template-columns:1fr}h1{font-size:28px}.bar{flex-wrap:wrap}.bar .sp{min-width:55%}}
 .dup{color:#b26a00;font-size:12px;font-weight:700;margin-top:3px}
 .evs{display:flex;flex-wrap:wrap;gap:4px 10px}.ev{display:flex;gap:4px;align-items:center;font-size:13px;font-weight:500;margin:0;white-space:nowrap}.ev input{width:auto;min-height:0}
+.noti{display:flex;gap:10px;align-items:center;justify-content:space-between;background:#fff8e1;border:1px solid #ffe082;border-radius:12px;padding:10px 12px;margin-top:10px;font-size:14px}
