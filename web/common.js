@@ -6,7 +6,7 @@ const hoy = () => { const d = new Date(); return d.getFullYear() + "-" + String(
 const mesActual = () => hoy().slice(0, 7);
 const fechaLinda = (f) => f ? f.split("-").reverse().join("/") : "";
 const CATEGORIAS = ["Comida", "Transporte", "Alojamiento", "Combustible", "Peajes y estacionamiento", "Insumos", "Otros"];
-const ESTADOS = { pendiente: "Pendiente", aprobado: "Aprobado", rechazado: "Rechazado" };
+const ESTADOS = { pendiente: "Pendiente", aprobado: "Aprobado", observado: "A corregir", rechazado: "Rechazado" };
 const badge = (e) => `<span class="badge b-${esc(e)}">${esc(ESTADOS[e] || e)}</span>`;
 
 const configurado = window.CONFIG && !String(window.CONFIG.SUPABASE_URL).startsWith("PEGAR");

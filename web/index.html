@@ -42,7 +42,7 @@
 {
 document.querySelector('.bar').innerHTML = document.querySelector('.bar').innerHTML.replace('${GASTI}', GASTI_SVG);
 const main = $("main");
-let ses = null, perfil = null, empresas = [], foto = null;
+let ses = null, perfil = null, empresas = [], foto = null, editando = null;
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 
@@ -69,23 +69,32 @@ async function inicio() {
   main.innerHTML = `<div class="tot"><span>Tus gastos de este mes</span><b id="tMes">…</b></div>
    <div class="hero"><button class="btn pri" id="bCam" type="button">${ICAM}Escanear ticket</button><button class="btn" id="bGal" type="button">${IGAL}Subir foto o PDF</button></div>
    <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" id="bMan" type="button">Cargar un gasto sin foto</button></div>
+   <div id="avisos"></div>
    <h2 style="margin-top:22px">Mis gastos</h2><div id="lista"><p class="mut">Cargando…</p></div>`;
   $("bCam").onclick = () => $("cam").click();
   $("bGal").onclick = () => $("gal").click();
-  $("bMan").onclick = () => { foto = null; formulario({}); };
+  $("bMan").onclick = () => { foto = null; editando = null; formulario({}); };
+  $("bCam").onclick = () => { editando = null; $("cam").click(); };
+  $("bGal").onclick = () => { editando = null; $("gal").click(); };
   const { data, error } = await sb.from("gastos").select("*").eq("usuario_id", ses.user.id).order("fecha", { ascending: false }).order("creado", { ascending: false }).limit(80);
   if (error) { $("lista").innerHTML = '<p class="err">No se pudieron cargar tus gastos.</p>'; return; }
   const mes = mesActual(), delMes = data.filter((g) => (g.fecha || "").startsWith(mes) && g.estado !== "rechazado");
   const t = {}; delMes.forEach((g) => (t[g.moneda] = (t[g.moneda] || 0) + Number(g.monto)));
   $("tMes").textContent = Object.keys(t).length ? Object.entries(t).map(([m, v]) => fmt(v, m)).join(" + ") : fmt(0);
+  misGastos = data;
+  const revisar = data.filter((g) => g.estado === "observado" || g.estado === "rechazado");
+  if (revisar.length) $("avisos").innerHTML = `<div class="card" style="background:#ede7f6;margin-top:16px"><b>Administración te pide revisar ${revisar.length === 1 ? "1 gasto" : revisar.length + " gastos"}</b>
+    ${revisar.map((g) => `<div class="item" style="border-color:#d1c4e9;grid-template-columns:minmax(0,1fr) auto"><div>${esc(g.comercio || "Gasto")} · ${esc(fmt(g.monto, g.moneda))}<small>${esc(fechaLinda(g.fecha))} · ${badge(g.estado)}</small>${g.motivo ? `<small style="color:#5e35b1">Motivo: ${esc(g.motivo)}</small>` : ""}</div><button class="btn sm pri" data-ed="${esc(g.id)}" type="button">Corregir</button></div>`).join("")}</div>`;
+  $("avisos").onclick = (e) => { const b = e.target.closest("[data-ed]"); if (b) corregir(b.dataset.ed); };
   if (!data.length) { $("lista").innerHTML = '<p class="mut">Todavía no cargaste gastos. Tocá "Escanear ticket" y sacale una foto al comprobante.</p>'; return; }
   const urls = {}; const paths = data.filter((g) => g.foto_path).map((g) => g.foto_path);
   if (paths.length) { const { data: s } = await sb.storage.from("tickets").createSignedUrls(paths, 3600); (s || []).forEach((x) => x.signedUrl && (urls[x.path] = x.signedUrl)); }
   $("lista").innerHTML = data.map((g) => `<div class="item">${g.foto_path && urls[g.foto_path] ? `<img class="thumb" src="${esc(urls[g.foto_path])}" data-z="${esc(urls[g.foto_path])}" alt="Ticket">` : '<span class="nt"></span>'}
-    <div>${esc(g.comercio || "Gasto")}<small>${esc(fechaLinda(g.fecha))} · ${esc(g.categoria)}${g.empresa_id !== perfil.empresa_id ? " · " + esc(empresas.find((x) => x.id === g.empresa_id)?.nombre || "") : ""}</small>${g.estado === "rechazado" && g.motivo ? `<small style="color:#c0260a">Motivo: ${esc(g.motivo)}</small>` : ""}</div>
-    <div class="r"><div class="num">${esc(fmt(g.monto, g.moneda))}</div>${badge(g.estado)}${g.estado === "pendiente" ? `<div><button class="btn sm" style="min-height:30px;margin-top:4px" data-del="${esc(g.id)}" data-p="${esc(g.foto_path || "")}">Borrar</button></div>` : ""}</div></div>`).join("");
+    <div>${esc(g.comercio || "Gasto")}<small>${esc(fechaLinda(g.fecha))} · ${esc(g.categoria)}${g.empresa_id !== perfil.empresa_id ? " · " + esc(empresas.find((x) => x.id === g.empresa_id)?.nombre || "") : ""}</small>${(g.estado === "rechazado" || g.estado === "observado") && g.motivo ? `<small style="color:#c0260a">Motivo: ${esc(g.motivo)}</small>` : ""}</div>
+    <div class="r"><div class="num">${esc(fmt(g.monto, g.moneda))}</div>${badge(g.estado)}${g.estado === "observado" || g.estado === "rechazado" ? `<div><button class="btn sm" style="min-height:30px;margin-top:4px" data-ed="${esc(g.id)}">Corregir</button></div>` : ""}${g.estado === "pendiente" ? `<div><button class="btn sm" style="min-height:30px;margin-top:4px" data-del="${esc(g.id)}" data-p="${esc(g.foto_path || "")}">Borrar</button></div>` : ""}</div></div>`).join("");
   $("lista").onclick = async (e) => {
     const z = e.target.closest("[data-z]"); if (z) return zoom(z.dataset.z);
+    const ce = e.target.closest("[data-ed]"); if (ce) return corregir(ce.dataset.ed);
     const d = e.target.closest("[data-del]"); if (!d) return;
     if (d.dataset.ok !== "1") { d.dataset.ok = "1"; d.textContent = "¿Seguro?"; return; }
     const { error } = await sb.from("gastos").delete().eq("id", d.dataset.del);
@@ -93,6 +102,15 @@ async function inicio() {
     if (d.dataset.p) sb.storage.from("tickets").remove([d.dataset.p]);
     toast("Gasto borrado."); inicio();
   };
+}
+
+let misGastos = [];
+/* Corregir un gasto que administración observó o rechazó */
+async function corregir(id) {
+  const g = misGastos.find((x) => x.id === id); if (!g) return;
+  editando = g; foto = null; let url = "";
+  if (g.foto_path) { const { data } = await sb.storage.from("tickets").createSignedUrl(g.foto_path, 3600); url = data?.signedUrl || ""; }
+  formulario(g, g.motivo ? "Motivo de administración: " + g.motivo : "Revisá los datos y reenvialo.", url);
 }
 
 /* ---- foto tipo escáner: achica, pasa a grises y sube el contraste ---- */
@@ -139,6 +157,7 @@ async function nuevaFoto(f) {
     try { const r = e && e.context; if (r && typeof r.status === "number") { det = "código " + r.status; try { const j = await r.clone().json(); if (j && (j.error || j.msg || j.message)) det += ": " + (j.error || j.msg || j.message); } catch {} } else if (e && e.message) det = e.message; } catch {}
     aviso = "No pude leer el ticket automáticamente. Completá los datos a mano." + (det ? " (Detalle para soporte: " + det + ")" : "");
   }
+  if (editando) { const base = { ...editando }; for (const k of ["fecha", "comercio", "cuit", "tipo_comprobante", "categoria", "monto", "moneda"]) if (datos[k]) base[k] = datos[k]; datos = base; }
   formulario(datos, aviso, url);
 }
 $("cam").onchange = (e) => { nuevaFoto(e.target.files[0]); e.target.value = ""; };
@@ -156,8 +175,10 @@ function formulario(d, aviso = "", url = "") {
    <div class="grid2"><div><label for="fTipo">Comprobante</label><input id="fTipo" value="${esc(d.tipo_comprobante || "")}" placeholder="Factura B, Ticket…"></div>
    <div><label for="fCuit">CUIT del comercio</label><input id="fCuit" inputmode="numeric" value="${esc(d.cuit || "")}"></div></div>
    <label for="fNota">Nota (opcional)</label><textarea id="fNota" placeholder="Ej: almuerzo con cliente, viaje a Rosario">${esc(d.nota || "")}</textarea>
-   <div style="display:flex;gap:8px;margin-top:16px"><button class="btn pri" id="fOk" style="flex:1">Guardar gasto</button><button class="btn" id="fNo">Cancelar</button></div><p class="err" id="fErr"></p>`;
-  $("fNo").onclick = () => { foto = null; inicio(); };
+   ${editando ? '<div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap"><button class="btn sm" id="fCam" type="button">Sacar otra foto</button><button class="btn sm" id="fGal" type="button">Subir otra foto o PDF</button></div>' : ""}
+   <div style="display:flex;gap:8px;margin-top:16px"><button class="btn pri" id="fOk" style="flex:1">${editando ? "Reenviar a administración" : "Guardar gasto"}</button><button class="btn" id="fNo">Cancelar</button></div><p class="err" id="fErr"></p>`;
+  $("fNo").onclick = () => { foto = null; editando = null; inicio(); };
+  if (editando) { $("fCam").onclick = () => $("cam").click(); $("fGal").onclick = () => $("gal").click(); }
   $("fOk").onclick = guardar;
 }
 
@@ -172,13 +193,19 @@ async function guardar() {
     const { error } = await sb.storage.from("tickets").upload(foto_path, foto, { contentType: "image/jpeg" });
     if (error) { $("fOk").disabled = false; $("fOk").textContent = "Guardar gasto"; return ($("fErr").textContent = "No se pudo subir la foto. Revisá tu conexión y probá de nuevo."); }
   }
-  const { error } = await sb.from("gastos").insert({
-    usuario_id: ses.user.id, empresa_id: Number($("fEmp").value) || perfil.empresa_id, fecha: $("fFecha").value || hoy(), monto,
+  const datos = {
+    empresa_id: Number($("fEmp").value) || perfil.empresa_id, fecha: $("fFecha").value || hoy(), monto,
     comercio: $("fCom").value.trim(), categoria: $("fCat").value, moneda: $("fMon").value,
-    tipo_comprobante: $("fTipo").value.trim(), cuit: $("fCuit").value.trim(), nota: $("fNota").value.trim(), foto_path,
-  });
+    tipo_comprobante: $("fTipo").value.trim(), cuit: $("fCuit").value.trim(), nota: $("fNota").value.trim(),
+  };
+  const ed = editando;
+  const { error } = ed
+    ? await sb.from("gastos").update({ ...datos, foto_path: foto_path || ed.foto_path }).eq("id", ed.id)
+    : await sb.from("gastos").insert({ ...datos, usuario_id: ses.user.id, foto_path });
   if (error) { if (foto_path) sb.storage.from("tickets").remove([foto_path]); $("fOk").disabled = false; $("fOk").textContent = "Guardar gasto"; return ($("fErr").textContent = "No se pudo guardar: " + error.message); }
-  foto = null; toast("¡Gasto enviado a la central!"); inicio();
+  if (ed && foto_path && ed.foto_path) sb.storage.from("tickets").remove([ed.foto_path]);
+  foto = null; editando = null;
+  toast(ed ? "¡Gasto reenviado a administración!" : "¡Gasto enviado a la central!"); inicio();
 }
 
 $("salir").onclick = async () => { await sb.auth.signOut(); location.reload(); };

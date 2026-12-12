@@ -50,6 +50,7 @@ td input[type=checkbox]{width:20px;height:20px;min-height:0}
 $("gs").innerHTML = GASTI_SVG;
 const main = $("main");
 let ses = null, yo = null, empresas = [], perfiles = [], gastos = [], urls = {}, tab = "gastos", sel = new Set();
+const gastosTodos = () => gastos;
 const F = { mes: mesActual(), empresa: "", empleado: "", estado: "" };
 const nomEmp = (id) => empresas.find((e) => e.id === id)?.nombre || "Sin empresa";
 const nomPer = (id) => { const p = perfiles.find((x) => x.id === id); return p ? p.nombre || p.email : "?"; };
@@ -122,7 +123,7 @@ function resultados() {
     <td>${esc(fechaLinda(g.fecha))}</td><td>${esc(nomPer(g.usuario_id))}${carPer(g.usuario_id) ? `<div class="mut">${esc(carPer(g.usuario_id))}</div>` : ""}</td><td>${esc(nomEmp(g.empresa_id))}</td>
     <td>${esc(g.comercio || "")}${g.nota ? `<div class="mut">${esc(g.nota)}</div>` : ""}${g.cuit ? `<div class="mut">CUIT ${esc(g.cuit)}</div>` : ""}</td><td>${esc(g.categoria)}</td>
     <td class="num">${esc(fmt(g.monto, g.moneda))}</td><td>${badge(g.estado)}${g.motivo ? `<div class="mut">${esc(g.motivo)}</div>` : ""}</td>
-    <td class="wide"><div class="acc">${g.estado !== "aprobado" ? '<button class="btn sm" data-a="aprobado">Aprobar</button>' : ""}${g.estado !== "rechazado" ? '<button class="btn sm" data-a="rechazar">Rechazar</button>' : ""}${g.estado !== "pendiente" ? '<button class="btn sm" data-a="pendiente">Deshacer</button>' : ""}</div></td></tr>`).join("")}
+    <td class="wide"><div class="acc">${g.estado !== "aprobado" ? '<button class="btn sm" data-a="aprobado">Aprobar</button>' : ""}${g.estado !== "observado" && g.estado !== "aprobado" ? '<button class="btn sm" data-a="observar">Falta ticket</button>' : ""}${g.estado !== "rechazado" ? '<button class="btn sm" data-a="rechazar">Rechazar</button>' : ""}${g.estado !== "pendiente" ? '<button class="btn sm" data-a="pendiente">Deshacer</button>' : ""}</div></td></tr>`).join("")}
    </tbody></table></div>` : '<p class="mut">No hay comprobantes con estos filtros.</p>'}`;
   const tb = $("res").querySelector("tbody"); if (!tb) return;
   const upd = () => { $("apSel").disabled = !sel.size; $("apSel").textContent = sel.size ? `Aprobar seleccionados (${sel.size})` : "Aprobar seleccionados"; };
@@ -133,12 +134,14 @@ function resultados() {
     const tr = e.target.closest("tr"); const id = tr?.dataset.id;
     if (e.target.classList.contains("ck")) { e.target.checked ? sel.add(id) : sel.delete(id); return upd(); }
     const a = e.target.dataset.a; if (!a) return;
-    if (a === "rechazar") {
-      if (tr.querySelector(".rech")) return;
-      const d = document.createElement("div"); d.className = "rech"; d.innerHTML = '<input placeholder="Motivo (ej: falta factura A)" aria-label="Motivo del rechazo"><button class="btn sm pri">Rechazar</button>';
-      e.target.closest(".acc").after(d); const inp = d.querySelector("input"); inp.focus();
-      d.querySelector("button").onclick = () => cambiar([id], "rechazado", inp.value.trim());
-      inp.onkeydown = (k) => { if (k.key === "Enter") cambiar([id], "rechazado", inp.value.trim()); };
+    if (a === "rechazar" || a === "observar") {
+      tr.querySelector(".rech")?.remove();
+      const obs = a === "observar", est = obs ? "observado" : "rechazado";
+      const d = document.createElement("div"); d.className = "rech";
+      d.innerHTML = `<input placeholder="${obs ? "Qué tiene que corregir" : "Motivo (ej: no corresponde a la empresa)"}" aria-label="Motivo"><button class="btn sm pri">${obs ? "Pedir corrección" : "Rechazar"}</button>`;
+      e.target.closest(".acc").after(d); const inp = d.querySelector("input"); if (obs) inp.value = "Falta el ticket"; inp.focus(); inp.select();
+      d.querySelector("button").onclick = () => cambiar([id], est, inp.value.trim());
+      inp.onkeydown = (k) => { if (k.key === "Enter") cambiar([id], est, inp.value.trim()); };
       return;
     }
     cambiar([id], a);
@@ -146,9 +149,9 @@ function resultados() {
 }
 async function cambiar(ids, estado, motivo = null) {
   if (!ids.length) return;
-  const { error } = await sb.from("gastos").update({ estado, motivo: estado === "rechazado" ? motivo || null : null, revisado_por: estado === "pendiente" ? null : ses.user.id, revisado_en: estado === "pendiente" ? null : new Date().toISOString() }).in("id", ids);
+  const { error } = await sb.from("gastos").update({ estado, motivo: estado === "rechazado" || estado === "observado" ? motivo || (estado === "observado" ? "Falta el ticket" : null) : null, revisado_por: estado === "pendiente" ? null : ses.user.id, revisado_en: estado === "pendiente" ? null : new Date().toISOString() }).in("id", ids);
   if (error) return toast("No se pudo actualizar: " + error.message);
-  toast(estado === "aprobado" ? "Aprobado." : estado === "rechazado" ? "Rechazado." : "Vuelto a pendiente.");
+  toast(estado === "aprobado" ? "Aprobado." : estado === "rechazado" ? "Rechazado. El empleado lo va a ver en su app." : estado === "observado" ? "Pedido de corrección enviado al empleado." : "Vuelto a pendiente.");
   await cargarGastos(); resultados();
 }
 
@@ -157,7 +160,9 @@ const COL_COLORES = ["FFD54F", "4FC3F7", "AED581", "FFB74D", "BA68C8", "4DB6AC",
 const EMP_COLORES = [["2E7D32", "E8F5E9"], ["1565C0", "E3F2FD"], ["E65100", "FFF3E0"], ["6A1B9A", "F3E5F5"], ["00838F", "E0F7FA"], ["AD1457", "FCE4EC"], ["5D4037", "EFEBE9"], ["455A64", "ECEFF1"]];
 const colorEmp = (id) => { const i = empresas.findIndex((e) => e.id === Number(id)); return i < 0 ? null : EMP_COLORES[i % EMP_COLORES.length]; };
 /* Arma las hojas del Excel: Resumen, Todos los gastos y una pestaña por empresa */
+let soloApr = false;
 function armarHojas() {
+  const gastos = soloApr ? gastosTodos().filter((g) => g.estado === "aprobado") : gastosTodos();
   const fila = (g) => [g.fecha, nomEmp(g.empresa_id), nomPer(g.usuario_id), carPer(g.usuario_id), g.comercio || "", g.cuit || "", g.tipo_comprobante || "", g.categoria, g.nota || "", g.moneda, Number(g.monto), ESTADOS[g.estado], g.motivo || "", g.foto_path ? "Sí" : "No"];
   const cab = ["Fecha", "Empresa", "Empleado", "Cargo", "Comercio", "CUIT", "Comprobante", "Categoría", "Nota", "Moneda", "Monto", "Estado", "Motivo rechazo", "Foto"];
   const anchos = [11, 20, 22, 20, 26, 14, 13, 18, 28, 8, 14, 11, 22, 6];
@@ -181,7 +186,7 @@ function armarHojas() {
   });
   return hojas;
 }
-const nombreArchivo = () => `gastos-${F.mes}${F.empresa ? "-" + nomEmp(+F.empresa).toLowerCase().replace(/\s+/g, "-") : ""}.xlsx`;
+const nombreArchivo = () => `gastos-${F.mes}${soloApr ? "-aprobados" : ""}${F.empresa ? "-" + nomEmp(+F.empresa).toLowerCase().replace(/\s+/g, "-") : ""}.xlsx`;
 async function libro() {
   const wb = new window.ExcelJS.Workbook();
   armarHojas().forEach((s) => {
@@ -213,7 +218,7 @@ async function libro() {
 /* Vista previa antes de bajar o enviar */
 function excel() {
   if (!window.ExcelJS) return toast("No se pudo cargar el generador de Excel. Revisá tu conexión.");
-  const hojas = armarHojas(); let i = 0; const blobP = libro();
+  let hojas = armarHojas(), i = 0, blobP = libro();
   const ov = document.createElement("div"); ov.className = "prevx";
   const pinta = () => {
     const s = hojas[i];
@@ -223,8 +228,9 @@ function excel() {
     ov.innerHTML = `<div class="prevbox"><div class="prevtop"><h2 style="font-size:24px;flex:1">Vista previa · ${esc(nombreArchivo())}</h2><button class="btn sm" data-x="cerrar" type="button">Cerrar</button></div>
      <div class="prevtabs">${hojas.map((h, k) => { const ec = h.empresa ? colorEmp(h.empresa) : null; return `<button type="button" data-h="${k}" class="${k === i ? "on" : ""}" style="${ec ? (k === i ? `background:#${ec[0]};border-color:#${ec[0]};color:#fff` : `border-top:4px solid #${ec[0]}`) : ""}">${esc(h.nombre)}${h.vacia ? " (vacía)" : ""}</button>`; }).join("")}</div>
      <div class="scroll prevtab">${s.vacia ? '<p class="mut" style="padding:12px">Sin gastos de esta empresa con los filtros elegidos.</p>' : `<table>${cuerpo}</table>`}</div>
-     <div class="prevbot"><button class="btn pri" data-x="bajar" type="button">Descargar Excel</button>${navigator.canShare ? '<button class="btn dark" data-x="compartir" type="button">Enviar (WhatsApp, mail…)</button>' : ""}<span class="mut">El archivo trae ${hojas.length} pestañas: ${esc(hojas.map((h) => h.nombre).join(", "))}.</span></div></div>`;
+     <div class="prevbot"><label style="display:flex;gap:6px;align-items:center;font-weight:600"><input type="checkbox" id="soloApr"${soloApr ? " checked" : ""}> Solo aprobados</label><button class="btn pri" data-x="bajar" type="button">Descargar Excel</button>${navigator.canShare ? '<button class="btn dark" data-x="compartir" type="button">Enviar (WhatsApp, mail…)</button>' : ""}<span class="mut">El archivo trae ${hojas.length} pestañas: ${esc(hojas.map((h) => h.nombre).join(", "))}.</span></div></div>`;
   };
+  ov.onchange = (e) => { if (e.target.id === "soloApr") { soloApr = e.target.checked; hojas = armarHojas(); i = Math.min(i, hojas.length - 1); blobP = libro(); pinta(); } };
   ov.onclick = async (e) => {
     if (e.target === ov) return ov.remove();
     const h = e.target.closest("[data-h]"); if (h) { i = +h.dataset.h; return pinta(); }
