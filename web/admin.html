@@ -24,6 +24,15 @@
 .selbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}
 td input[type=checkbox]{width:20px;height:20px;min-height:0}
 .rech{display:flex;gap:6px;margin-top:6px}.rech input{min-height:36px;font-size:14px}
+.prevx{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:30;display:flex;justify-content:center;align-items:flex-start;padding:20px 10px;overflow:auto}
+.prevbox{background:#fff;border-radius:16px;width:min(1200px,100%);padding:16px;display:flex;flex-direction:column;gap:10px;max-height:calc(100vh - 40px)}
+.prevtop,.prevbot{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.prevtabs{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px}
+.prevtabs button{flex:none;font:600 14px "Instrument Sans";min-height:38px;padding:0 14px;border-radius:10px 10px 0 0;border:1px solid var(--line);border-bottom:0;background:var(--card);cursor:pointer}
+.prevtabs button.on{background:var(--red);color:#fff;border-color:var(--red)}
+.prevtab{flex:1;min-height:200px;overflow:auto;border:1px solid var(--line);border-radius:0 10px 10px 10px}
+.prevtab table{font-size:13px}.prevtab th{background:var(--card);position:sticky;top:0}.prevtab td,.prevtab th{white-space:nowrap}
+.prevtab tr.tot td{font-weight:700;border-top:2px solid #111}
 @media(max-width:860px){.filt{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.cols{grid-template-columns:1fr}.kpis{grid-template-columns:1fr 1fr}.kpi.main{grid-column:1/-1}}
 @media(max-width:600px){table.stack thead{display:none}table.stack tr{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;padding:10px 0;border-bottom:1px solid var(--line)}table.stack td{border:0;padding:2px 0}table.stack td.wide{grid-column:1/-1}}
 </style>
@@ -86,7 +95,7 @@ async function vistaGastos() {
    <div><label for="qEmp">Empresa</label><select id="qEmp"><option value="">Todas</option>${empresas.map((e) => `<option value="${e.id}"${String(e.id) === F.empresa ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div>
    <div><label for="qPer">Empleado</label><select id="qPer"><option value="">Todos</option>${perfiles.filter((p) => !F.empresa || String(p.empresa_id) === F.empresa).map((p) => `<option value="${esc(p.id)}"${p.id === F.empleado ? " selected" : ""}>${esc(p.nombre || p.email)}</option>`).join("")}</select></div>
    <div><label for="qEst">Estado</label><select id="qEst"><option value="">Todos</option>${Object.entries(ESTADOS).map(([k, v]) => `<option value="${k}"${k === F.estado ? " selected" : ""}>${v}</option>`).join("")}</select></div>
-   <button class="btn dark" id="xls" type="button">Excel para la contadora</button></div>
+   <button class="btn dark" id="xls" type="button">Ver Excel para la contadora</button></div>
    <div id="res"><p class="mut" style="margin-top:16px">Cargando…</p></div>`;
   const cambio = () => { F.mes = $("qMes").value || mesActual(); F.empresa = $("qEmp").value; F.empleado = $("qPer").value; F.estado = $("qEst").value; vistaGastos(); };
   ["qMes", "qEmp", "qPer", "qEst"].forEach((i) => ($(i).onchange = cambio));
@@ -142,14 +151,13 @@ async function cambiar(ids, estado, motivo = null) {
   await cargarGastos(); resultados();
 }
 
-function excel() {
-  if (!window.XLSX) return toast("No se pudo cargar el generador de Excel. Revisá tu conexión.");
-  const X = window.XLSX, wb = X.utils.book_new();
+/* Arma las hojas del Excel: Resumen, Todos los gastos y una pestaña por empresa */
+function armarHojas() {
   const fila = (g) => [g.fecha, nomEmp(g.empresa_id), nomPer(g.usuario_id), carPer(g.usuario_id), g.comercio || "", g.cuit || "", g.tipo_comprobante || "", g.categoria, g.nota || "", g.moneda, Number(g.monto), ESTADOS[g.estado], g.motivo || "", g.foto_path ? "Sí" : "No"];
   const cab = ["Fecha", "Empresa", "Empleado", "Cargo", "Comercio", "CUIT", "Comprobante", "Categoría", "Nota", "Moneda", "Monto", "Estado", "Motivo rechazo", "Foto"];
-  const anchos = [11, 20, 22, 20, 26, 14, 13, 18, 28, 8, 14, 11, 22, 6].map((w) => ({ wch: w }));
+  const anchos = [11, 20, 22, 20, 26, 14, 13, 18, 28, 8, 14, 11, 22, 6];
+  const totalFilas = (l) => { const t = {}; l.filter((g) => g.estado !== "rechazado").forEach((g) => (t[g.moneda] = (t[g.moneda] || 0) + Number(g.monto))); return Object.entries(t).map(([m, v]) => ["", "", "", "", "", "", "", "", "TOTAL (sin rechazados)", m, v, "", "", ""]); };
   const vivos = gastos.filter((g) => g.estado !== "rechazado");
-  // Resumen
   const res = [["Rendición de gastos " + F.mes], ["Generado el " + fechaLinda(hoy())], [], ["Empresa", "Empleado", "Cargo", "Comprobantes", "Moneda", "Total", "Aprobado", "Pendiente"]];
   const grupos = {}; vivos.forEach((g) => { const k = g.empresa_id + "|" + g.usuario_id + "|" + g.moneda; (grupos[k] = grupos[k] || []).push(g); });
   Object.entries(grupos).sort(([a], [b]) => (nomEmp(+a.split("|")[0]) + nomPer(a.split("|")[1])).localeCompare(nomEmp(+b.split("|")[0]) + nomPer(b.split("|")[1]))).forEach(([k, l]) => {
@@ -159,12 +167,50 @@ function excel() {
   res.push([]); res.push(["Totales por empresa"]);
   const pe = {}; vivos.forEach((g) => { const k = g.empresa_id + "|" + g.moneda; pe[k] = (pe[k] || 0) + Number(g.monto); });
   Object.entries(pe).forEach(([k, v]) => { const [e, m] = k.split("|"); res.push([nomEmp(+e), "", "", "", m, v]); });
-  const s1 = X.utils.aoa_to_sheet(res); s1["!cols"] = [{ wch: 24 }, { wch: 24 }, { wch: 20 }, { wch: 13 }, { wch: 8 }, { wch: 14 }, { wch: 14 }, { wch: 14 }];
-  X.utils.book_append_sheet(wb, s1, "Resumen");
-  const s2 = X.utils.aoa_to_sheet([cab, ...gastos.map(fila)]); s2["!cols"] = anchos; X.utils.book_append_sheet(wb, s2, "Todos los gastos");
-  empresas.forEach((e) => { const l = gastos.filter((g) => g.empresa_id === e.id); if (!l.length) return; const s = X.utils.aoa_to_sheet([cab, ...l.map(fila)]); s["!cols"] = anchos; X.utils.book_append_sheet(wb, s, e.nombre.slice(0, 31)); });
-  X.writeFile(wb, `gastos-${F.mes}${F.empresa ? "-" + nomEmp(+F.empresa).toLowerCase().replace(/\s+/g, "-") : ""}.xlsx`);
+  const hojas = [{ nombre: "Resumen", filas: res, anchos: [24, 24, 20, 13, 8, 14, 14, 14], cab: 3, plata: [5, 6, 7] }];
+  hojas.push({ nombre: "Todos los gastos", filas: [cab, ...gastos.map(fila), ...totalFilas(gastos)], anchos, cab: 0, plata: [10] });
+  empresas.filter((e) => !F.empresa || String(e.id) === F.empresa).forEach((e) => {
+    const l = gastos.filter((g) => g.empresa_id === e.id);
+    hojas.push({ nombre: e.nombre.slice(0, 31), filas: [cab, ...l.map(fila), ...totalFilas(l)], anchos, cab: 0, plata: [10], vacia: !l.length });
+  });
+  return hojas;
 }
+const nombreArchivo = () => `gastos-${F.mes}${F.empresa ? "-" + nomEmp(+F.empresa).toLowerCase().replace(/\s+/g, "-") : ""}.xlsx`;
+function libro() {
+  const X = window.XLSX, wb = X.utils.book_new();
+  armarHojas().forEach((s) => { const ws = X.utils.aoa_to_sheet(s.filas.length > 1 || s.nombre === "Resumen" ? s.filas : [...s.filas, ["Sin gastos este mes"]]); ws["!cols"] = s.anchos.map((w) => ({ wch: w })); X.utils.book_append_sheet(wb, ws, s.nombre); });
+  return wb;
+}
+/* Vista previa antes de bajar o enviar */
+function excel() {
+  if (!window.XLSX) return toast("No se pudo cargar el generador de Excel. Revisá tu conexión.");
+  const hojas = armarHojas(); let i = 0;
+  const ov = document.createElement("div"); ov.className = "prevx";
+  const pinta = () => {
+    const s = hojas[i];
+    const celda = (v, c, r) => typeof v === "number" && s.plata.includes(c) && r > s.cab ? `<td class="num">${esc(fmt(v))}</td>` : `<td${typeof v === "number" ? ' class="num"' : ""}>${esc(v ?? "")}</td>`;
+    const cuerpo = s.filas.map((f, r) => r === s.cab ? `<tr>${f.map((v) => `<th>${esc(v)}</th>`).join("")}</tr>` : `<tr${String(f[8] || "").startsWith("TOTAL") ? ' class="tot"' : ""}>${f.map((v, c) => celda(v, c, r)).join("")}</tr>`).join("");
+    ov.innerHTML = `<div class="prevbox"><div class="prevtop"><h2 style="font-size:24px;flex:1">Vista previa · ${esc(nombreArchivo())}</h2><button class="btn sm" data-x="cerrar" type="button">Cerrar</button></div>
+     <div class="prevtabs">${hojas.map((h, k) => `<button type="button" data-h="${k}" class="${k === i ? "on" : ""}">${esc(h.nombre)}${h.vacia ? " (vacía)" : ""}</button>`).join("")}</div>
+     <div class="scroll prevtab">${s.vacia ? '<p class="mut" style="padding:12px">Sin gastos de esta empresa con los filtros elegidos.</p>' : `<table>${cuerpo}</table>`}</div>
+     <div class="prevbot"><button class="btn pri" data-x="bajar" type="button">Descargar Excel</button>${navigator.canShare ? '<button class="btn dark" data-x="compartir" type="button">Enviar (WhatsApp, mail…)</button>' : ""}<span class="mut">El archivo trae ${hojas.length} pestañas: ${esc(hojas.map((h) => h.nombre).join(", "))}.</span></div></div>`;
+  };
+  ov.onclick = async (e) => {
+    if (e.target === ov) return ov.remove();
+    const h = e.target.closest("[data-h]"); if (h) { i = +h.dataset.h; return pinta(); }
+    const x = e.target.closest("[data-x]")?.dataset.x; if (!x) return;
+    if (x === "cerrar") return ov.remove();
+    if (x === "bajar") return window.XLSX.writeFile(libro(), nombreArchivo());
+    if (x === "compartir") {
+      const buf = window.XLSX.write(libro(), { type: "array", bookType: "xlsx" });
+      const file = new File([buf], nombreArchivo(), { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+      if (!navigator.canShare({ files: [file] })) { toast("Este navegador no permite enviar archivos. Descargalo y adjuntalo."); return; }
+      try { await navigator.share({ files: [file], title: nombreArchivo(), text: "Rendición de gastos " + F.mes }); } catch (err) { if (err && err.name !== "AbortError") toast("No se pudo enviar. Descargalo y adjuntalo."); }
+    }
+  };
+  pinta(); document.body.appendChild(ov);
+}
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") document.querySelector(".prevx")?.remove(); });
 
 /* ---------------------------- EMPLEADOS ---------------------------- */
 let autorizados = [];
