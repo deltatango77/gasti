@@ -1,0 +1,251 @@
+/* Gasti · Proveedores: facturas a pagar, vencimientos, pagos y saldos */
+{
+$("gs").innerHTML = GASTI_SVG;
+const main = $("main");
+let ses = null, yo = null, empresas = [], provs = [], facts = [], urls = {}, tab = "facturas";
+const F = { empresa: "", estado: "abiertas" };
+const ESTF = { pendiente: "Pendiente", aprobada: "Aprobada", rechazada: "Rechazada", pagada: "Pagada" };
+const BADGE = { pendiente: "b-pendiente", aprobada: "b-observado", rechazada: "b-rechazado", pagada: "b-aprobado" };
+const bdg = (e) => `<span class="badge ${BADGE[e]}">${esc(ESTF[e] || e)}</span>`;
+const nomEmp = (id) => empresas.find((e) => e.id === Number(id))?.nombre || "";
+const nomProv = (id) => provs.find((p) => p.id === Number(id))?.nombre || "";
+const esAdmin = () => yo?.rol === "admin";
+const puedePagar = (emp) => esAdmin() || (yo?.rol === "gerente" && (yo.empresas_ver || []).includes(Number(emp)));
+const misEmpresas = () => (yo?.rol === "gerente" || yo?.rol === "contadora") && (yo.empresas_ver || []).length ? empresas.filter((e) => yo.empresas_ver.includes(e.id)) : empresas;
+const saldo = (f) => Math.max(0, Number(f.monto) - Number(f.pagado || 0));
+const numero = (v) => { let t = String(v || "").trim().replace(/[^\d.,]/g, ""); if (t.includes(",")) t = t.replace(/\./g, "").replace(",", "."); else if (/^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, ""); return Number(t) || 0; };
+const sumaPorMon = (l, f) => { const t = {}; l.forEach((x) => (t[x.moneda] = (t[x.moneda] || 0) + f(x))); return Object.keys(t).length ? Object.entries(t).map(([m, v]) => fmt(v, m)).join(" + ") : fmt(0); };
+const diasA = (d) => Math.round((new Date(d + "T12:00:00") - new Date(hoy() + "T12:00:00")) / 864e5);
+const masDias = (d, n) => { const x = new Date(d + "T12:00:00"); x.setDate(x.getDate() + n); return x.toISOString().slice(0, 10); };
+
+async function iniciar() {
+  if (!sb) { main.innerHTML = '<div class="card"><p>Falta configurar config.js.</p></div>'; return; }
+  const { data } = await sb.auth.getSession(); ses = data.session;
+  if (!ses) return montarLogin(main, (s) => { ses = s; iniciar(); });
+  $("salir").classList.remove("hide");
+  if (necesitaClave(ses)) return crearClave(main, async () => { const r = await sb.auth.getSession(); ses = r.data.session; iniciar(); });
+  const { data: p } = await sb.from("perfiles").select("*").eq("id", ses.user.id).maybeSingle(); yo = p;
+  if (!yo || !["admin", "gerente", "contadora"].includes(yo.rol)) { main.innerHTML = '<div class="card"><h2>Sin permiso</h2><p>Proveedores lo ven el administrador, los gerentes y la contadora.</p></div>'; return; }
+  const e = await sb.from("empresas").select("*").order("id"); empresas = e.data || [];
+  await cargar(); render();
+}
+async function cargar() {
+  const [p, f] = await Promise.all([sb.from("proveedores").select("*").order("nombre"), sb.from("facturas_prov").select("*").order("vencimiento", { ascending: true, nullsFirst: false }).limit(5000)]);
+  if (p.error || f.error) { main.innerHTML = '<div class="card"><h2>Falta un paso</h2><p>Hay que correr el SQL de proveedores en Supabase.</p></div>'; throw new Error("sin tablas"); }
+  provs = p.data || []; facts = f.data || [];
+  const paths = facts.filter((x) => x.foto_path && !urls[x.foto_path]).map((x) => x.foto_path);
+  for (let i = 0; i < paths.length; i += 100) { const { data: s } = await sb.storage.from("tickets").createSignedUrls(paths.slice(i, i + 100), 7200); (s || []).forEach((x) => x.signedUrl && (urls[x.path] = x.signedUrl)); }
+}
+function render() {
+  const b = (t, n) => `<button data-t="${t}" class="${tab === t ? "on" : ""}">${n}</button>`;
+  main.innerHTML = `<div class="tabs">${b("facturas", "Facturas a pagar")}${b("proveedores", "Proveedores")}</div><div id="tab"></div>`;
+  main.querySelector(".tabs").onclick = (e) => { const t = e.target.dataset.t; if (t) { tab = t; render(); } };
+  tab === "facturas" ? vistaFacturas() : vistaProveedores();
+}
+
+/* ------------------------------ FACTURAS ------------------------------ */
+function filtradas() {
+  return facts.filter((f) => (!F.empresa || String(f.empresa_id) === F.empresa) && (F.estado === "todas" || (F.estado === "abiertas" ? ["pendiente", "aprobada"].includes(f.estado) : f.estado === F.estado)));
+}
+function vistaFacturas() {
+  const T = $("tab"), cargar = misEmpresas().some((e) => puedePagar(e.id));
+  const abiertas = facts.filter((f) => ["pendiente", "aprobada"].includes(f.estado) && (!F.empresa || String(f.empresa_id) === F.empresa));
+  const vencidas = abiertas.filter((f) => f.vencimiento && diasA(f.vencimiento) < 0), semana = abiertas.filter((f) => f.vencimiento && diasA(f.vencimiento) >= 0 && diasA(f.vencimiento) <= 7);
+  const l = filtradas();
+  T.innerHTML = `${cargar ? `<div class="hero" style="margin-bottom:12px"><button class="btn pri" id="bCam" type="button">📷 Escanear factura</button><button class="btn" id="bGal" type="button">Subir PDF o foto</button></div><div style="margin-bottom:14px"><button class="btn sm" id="bMan" type="button">Cargar factura a mano</button></div>` : ""}
+   <div class="kpis"><div class="kpi main">A pagar<b>${esc(sumaPorMon(abiertas, saldo))}</b></div><div class="kpi">Vencido<b style="color:${vencidas.length ? "#c0260a" : "inherit"}">${esc(sumaPorMon(vencidas, saldo))}</b></div><div class="kpi">Vence en 7 días<b>${esc(sumaPorMon(semana, saldo))}</b></div></div>
+   <div class="filt card" style="grid-template-columns:repeat(2,minmax(0,1fr)) auto">
+    <div><label for="qEmp">Empresa</label><select id="qEmp"><option value="">Todas</option>${misEmpresas().map((e) => `<option value="${e.id}"${String(e.id) === F.empresa ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div>
+    <div><label for="qEst">Mostrar</label><select id="qEst">${Object.entries({ abiertas: "A pagar (pendientes y aprobadas)", pendiente: "Pendientes de aprobar", aprobada: "Aprobadas", pagada: "Pagadas", rechazada: "Rechazadas", todas: "Todas" }).map(([k, v]) => `<option value="${k}"${k === F.estado ? " selected" : ""}>${v}</option>`).join("")}</select></div>
+    <button class="btn dark" id="xls" type="button">Excel para la contadora</button></div>
+   <h2 style="font-size:22px;margin:16px 0 6px">Facturas (${l.length})</h2>
+   ${l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Factura</th><th>Vence</th><th>Proveedor</th><th>Empresa</th><th>Comprobante</th><th class="num">Total</th><th class="num">Saldo</th><th>Estado</th><th></th></tr></thead><tbody>
+   ${l.map((f) => { const d = f.vencimiento ? diasA(f.vencimiento) : null, abierta = ["pendiente", "aprobada"].includes(f.estado), pp = puedePagar(f.empresa_id);
+     return `<tr data-id="${esc(f.id)}"><td>${f.foto_path && urls[f.foto_path] ? `<img class="thumb" src="${esc(urls[f.foto_path])}" data-z="${esc(urls[f.foto_path])}" alt="Factura">` : '<span class="mut">Sin foto</span>'}</td>
+      <td>${f.vencimiento ? esc(fechaLinda(f.vencimiento)) : "—"}${abierta && d !== null ? `<div class="${d < 0 ? "venc" : d <= 7 ? "dup" : "mut"}">${d < 0 ? "Vencida hace " + -d + " días" : d === 0 ? "Vence hoy" : "En " + d + " días"}</div>` : ""}</td>
+      <td>${esc(nomProv(f.proveedor_id))}${f.concepto ? `<div class="mut">${esc(f.concepto)}</div>` : ""}</td><td>${esc(nomEmp(f.empresa_id))}</td>
+      <td>${esc([f.tipo, f.numero].filter(Boolean).join(" "))}<div class="mut">${esc(fechaLinda(f.fecha))}</div></td>
+      <td class="num">${esc(fmt(f.monto, f.moneda))}</td><td class="num"><b>${esc(fmt(saldo(f), f.moneda))}</b></td><td>${bdg(f.estado)}${f.motivo ? `<div class="mut">${esc(f.motivo)}</div>` : ""}</td>
+      <td class="wide">${pp ? `<div class="acc">${f.estado === "pendiente" ? '<button class="btn sm" data-a="aprobar">Aprobar</button><button class="btn sm" data-a="rechazar">Rechazar</button>' : ""}${abierta ? '<button class="btn sm pri" data-a="pagar">Registrar pago</button>' : ""}${f.estado === "rechazada" ? '<button class="btn sm" data-a="reabrir">Volver a pendiente</button>' : ""}<button class="btn sm" data-a="pagos">Pagos</button><button class="btn sm" data-a="editar">Editar</button></div>` : '<button class="btn sm" data-a="pagos">Pagos</button>'}</td></tr>`; }).join("")}
+   </tbody></table></div>` : '<p class="mut">No hay facturas con estos filtros.</p>'}`;
+  $("qEmp").onchange = () => { F.empresa = $("qEmp").value; vistaFacturas(); };
+  $("qEst").onchange = () => { F.estado = $("qEst").value; vistaFacturas(); };
+  $("xls").onclick = excel;
+  if (cargar) { $("bCam").onclick = () => $("pCam").click(); $("bGal").onclick = () => $("pGal").click(); $("bMan").onclick = () => formFactura({}); }
+  const tb = T.querySelector("tbody"); if (!tb) return;
+  tb.onclick = async (e) => {
+    const z = e.target.closest("[data-z]"); if (z) return zoom(z.dataset.z);
+    const a = e.target.dataset.a; if (!a) return; const tr = e.target.closest("tr"), f = facts.find((x) => x.id === tr.dataset.id);
+    if (a === "aprobar") return estado(f, "aprobada");
+    if (a === "reabrir") return estado(f, "pendiente");
+    if (a === "editar") return formFactura(f);
+    if (a === "pagos") return verPagos(f);
+    tr.querySelector(".rech")?.remove();
+    const d = document.createElement("div"); d.className = "rech";
+    if (a === "rechazar") {
+      d.innerHTML = '<input placeholder="Motivo (ej: precio mal facturado)" aria-label="Motivo"><button class="btn sm pri">Rechazar</button>';
+      e.target.closest(".acc").after(d); const inp = d.querySelector("input"); inp.focus();
+      d.querySelector("button").onclick = () => estado(f, "rechazada", inp.value.trim());
+    } else if (a === "pagar") {
+      d.style.flexWrap = "wrap";
+      d.innerHTML = `<input class="pM" inputmode="decimal" value="${esc(String(saldo(f)).replace(".", ","))}" aria-label="Monto pagado" style="max-width:130px"><select class="pMed" aria-label="Medio" style="max-width:150px;min-height:36px"><option>Transferencia</option><option>Cheque</option><option>E-cheq</option><option>Efectivo</option><option>Tarjeta</option></select><input class="pF" type="date" value="${hoy()}" aria-label="Fecha" style="max-width:150px"><input class="pR" placeholder="Nº de operación o cheque" aria-label="Referencia"><button class="btn sm pri">Guardar pago</button>`;
+      e.target.closest(".acc").after(d);
+      d.querySelector("button").onclick = async () => {
+        const monto = numero(d.querySelector(".pM").value); if (monto <= 0) return toast("Poné el monto.");
+        const { error } = await sb.from("pagos_prov").insert({ factura_id: f.id, empresa_id: f.empresa_id, monto, medio: d.querySelector(".pMed").value, fecha: d.querySelector(".pF").value || hoy(), referencia: d.querySelector(".pR").value.trim() || null });
+        if (error) return toast("No se pudo guardar: " + error.message);
+        toast(monto >= saldo(f) ? "Pago registrado. Factura pagada." : "Pago parcial registrado."); await cargar(); vistaFacturas();
+      };
+    }
+  };
+}
+async function estado(f, est, motivo = null) {
+  if (f.estado === "pendiente" && est === "pendiente") return;
+  const { error } = await sb.from("facturas_prov").update({ estado: est, motivo: est === "rechazada" ? motivo || null : null, aprobado_por: est === "aprobada" ? ses.user.id : null }).eq("id", f.id);
+  if (error) return toast("No se pudo actualizar: " + error.message);
+  toast(est === "aprobada" ? "Aprobada para pagar." : est === "rechazada" ? "Rechazada." : "Volvió a pendiente."); await cargar(); vistaFacturas();
+}
+async function verPagos(f) {
+  const { data } = await sb.from("pagos_prov").select("*").eq("factura_id", f.id).order("fecha");
+  const ov = document.createElement("div"); ov.className = "prevx"; const pp = puedePagar(f.empresa_id);
+  ov.innerHTML = `<div class="prevbox" style="max-width:640px"><div class="prevtop"><h2 style="font-size:22px;flex:1">Pagos · ${esc(nomProv(f.proveedor_id))} ${esc(f.numero || "")}</h2><button class="btn sm" data-x="c" type="button">Cerrar</button></div>
+   <p>Total ${esc(fmt(f.monto, f.moneda))} · Pagado ${esc(fmt(f.pagado, f.moneda))} · <b>Saldo ${esc(fmt(saldo(f), f.moneda))}</b></p>
+   ${(data || []).length ? `<table><thead><tr><th>Fecha</th><th>Medio</th><th>Referencia</th><th class="num">Monto</th><th></th></tr></thead><tbody>${data.map((p) => `<tr><td>${esc(fechaLinda(p.fecha))}</td><td>${esc(p.medio || "")}</td><td>${esc(p.referencia || "")}</td><td class="num">${esc(fmt(p.monto, f.moneda))}</td><td>${pp ? `<button class="btn sm" data-del="${p.id}" type="button">Anular</button>` : ""}</td></tr>`).join("")}</tbody></table>` : '<p class="mut">Todavía no tiene pagos.</p>'}</div>`;
+  ov.onclick = async (e) => {
+    if (e.target === ov || e.target.dataset.x) return ov.remove();
+    const d = e.target.closest("[data-del]"); if (!d) return;
+    if (d.dataset.ok !== "1") { d.dataset.ok = "1"; d.textContent = "¿Seguro?"; return; }
+    const { error } = await sb.from("pagos_prov").delete().eq("id", Number(d.dataset.del)); if (error) return toast("No se pudo anular.");
+    ov.remove(); toast("Pago anulado."); await cargar(); vistaFacturas();
+  };
+  document.body.appendChild(ov);
+}
+
+/* ---- Escanear o subir una factura ---- */
+let foto = null;
+function aJpeg(src) { const k = Math.min(1, 2000 / Math.max(src.width, src.height)), c = document.createElement("canvas"); c.width = Math.round(src.width * k); c.height = Math.round(src.height * k); const x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height); x.drawImage(src, 0, 0, c.width, c.height); return new Promise((r) => c.toBlob(r, "image/jpeg", 0.85)); }
+let pdfLib = null;
+function script(src) { return new Promise((ok, ko) => { const s = document.createElement("script"); s.src = src; s.onload = ok; s.onerror = ko; document.head.appendChild(s); }); }
+async function pdfPagina(f) {
+  if (!pdfLib) { const b = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/"; await script(b + "pdf.min.js"); pdfLib = window.pdfjsLib; pdfLib.GlobalWorkerOptions.workerSrc = b + "pdf.worker.min.js"; }
+  const doc = await pdfLib.getDocument({ data: new Uint8Array(await f.arrayBuffer()), isEvalSupported: false }).promise;
+  const pg = await doc.getPage(1), v = pg.getViewport({ scale: 2.2 }), c = document.createElement("canvas"); c.width = v.width; c.height = v.height;
+  const x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height); await pg.render({ canvasContext: x, viewport: v }).promise; return c;
+}
+const cargarImg = (f) => new Promise((ok, ko) => { const i = new Image(); i.onload = () => ok(i); i.onerror = ko; i.src = URL.createObjectURL(f); });
+const aB64 = (b) => new Promise((r) => { const f = new FileReader(); f.onload = () => r(String(f.result).split(",")[1]); f.readAsDataURL(b); });
+async function nuevaFactura(file) {
+  if (!file) return;
+  $("tab").innerHTML = '<div class="leyendo"><span class="spin"></span>Preparando la factura…</div>';
+  try { foto = await aJpeg(/pdf$/i.test(file.type) || /\.pdf$/i.test(file.name) ? await pdfPagina(file) : await cargarImg(file)); } catch { toast("No pude abrir ese archivo."); return vistaFacturas(); }
+  $("tab").innerHTML = `<img class="prev" src="${URL.createObjectURL(foto)}" alt="Factura"><div class="leyendo"><span class="spin"></span>Gasti está leyendo la factura…</div>`;
+  let d = {}, aviso = "";
+  try {
+    const { data, error } = await sb.functions.invoke("leer-ticket", { body: { modo: "factura", imagen: await aB64(foto), tipo: "image/jpeg", empresas: empresas.map((e) => e.nombre) } });
+    if (error || !data?.datos) throw error || new Error("sin datos");
+    const x = data.datos; aviso = x.observaciones || "";
+    const cuit = (x.cuit || "").replace(/\D/g, ""), pr = provs.find((p) => cuit && (p.cuit || "").replace(/\D/g, "") === cuit) || provs.find((p) => x.proveedor && p.nombre.toLowerCase() === x.proveedor.toLowerCase());
+    const n = (x.empresa || "").toLowerCase(), em = n && empresas.find((e) => e.nombre.toLowerCase() === n || e.nombre.toLowerCase().includes(n) || n.includes(e.nombre.toLowerCase().split(" ").pop()));
+    d = { proveedor_id: pr?.id, _nuevo: pr ? null : { nombre: x.proveedor, cuit: x.cuit, condicion_iva: x.condicion_iva, cbu: x.cbu }, empresa_id: em?.id, tipo: x.tipo, numero: x.numero, fecha: x.fecha, vencimiento: x.vencimiento, moneda: x.moneda || "ARS", monto: x.monto, iva: x.iva, concepto: x.concepto };
+  } catch (e) {
+    let det = ""; try { det = (await e.context.json()).error; } catch {}
+    aviso = "No pude leer la factura automáticamente" + (det ? " (" + det + ")" : "") + ". Completala a mano.";
+  }
+  formFactura(d, aviso, URL.createObjectURL(foto));
+}
+$("pCam").onchange = (e) => { nuevaFactura(e.target.files[0]); e.target.value = ""; };
+$("pGal").onchange = (e) => { nuevaFactura(e.target.files[0]); e.target.value = ""; };
+
+function formFactura(d, aviso = "", url = "") {
+  const ed = d.id ? d : null; if (!url) foto = ed ? null : foto;
+  const emps = misEmpresas().filter((e) => puedePagar(e.id));
+  $("tab").innerHTML = `<div class="card" style="max-width:720px">${url ? `<img class="prev" src="${url}" alt="Factura">` : ""}${aviso ? `<div class="aviso">${esc(aviso)}</div>` : ""}
+   <h2 style="font-size:22px">${ed ? "Editar factura" : "Nueva factura de proveedor"}</h2>
+   <label for="fProv">Proveedor</label><select id="fProv"><option value="">Elegí…</option>${provs.map((p) => `<option value="${p.id}"${p.id === d.proveedor_id ? " selected" : ""}>${esc(p.nombre)}${p.cuit ? " · " + esc(p.cuit) : ""}</option>`).join("")}<option value="nuevo"${d._nuevo ? " selected" : ""}>➕ Proveedor nuevo…</option></select>
+   <div id="nvBox" class="${d._nuevo ? "" : "hide"} cot"><div class="grid2"><div><label for="nvNom">Razón social</label><input id="nvNom" value="${esc(d._nuevo?.nombre || "")}"></div><div><label for="nvCuit">CUIT</label><input id="nvCuit" value="${esc(d._nuevo?.cuit || "")}"></div>
+    <div><label for="nvIva">Condición IVA</label><input id="nvIva" value="${esc(d._nuevo?.condicion_iva || "")}" placeholder="Responsable Inscripto"></div><div><label for="nvCbu">CBU o alias</label><input id="nvCbu" value="${esc(d._nuevo?.cbu || "")}"></div></div></div>
+   <label for="fEmp">Empresa que paga</label><select id="fEmp">${emps.map((e) => `<option value="${e.id}"${e.id === d.empresa_id ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select>
+   <div class="grid2"><div><label for="fTipo">Tipo</label><input id="fTipo" value="${esc(d.tipo || "")}" placeholder="Factura A"></div><div><label for="fNum">Número</label><input id="fNum" value="${esc(d.numero || "")}" placeholder="0001-00012345"></div>
+   <div><label for="fFecha">Fecha de la factura</label><input id="fFecha" type="date" value="${esc(/^\d{4}-\d{2}-\d{2}$/.test(d.fecha || "") ? d.fecha : hoy())}"></div><div><label for="fVto">Vencimiento</label><input id="fVto" type="date" value="${esc(/^\d{4}-\d{2}-\d{2}$/.test(d.vencimiento || "") ? d.vencimiento : masDias(/^\d{4}-\d{2}-\d{2}$/.test(d.fecha || "") ? d.fecha : hoy(), 30))}"></div>
+   <div><label for="fMonto">Total</label><input id="fMonto" inputmode="decimal" value="${d.monto ? esc(String(d.monto).replace(".", ",")) : ""}"></div><div><label for="fMon">Moneda</label><select id="fMon">${["ARS", "USD", "EUR"].map((m) => `<option${m === (d.moneda || "ARS") ? " selected" : ""}>${m}</option>`).join("")}</select></div>
+   <div><label for="fIva">IVA</label><input id="fIva" inputmode="decimal" value="${d.iva ? esc(String(d.iva).replace(".", ",")) : ""}"></div><div><label for="fCon">Concepto</label><input id="fCon" value="${esc(d.concepto || "")}" placeholder="Ej: mantenimiento noviembre"></div></div>
+   <div style="display:flex;gap:8px;margin-top:16px"><button class="btn pri" id="fOk" style="flex:1">Guardar factura</button><button class="btn" id="fNo">Cancelar</button></div><p class="err" id="fErr"></p></div>`;
+  $("fProv").onchange = () => $("nvBox").classList.toggle("hide", $("fProv").value !== "nuevo");
+  $("fNo").onclick = () => { foto = null; vistaFacturas(); };
+  $("fOk").onclick = async () => {
+    const monto = numero($("fMonto").value); if (monto <= 0) return ($("fErr").textContent = "Poné el total.");
+    let proveedor_id = Number($("fProv").value) || null;
+    if ($("fProv").value === "nuevo") {
+      const nombre = $("nvNom").value.trim(); if (!nombre) return ($("fErr").textContent = "Poné la razón social del proveedor.");
+      const cbu = $("nvCbu").value.trim(), esCbu = /^\d{22}$/.test(cbu.replace(/\D/g, ""));
+      const { data, error } = await sb.from("proveedores").insert({ nombre, cuit: $("nvCuit").value.trim() || null, condicion_iva: $("nvIva").value.trim() || null, cbu: esCbu ? cbu : null, alias: !esCbu && cbu ? cbu : null }).select().single();
+      if (error) return ($("fErr").textContent = "No se pudo crear el proveedor: " + (/duplicate|unique/i.test(error.message) ? "ya existe uno con ese CUIT." : error.message));
+      provs.push(data); proveedor_id = data.id;
+    }
+    if (!proveedor_id) return ($("fErr").textContent = "Elegí el proveedor.");
+    $("fOk").disabled = true;
+    let foto_path = ed?.foto_path || null;
+    if (foto) { foto_path = ses.user.id + "/prov-" + crypto.randomUUID() + ".jpg"; const { error } = await sb.storage.from("tickets").upload(foto_path, foto, { contentType: "image/jpeg" }); if (error) { $("fOk").disabled = false; return ($("fErr").textContent = "No se pudo subir la imagen."); } }
+    const datos = { proveedor_id, empresa_id: Number($("fEmp").value), tipo: $("fTipo").value.trim() || null, numero: $("fNum").value.trim() || null, fecha: $("fFecha").value || hoy(), vencimiento: $("fVto").value || null, monto, moneda: $("fMon").value, iva: numero($("fIva").value) || null, concepto: $("fCon").value.trim() || null, foto_path };
+    if (!ed) { const dup = facts.find((f) => f.proveedor_id === proveedor_id && datos.numero && f.numero === datos.numero); if (dup && !$("fOk").dataset.ok) { $("fOk").dataset.ok = "1"; $("fOk").disabled = false; $("fOk").textContent = "Guardar igual"; return ($("fErr").textContent = "⚠️ Ya hay una factura de este proveedor con ese número. ¿Es la misma?"); } }
+    const { error } = ed ? await sb.from("facturas_prov").update(datos).eq("id", ed.id) : await sb.from("facturas_prov").insert(datos);
+    if (error) { $("fOk").disabled = false; return ($("fErr").textContent = "No se pudo guardar: " + error.message); }
+    foto = null; toast(ed ? "Factura actualizada." : "Factura cargada. Queda pendiente de aprobar."); await cargar(); vistaFacturas();
+  };
+}
+
+/* ------------------------------ PROVEEDORES ------------------------------ */
+function vistaProveedores() {
+  const T = $("tab"), edita = esAdmin() || yo.rol === "gerente";
+  const fila = (p) => { const ab = facts.filter((f) => f.proveedor_id === p.id && ["pendiente", "aprobada"].includes(f.estado)); return { p, ab, deuda: sumaPorMon(ab, saldo), nAb: ab.length }; };
+  const l = provs.map(fila).sort((a, b) => b.nAb - a.nAb || a.p.nombre.localeCompare(b.p.nombre));
+  T.innerHTML = `${edita ? `<div class="card" style="margin-bottom:16px"><h2 style="font-size:20px">Agregar proveedor</h2>
+    <div class="grid2"><div><label for="aNom">Razón social</label><input id="aNom"></div><div><label for="aCuit">CUIT</label><input id="aCuit" placeholder="30-12345678-9"></div>
+    <div><label for="aIva">Condición IVA</label><select id="aIva"><option>Responsable Inscripto</option><option>Monotributo</option><option>Exento</option><option>Consumidor final</option></select></div><div><label for="aCbu">CBU</label><input id="aCbu" inputmode="numeric"></div>
+    <div><label for="aAli">Alias</label><input id="aAli"></div><div><label for="aCon">Contacto (nombre, mail o teléfono)</label><input id="aCon"></div></div>
+    <div style="margin-top:12px"><button class="btn pri" id="aOk" type="button">Agregar</button></div><p class="err" id="aErr"></p></div>` : ""}
+   ${l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Proveedor</th><th>CUIT</th><th>Para pagar</th><th>Contacto</th><th class="num">Facturas abiertas</th><th class="num">Saldo</th></tr></thead><tbody>
+   ${l.map(({ p, deuda, nAb }) => `<tr data-p="${p.id}"><td><b>${esc(p.nombre)}</b><div class="mut">${esc(p.condicion_iva || "")}</div></td><td>${esc(p.cuit || "")}</td><td>${p.cbu ? "CBU " + esc(p.cbu) : ""}${p.alias ? `<div>Alias ${esc(p.alias)}</div>` : ""}</td><td>${esc(p.contacto || "")}</td><td class="num">${nAb}</td><td class="num"><b>${esc(deuda)}</b></td></tr>`).join("")}
+   </tbody></table></div>` : '<p class="mut">Todavía no hay proveedores. Se crean solos al escanear una factura, o agregalos acá.</p>'}`;
+  if (edita) $("aOk").onclick = async () => {
+    const nombre = $("aNom").value.trim(); if (!nombre) return ($("aErr").textContent = "Poné la razón social.");
+    const { error } = await sb.from("proveedores").insert({ nombre, cuit: $("aCuit").value.trim() || null, condicion_iva: $("aIva").value, cbu: $("aCbu").value.trim() || null, alias: $("aAli").value.trim() || null, contacto: $("aCon").value.trim() || null });
+    if (error) return ($("aErr").textContent = /duplicate|unique/i.test(error.message) ? "Ya existe un proveedor con ese CUIT." : "No se pudo guardar: " + error.message);
+    toast("Proveedor agregado."); await cargar(); vistaProveedores();
+  };
+}
+
+/* ------------------------------ EXCEL ------------------------------ */
+const COLC = ["FFD54F", "4FC3F7", "AED581", "FFB74D", "BA68C8", "4DB6AC", "F06292", "90A4AE", "A1887F", "7986CB", "81C784", "E57373", "FF8A65"];
+const EMPC = { cibus: ["2E7D32", "E8F5E9"], domus: ["1565C0", "E3F2FD"], craso: ["E65100", "FFF3E0"], picta: ["6A1B9A", "F3E5F5"], viatana: ["00838F", "E0F7FA"] };
+const colorEmp = (id) => { const n = nomEmp(id).toLowerCase(), k = Object.keys(EMPC).find((x) => n.includes(x)); return k ? EMPC[k] : ["455A64", "ECEFF1"]; };
+async function excel() {
+  if (!window.ExcelJS) return toast("No se pudo cargar el generador de Excel.");
+  const l = filtradas(), wb = new ExcelJS.Workbook();
+  const cab = ["Vencimiento", "Empresa", "Proveedor", "CUIT", "Tipo", "Número", "Fecha", "Concepto", "Moneda", "Total", "IVA", "Pagado", "Saldo", "Estado"];
+  const fila = (f) => { const p = provs.find((x) => x.id === f.proveedor_id) || {}; return [f.vencimiento || "", nomEmp(f.empresa_id), p.nombre || "", p.cuit || "", f.tipo || "", f.numero || "", f.fecha, f.concepto || "", f.moneda, Number(f.monto), Number(f.iva) || 0, Number(f.pagado) || 0, saldo(f), ESTF[f.estado]]; };
+  const hoja = (nombre, lista, color) => {
+    const ws = wb.addWorksheet(nombre.slice(0, 31), { properties: { tabColor: { argb: "FF" + (color ? color[0] : "1F5FD6") } } });
+    ws.columns = [12, 20, 28, 15, 11, 16, 11, 30, 8, 14, 12, 14, 14, 11].map((w) => ({ width: w }));
+    const h = ws.addRow(cab); h.eachCell((c, n) => { c.font = { bold: true }; c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF" + COLC[(n - 1) % COLC.length] } }; });
+    lista.forEach((f) => { const r = ws.addRow(fila(f)), ec = colorEmp(f.empresa_id); r.eachCell({ includeEmpty: true }, (c, n) => { c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF" + ec[1] } }; if (n >= 10 && n <= 13) c.numFmt = "#,##0.00"; }); });
+    const t = {}; lista.forEach((f) => { const x = (t[f.moneda] = t[f.moneda] || [0, 0, 0, 0]); x[0] += Number(f.monto); x[1] += Number(f.iva) || 0; x[2] += Number(f.pagado) || 0; x[3] += saldo(f); });
+    Object.entries(t).forEach(([m, v]) => { const r = ws.addRow(["", "", "", "", "", "", "", "TOTAL", m, ...v, ""]); r.font = { bold: true }; r.eachCell((c, n) => { if (n >= 10 && n <= 13) c.numFmt = "#,##0.00"; }); });
+    ws.views = [{ state: "frozen", ySplit: 1 }];
+  };
+  const res = wb.addWorksheet("Por proveedor", { properties: { tabColor: { argb: "FF1F5FD6" } } });
+  res.columns = [30, 16, 22, 10, 16].map((w) => ({ width: w }));
+  res.addRow(["Proveedores · saldo a pagar al " + fechaLinda(hoy())]).font = { bold: true, size: 14 }; res.addRow([]);
+  const h = res.addRow(["Proveedor", "CUIT", "Empresa", "Moneda", "Saldo"]); h.eachCell((c, n) => { c.font = { bold: true }; c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF" + COLC[n - 1] } }; });
+  const g = {}; l.filter((f) => ["pendiente", "aprobada"].includes(f.estado)).forEach((f) => { const k = f.proveedor_id + "|" + f.empresa_id + "|" + f.moneda; g[k] = (g[k] || 0) + saldo(f); });
+  Object.entries(g).sort((a, b) => b[1] - a[1]).forEach(([k, v]) => { const [p, e, m] = k.split("|"); const r = res.addRow([nomProv(p), provs.find((x) => x.id === +p)?.cuit || "", nomEmp(e), m, v]); r.getCell(5).numFmt = "#,##0.00"; r.eachCell((c) => (c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF" + colorEmp(e)[1] } })); });
+  hoja("Todas las facturas", l, null);
+  misEmpresas().filter((e) => !F.empresa || String(e.id) === F.empresa).forEach((e) => hoja(e.nombre, l.filter((f) => f.empresa_id === e.id), colorEmp(e.id)));
+  const blob = new Blob([await wb.xlsx.writeBuffer()], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `proveedores-${hoy()}.xlsx`; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
+$("salir").onclick = async () => { await sb.auth.signOut(); location.reload(); };
+alCambiarSesion(() => { if (!ses) iniciar(); });
+iniciar().catch(() => {});
+}
