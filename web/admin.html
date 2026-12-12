@@ -137,7 +137,7 @@ async function cargarGastos() {
 
 function render() {
   const b = (t, n) => `<button data-t="${t}" class="${tab === t ? "on" : ""}">${n}</button>`;
-  main.innerHTML = `<div class="tabs">${b("gastos", "Gastos")}${b("tablero", "📊 Tablero")}${b("cuentas", "Anticipos y viajes")}${["admin", "gerente", "contadora"].includes(yo.rol) ? '<a class="tablink" href="proveedores.html">🏭 Proveedores</a>' : ""}${esAdmin() ? b("tarjeta", "💳 Tarjeta") + b("empleados", "Empleados y empresas") + b("ajustes", "Topes, km y cierres") : `<span class="mut" style="align-self:center;margin-left:8px">Tu nivel: ${esc(NIVELES[yo.rol] || yo.rol)}</span>`}</div><div id="tab"></div>`;
+  main.innerHTML = `<div class="tabs">${b("gastos", "Gastos")}${b("tablero", "📊 Tablero")}${b("cuentas", "Anticipos y viajes")}${["admin", "gerente", "contadora"].includes(yo.rol) ? '<a class="tablink" href="proveedores.html?tab=compras">🛒 Órdenes de compra</a><a class="tablink" href="proveedores.html">🏭 Proveedores</a>' : ""}${esAdmin() ? b("tarjeta", "💳 Tarjeta") + b("empleados", "Empleados y empresas") + b("ajustes", "Topes, km y cierres") : `<span class="mut" style="align-self:center;margin-left:8px">Tu nivel: ${esc(NIVELES[yo.rol] || yo.rol)}</span>`}</div><div id="tab"></div>`;
   main.querySelector(".tabs").onclick = (e) => { const t = e.target.dataset.t; if (t) { tab = t; render(); } };
   const V = { gastos: vistaGastos, tablero: vistaTablero, cuentas: vistaCuentas, tarjeta: vistaTarjeta, ajustes: vistaAjustes, empleados: vistaEmpleados };
   return (V[tab] || vistaGastos)();

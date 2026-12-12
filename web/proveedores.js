@@ -2,7 +2,7 @@
 {
 $("gs").innerHTML = GASTI_SVG;
 const main = $("main");
-let ses = null, yo = null, empresas = [], provs = [], facts = [], urls = {}, tab = "facturas";
+let ses = null, yo = null, empresas = [], provs = [], facts = [], ocs = [], ocsFalta = false, urls = {}, tab = new URLSearchParams(location.search).get("tab") || "facturas";
 const F = { empresa: "", estado: "abiertas" };
 const ESTF = { pendiente: "Pendiente", aprobada: "Aprobada", rechazada: "Rechazada", pagada: "Pagada" };
 const BADGE = { pendiente: "b-pendiente", aprobada: "b-observado", rechazada: "b-rechazado", pagada: "b-aprobado" };
@@ -33,14 +33,16 @@ async function cargar() {
   const [p, f] = await Promise.all([sb.from("proveedores").select("*").order("nombre"), sb.from("facturas_prov").select("*").order("vencimiento", { ascending: true, nullsFirst: false }).limit(5000)]);
   if (p.error || f.error) { main.innerHTML = '<div class="card"><h2>Falta un paso</h2><p>Hay que correr el SQL de proveedores en Supabase.</p></div>'; throw new Error("sin tablas"); }
   provs = p.data || []; facts = f.data || [];
-  const paths = facts.filter((x) => x.foto_path && !urls[x.foto_path]).map((x) => x.foto_path);
+  const o = await sb.from("ordenes_compra").select("*").order("id", { ascending: false }).limit(2000);
+  ocsFalta = !!o.error; ocs = o.data || [];
+  const paths = [...facts.map((x) => x.foto_path), ...ocs.map((x) => x.remito_path)].filter((x) => x && !urls[x]);
   for (let i = 0; i < paths.length; i += 100) { const { data: s } = await sb.storage.from("tickets").createSignedUrls(paths.slice(i, i + 100), 7200); (s || []).forEach((x) => x.signedUrl && (urls[x.path] = x.signedUrl)); }
 }
 function render() {
   const b = (t, n) => `<button data-t="${t}" class="${tab === t ? "on" : ""}">${n}</button>`;
-  main.innerHTML = `<div class="tabs">${b("facturas", "Facturas a pagar")}${b("proveedores", "Proveedores")}</div><div id="tab"></div>`;
+  main.innerHTML = `<div class="tabs">${b("facturas", "Facturas a pagar")}${b("compras", "Órdenes de compra")}${b("proveedores", "Proveedores")}</div><div id="tab"></div>`;
   main.querySelector(".tabs").onclick = (e) => { const t = e.target.dataset.t; if (t) { tab = t; render(); } };
-  tab === "facturas" ? vistaFacturas() : vistaProveedores();
+  tab === "facturas" ? vistaFacturas() : tab === "compras" ? vistaCompras() : vistaProveedores();
 }
 
 /* ------------------------------ FACTURAS ------------------------------ */
@@ -64,7 +66,7 @@ function vistaFacturas() {
      return `<tr data-id="${esc(f.id)}"><td>${f.foto_path && urls[f.foto_path] ? `<img class="thumb" src="${esc(urls[f.foto_path])}" data-z="${esc(urls[f.foto_path])}" alt="Factura">` : '<span class="mut">Sin foto</span>'}</td>
       <td>${f.vencimiento ? esc(fechaLinda(f.vencimiento)) : "—"}${abierta && d !== null ? `<div class="${d < 0 ? "venc" : d <= 7 ? "dup" : "mut"}">${d < 0 ? "Vencida hace " + -d + " días" : d === 0 ? "Vence hoy" : "En " + d + " días"}</div>` : ""}</td>
       <td>${esc(nomProv(f.proveedor_id))}${f.concepto ? `<div class="mut">${esc(f.concepto)}</div>` : ""}</td><td>${esc(nomEmp(f.empresa_id))}</td>
-      <td>${esc([f.tipo, f.numero].filter(Boolean).join(" "))}<div class="mut">${esc(fechaLinda(f.fecha))}</div></td>
+      <td>${esc([f.tipo, f.numero].filter(Boolean).join(" "))}<div class="mut">${esc(fechaLinda(f.fecha))}</div>${f.oc_id ? `<div class="mut">File ${esc(ocs.find((o) => o.id === f.oc_id)?.numero || "")}</div>` : ""}</td>
       <td class="num">${esc(fmt(f.monto, f.moneda))}</td><td class="num"><b>${esc(fmt(saldo(f), f.moneda))}</b></td><td>${bdg(f.estado)}${f.motivo ? `<div class="mut">${esc(f.motivo)}</div>` : ""}</td>
       <td class="wide">${pp ? `<div class="acc">${f.estado === "pendiente" ? '<button class="btn sm" data-a="aprobar">Aprobar</button><button class="btn sm" data-a="rechazar">Rechazar</button>' : ""}${abierta ? '<button class="btn sm pri" data-a="pagar">Registrar pago</button>' : ""}${f.estado === "rechazada" ? '<button class="btn sm" data-a="reabrir">Volver a pendiente</button>' : ""}<button class="btn sm" data-a="pagos">Pagos</button><button class="btn sm" data-a="editar">Editar</button></div>` : '<button class="btn sm" data-a="pagos">Pagos</button>'}</td></tr>`; }).join("")}
    </tbody></table></div>` : '<p class="mut">No hay facturas con estos filtros.</p>'}`;
@@ -212,6 +214,143 @@ function vistaProveedores() {
     const { error } = await sb.from("proveedores").insert({ nombre, cuit: $("aCuit").value.trim() || null, condicion_iva: $("aIva").value, cbu: $("aCbu").value.trim() || null, alias: $("aAli").value.trim() || null, contacto: $("aCon").value.trim() || null });
     if (error) return ($("aErr").textContent = /duplicate|unique/i.test(error.message) ? "Ya existe un proveedor con ese CUIT." : "No se pudo guardar: " + error.message);
     toast("Proveedor agregado."); await cargar(); vistaProveedores();
+  };
+}
+
+/* ------------------------------ ÓRDENES DE COMPRA ------------------------------
+   Circuito: orden de compra → remito → factura → orden de pago → pago. */
+const FO = { empresa: "", estado: "abiertas" };
+const pasoChips = (oc) => oc.estado === "anulada" ? '<span class="badge b-rechazado">Anulada</span>'
+  : `<span class="pasos">${OC_PASOS.map((p, i) => `<i class="${OC_PASOS.indexOf(oc.estado) >= i ? "ok" : ""}" title="${esc(OC_EST[p])}"></i>`).join("")}</span> <small>${esc(OC_EST[oc.estado])}</small>`;
+const provDe = (id) => provs.find((p) => p.id === Number(id)) || {};
+const facDe = (oc) => oc.factura_id ? facts.find((f) => f.id === oc.factura_id) : null;
+
+function vistaCompras() {
+  const T = $("tab"), emite = misEmpresas().some((e) => puedePagar(e.id));
+  if (ocsFalta) { T.innerHTML = '<div class="card"><h2>Falta un paso</h2><p>Hay que correr <b>supabase/compras.sql</b> en Supabase para activar las órdenes de compra.</p></div>'; return; }
+  const l = ocs.filter((o) => (!FO.empresa || String(o.empresa_id) === FO.empresa) && (FO.estado === "todas" || (FO.estado === "abiertas" ? !["pagada", "anulada"].includes(o.estado) : o.estado === FO.estado)));
+  const cuenta = (e) => ocs.filter((o) => o.estado === e).length;
+  T.innerHTML = `<div class="kpis"><div class="kpi main">Esperando remito<b>${cuenta("emitida")}</b></div><div class="kpi">Para facturar<b>${cuenta("remito")}</b></div><div class="kpi">Para emitir orden de pago<b>${cuenta("facturada")}</b></div></div>
+   <div class="filt" style="grid-template-columns:repeat(2,minmax(0,1fr)) auto auto"><div><label for="oEmp">Empresa</label><select id="oEmp"><option value="">Todas</option>${misEmpresas().map((e) => `<option value="${e.id}"${String(e.id) === FO.empresa ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div>
+   <div><label for="oEst">Estado</label><select id="oEst">${[["abiertas", "En curso"], ["todas", "Todas"], ...Object.entries(OC_EST)].map(([v, n]) => `<option value="${v}"${v === FO.estado ? " selected" : ""}>${esc(n)}</option>`).join("")}</select></div>
+   ${emite ? '<button class="btn pri" id="oNueva" type="button">➕ Nueva orden de compra</button>' : "<span></span>"}<span></span></div>
+   ${l.length ? `<div class="scroll" style="margin-top:14px"><table class="stack"><thead><tr><th>File</th><th>Fecha</th><th>Proveedor</th><th>Empresa</th><th class="num">Total</th><th>Estado</th><th></th></tr></thead><tbody>
+   ${l.map((o) => `<tr data-o="${o.id}"><td><b>${esc(o.numero)}</b>${o.op_numero ? `<div class="mut">${esc(o.op_numero)}</div>` : ""}</td><td>${esc(fechaLinda(o.fecha))}</td><td>${esc(nomProv(o.proveedor_id))}</td><td>${esc(nomEmp(o.empresa_id))}</td><td class="num">${esc(fmt(o.total, o.moneda))}</td><td>${pasoChips(o)}</td><td><button class="btn sm" data-ab="${o.id}" type="button">Abrir</button></td></tr>`).join("")}
+   </tbody></table></div>` : '<p class="mut" style="margin-top:14px">No hay órdenes de compra con estos filtros.</p>'}`;
+  $("oEmp").onchange = (e) => { FO.empresa = e.target.value; vistaCompras(); };
+  $("oEst").onchange = (e) => { FO.estado = e.target.value; vistaCompras(); };
+  if (emite) $("oNueva").onclick = () => formOC();
+  T.querySelector("tbody")?.addEventListener("click", (e) => { const b = e.target.closest("[data-ab]"); if (b) detalleOC(ocs.find((o) => o.id === Number(b.dataset.ab))); });
+}
+
+function formOC() {
+  const emps = misEmpresas().filter((e) => puedePagar(e.id));
+  const T = $("tab");
+  T.innerHTML = `<div class="card" style="max-width:860px"><h2 style="font-size:22px">Nueva orden de compra</h2>
+   <div class="grid2"><div><label for="nEmp">Empresa que compra</label><select id="nEmp">${emps.map((e) => `<option value="${e.id}"${String(e.id) === FO.empresa ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div>
+   <div><label for="nProv">Proveedor</label><select id="nProv"><option value="">Elegí…</option>${provs.map((p) => `<option value="${p.id}">${esc(p.nombre)}${p.cuit ? " · " + esc(p.cuit) : ""}</option>`).join("")}</select></div>
+   <div><label for="nEnt">Fecha de entrega</label><input id="nEnt" type="date"></div><div><label for="nMon">Moneda</label><select id="nMon"><option>ARS</option><option>USD</option></select></div></div>
+   <label>Ítems</label><div class="scroll"><table class="items"><thead><tr><th>Descripción</th><th style="width:90px">Cantidad</th><th style="width:140px">Precio unitario</th><th class="num" style="width:130px">Subtotal</th><th style="width:40px"></th></tr></thead><tbody id="nIt"></tbody></table></div>
+   <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px"><button class="btn sm" id="nMas" type="button">+ Agregar ítem</button><b id="nTot" style="font-size:20px"></b></div>
+   <label for="nCond">Condiciones</label><input id="nCond" value="Pago a 30 días de recibida la factura. Entregar con remito.">
+   <div style="display:flex;gap:8px;margin-top:16px"><button class="btn pri" id="nOk" type="button" style="flex:1">Emitir orden de compra</button><button class="btn" id="nNo" type="button">Cancelar</button></div><p class="err" id="nErr"></p>
+   ${provs.length ? "" : '<p class="mut">Primero agregá un proveedor en la pestaña Proveedores.</p>'}</div>`;
+  const fila = () => { const tr = document.createElement("tr"); tr.innerHTML = '<td><input class="iD" placeholder="Producto o servicio"></td><td><input class="iC" inputmode="decimal" value="1"></td><td><input class="iP" inputmode="decimal" placeholder="0,00"></td><td class="num iS"></td><td><button class="btn sm iX" type="button" aria-label="Quitar">✕</button></td>'; $("nIt").appendChild(tr); };
+  const leer = () => [...$("nIt").rows].map((r) => ({ d: r.querySelector(".iD").value.trim(), c: numero(r.querySelector(".iC").value), p: numero(r.querySelector(".iP").value), r }));
+  const calc = () => { const m = $("nMon").value; let t = 0; leer().forEach((i) => { const s = i.c * i.p; t += s; i.r.querySelector(".iS").textContent = s ? fmt(s, m) : ""; }); $("nTot").textContent = "Total " + fmt(t, m); return t; };
+  fila(); calc();
+  $("nMas").onclick = () => { fila(); calc(); };
+  $("nIt").oninput = calc; $("nMon").onchange = calc;
+  $("nIt").onclick = (e) => { if (e.target.closest(".iX") && $("nIt").rows.length > 1) { e.target.closest("tr").remove(); calc(); } };
+  $("nNo").onclick = () => vistaCompras();
+  $("nOk").onclick = async () => {
+    const items = leer().filter((i) => i.d || i.p).map(({ d, c, p }) => ({ d, c, p }));
+    if (!$("nProv").value) return ($("nErr").textContent = "Elegí el proveedor.");
+    if (!items.length || items.some((i) => !i.d || i.c <= 0 || i.p <= 0)) return ($("nErr").textContent = "Cada ítem necesita descripción, cantidad y precio.");
+    const total = Math.round(items.reduce((s, i) => s + i.c * i.p, 0) * 100) / 100;
+    $("nOk").disabled = true; $("nOk").textContent = "Emitiendo…";
+    const { data, error } = await sb.from("ordenes_compra").insert({ empresa_id: Number($("nEmp").value), proveedor_id: Number($("nProv").value), entrega: $("nEnt").value || null, moneda: $("nMon").value, condiciones: $("nCond").value.trim() || null, items, total }).select().single();
+    if (error) { $("nOk").disabled = false; $("nOk").textContent = "Emitir orden de compra"; return ($("nErr").textContent = "No se pudo emitir: " + error.message); }
+    toast(`Orden ${data.numero} emitida. Le avisamos al proveedor.`, 4000);
+    await cargar(); vistaCompras(); detalleOC(ocs.find((o) => o.id === data.id));
+  };
+}
+
+function detalleOC(oc) {
+  if (!oc) return;
+  document.querySelector(".prevx")?.remove();
+  const pp = puedePagar(oc.empresa_id), pr = provDe(oc.proveedor_id), fac = facDe(oc), anulada = oc.estado === "anulada";
+  const libres = facts.filter((f) => f.proveedor_id === oc.proveedor_id && f.empresa_id === oc.empresa_id && !f.oc_id && f.estado !== "rechazada");
+  const docArgs = { empresa: nomEmp(oc.empresa_id), proveedor: pr, factura: fac };
+  const paso = (n, t, cuerpo, ok) => `<div class="paso${ok ? " ok" : ""}"><div class="pn">${ok ? "✓" : n}</div><div style="flex:1"><b>${t}</b>${cuerpo}</div></div>`;
+  const ov = document.createElement("div"); ov.className = "prevx";
+  ov.innerHTML = `<div class="prevbox" style="max-width:760px"><div class="prevtop"><div style="flex:1"><h2 style="margin:0">File ${esc(oc.numero)}</h2><div class="mut">${esc(nomProv(oc.proveedor_id))} · ${esc(nomEmp(oc.empresa_id))} · ${esc(fmt(oc.total, oc.moneda))}</div></div><button class="btn" data-x type="button">Cerrar</button></div>
+   <div style="overflow:auto">
+   ${anulada ? '<div class="aviso">Esta orden está anulada.</div>' : ""}
+   ${paso(1, "Orden de compra emitida", `<div class="mut">${esc(fechaLinda(oc.fecha))}${oc.entrega ? " · entrega " + esc(fechaLinda(oc.entrega)) : ""}</div><div class="mut">${(oc.items || []).map((i) => esc(`${i.c} × ${i.d}`)).join(" · ")}</div><button class="btn sm" data-doc="OC" type="button">📄 Ver / imprimir OC</button>`, true)}
+   ${paso(2, "Remito", oc.remito_path ? `<div class="mut">${esc(oc.remito_nro ? "N° " + oc.remito_nro + " · " : "")}${esc(fechaLinda(oc.remito_fecha))}</div><button class="btn sm" data-z="${esc(urls[oc.remito_path] || "")}" type="button">🖼 Ver remito</button>`
+     : `<div class="mut">Lo sube el proveedor desde el Área Proveedores.</div>${pp && !anulada ? '<div class="rech"><input id="dRn" placeholder="N° de remito (opcional)"><button class="btn sm" data-rem type="button">Subir remito yo</button></div>' : ""}`, !!oc.remito_path)}
+   ${paso(3, "Factura", fac ? `<div class="mut">${esc([fac.tipo, fac.numero].filter(Boolean).join(" ") || "Factura")} · ${esc(fmt(fac.monto, fac.moneda))} · ${esc(ESTF[fac.estado])}${Number(fac.pagado) ? " · pagado " + esc(fmt(fac.pagado, fac.moneda)) : ""}</div>${fac.foto_path && urls[fac.foto_path] ? `<button class="btn sm" data-z="${esc(urls[fac.foto_path])}" type="button">🖼 Ver factura</button>` : ""}`
+     : `<div class="mut">La sube el proveedor indicando esta OC, o la vinculás acá.</div>${pp && !anulada && libres.length ? `<div class="rech"><select id="dFac">${libres.map((f) => `<option value="${f.id}">${esc([f.tipo, f.numero].filter(Boolean).join(" ") || "Factura")} · ${esc(fmt(f.monto, f.moneda))} · ${esc(fechaLinda(f.fecha))}</option>`).join("")}</select><button class="btn sm" data-vin type="button">Vincular</button></div>` : ""}`, !!fac)}
+   ${paso(4, "Orden de pago", oc.op_numero ? `<div class="mut">${esc(oc.op_numero)} · ${esc(fechaLinda(oc.op_fecha))} · ${esc(oc.op_medio || "")} · ${esc(fmt(oc.op_monto, fac?.moneda || oc.moneda))}</div><button class="btn sm" data-doc="OP" type="button">📄 Ver / imprimir OP</button>`
+     : !fac ? '<div class="mut">Se habilita cuando está la factura.</div>'
+     : pp && !anulada ? `<div class="grid2" style="margin-top:6px"><div><label for="dMonto">Importe</label><input id="dMonto" inputmode="decimal" value="${esc(String(saldo(fac)).replace(".", ","))}"></div><div><label for="dMed">Medio</label><select id="dMed"><option>Transferencia</option><option>Cheque</option><option>E-cheq</option><option>Efectivo</option><option>Tarjeta</option></select></div></div>
+        <label for="dNota">Nota (opcional)</label><input id="dNota" placeholder="Retenciones, cuenta, etc."><div style="margin-top:8px"><button class="btn pri sm" data-op type="button">Generar orden de pago</button></div>${fac.estado === "pendiente" ? '<p class="mut">Al generarla, la factura queda aprobada.</p>' : ""}`
+     : '<div class="mut">La emite el administrador o el gerente de la empresa.</div>', !!oc.op_numero)}
+   ${paso(5, "Pago", oc.estado === "pagada" ? `<div class="mut">Pagada${fac ? " · " + esc(fmt(fac.pagado, fac.moneda)) : ""}</div>`
+     : oc.op_numero && fac && pp ? `<div class="rech"><input id="dPago" inputmode="decimal" value="${esc(String(saldo(fac)).replace(".", ","))}"><input id="dRef" placeholder="Referencia / N° de transferencia"><button class="btn pri sm" data-pag type="button">Registrar pago</button></div>${Number(fac.pagado) ? `<div class="mut">Ya pagado ${esc(fmt(fac.pagado, fac.moneda))}, saldo ${esc(fmt(saldo(fac), fac.moneda))}</div>` : ""}`
+     : '<div class="mut">Después de la orden de pago.</div>', oc.estado === "pagada")}
+   ${pp && ["emitida", "remito"].includes(oc.estado) ? '<div style="margin-top:14px;text-align:right"><button class="btn sm" data-anu type="button">Anular orden</button></div>' : ""}
+   </div><p class="err" id="dErr"></p></div>`;
+  document.body.appendChild(ov);
+  const err = (t) => (ov.querySelector("#dErr").textContent = t);
+  const listo = async (msg) => { if (msg) toast(msg, 3500); await cargar(); render(); detalleOC(ocs.find((o) => o.id === oc.id)); };
+  ov.onclick = async (e) => {
+    if (e.target === ov || e.target.closest("[data-x]")) return ov.remove();
+    const z = e.target.closest("[data-z]"); if (z) return z.dataset.z ? zoom(z.dataset.z) : toast("No se pudo abrir la imagen.");
+    const dc = e.target.closest("[data-doc]"); if (dc) return imprimirOC(oc, { ...docArgs, tipo: dc.dataset.doc });
+    if (e.target.closest("[data-rem]")) {
+      const inp = document.createElement("input"); inp.type = "file"; inp.accept = "image/*,application/pdf";
+      inp.onchange = async () => {
+        const f = inp.files[0]; if (!f) return;
+        try {
+          const jpg = await aJpeg(/pdf$/i.test(f.type) || /\.pdf$/i.test(f.name) ? await pdfPagina(f) : await cargarImg(f));
+          const path = ses.user.id + "/remito-" + crypto.randomUUID() + ".jpg";
+          const up = await sb.storage.from("tickets").upload(path, jpg, { contentType: "image/jpeg" }); if (up.error) throw up.error;
+          const { error } = await sb.from("ordenes_compra").update({ remito_path: path, remito_nro: ov.querySelector("#dRn").value.trim() || null, remito_fecha: hoy() }).eq("id", oc.id); if (error) throw error;
+          listo("Remito cargado.");
+        } catch (x) { err("No se pudo subir el remito: " + (x.message || x)); }
+      };
+      return inp.click();
+    }
+    if (e.target.closest("[data-vin]")) {
+      const { error } = await sb.from("facturas_prov").update({ oc_id: oc.id }).eq("id", ov.querySelector("#dFac").value);
+      return error ? err("No se pudo vincular: " + error.message) : listo("Factura vinculada al file.");
+    }
+    const b = e.target.closest("[data-op]");
+    if (b) {
+      const monto = numero(ov.querySelector("#dMonto").value); if (monto <= 0) return err("Poné el importe.");
+      if (monto > saldo(fac) + 0.01) return err("El importe supera el saldo de la factura (" + fmt(saldo(fac), fac.moneda) + ").");
+      b.disabled = true;
+      if (fac.estado === "pendiente") { const r = await sb.from("facturas_prov").update({ estado: "aprobada", aprobado_por: ses.user.id }).eq("id", fac.id); if (r.error) { b.disabled = false; return err("No se pudo aprobar la factura: " + r.error.message); } }
+      const { error } = await sb.from("ordenes_compra").update({ op_fecha: hoy(), op_monto: monto, op_medio: ov.querySelector("#dMed").value, op_nota: ov.querySelector("#dNota").value.trim() || null }).eq("id", oc.id);
+      if (error) { b.disabled = false; return err("No se pudo generar: " + error.message); }
+      return listo("Orden de pago generada.");
+    }
+    const pg = e.target.closest("[data-pag]");
+    if (pg) {
+      const monto = numero(ov.querySelector("#dPago").value); if (monto <= 0) return err("Poné el monto pagado.");
+      pg.disabled = true;
+      const { error } = await sb.from("pagos_prov").insert({ factura_id: fac.id, empresa_id: fac.empresa_id, monto, fecha: hoy(), medio: oc.op_medio, referencia: ov.querySelector("#dRef").value.trim() || oc.op_numero });
+      if (error) { pg.disabled = false; return err("No se pudo registrar: " + error.message); }
+      return listo(monto >= saldo(fac) - 0.01 ? "¡Pagada! El file quedó cerrado." : "Pago parcial registrado.");
+    }
+    const an = e.target.closest("[data-anu]");
+    if (an) {
+      if (an.dataset.ok !== "1") { an.dataset.ok = "1"; an.textContent = "¿Seguro? Tocá de nuevo para anular"; return; }
+      const { error } = await sb.from("ordenes_compra").update({ estado: "anulada" }).eq("id", oc.id);
+      return error ? err("No se pudo anular: " + error.message) : listo("Orden anulada.");
+    }
   };
 }
 

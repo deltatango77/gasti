@@ -80,3 +80,34 @@ const GASTI_SVG = `<svg viewBox="0 0 200 200" aria-hidden="true"><style>.ojo{tra
 
 /* Cuando la persona entra con el link del mail, la sesión llega después de cargar */
 function alCambiarSesion(fn) { if (sb) sb.auth.onAuthStateChange((ev) => { if (ev === "SIGNED_IN") setTimeout(fn, 0); }); }
+
+/* Orden de compra / orden de pago imprimible (se guarda como PDF desde el diálogo de impresión) */
+const OC_EST = { emitida: "OC emitida", remito: "Remito recibido", facturada: "Facturada", op: "Orden de pago emitida", pagada: "Pagada", anulada: "Anulada" };
+const OC_PASOS = ["emitida", "remito", "facturada", "op", "pagada"];
+function imprimirOC(oc, { empresa = "", proveedor = {}, factura = null, tipo = "OC" } = {}) {
+  const items = Array.isArray(oc.items) ? oc.items : [];
+  const esOP = tipo === "OP", num = esOP ? oc.op_numero : oc.numero;
+  const filas = items.map((i, n) => `<tr><td>${n + 1}</td><td>${esc(i.d)}</td><td class="n">${esc(String(i.c).replace(".", ","))}</td><td class="n">${esc(fmt(i.p, oc.moneda))}</td><td class="n">${esc(fmt(Number(i.c) * Number(i.p), oc.moneda))}</td></tr>`).join("");
+  const cuerpo = esOP
+    ? `<table><tr><th>Orden de compra</th><td>${esc(oc.numero)}</td></tr><tr><th>Factura</th><td>${esc(factura ? [factura.tipo, factura.numero].filter(Boolean).join(" ") + " del " + fechaLinda(factura.fecha) : "—")}</td></tr><tr><th>Remito</th><td>${esc(oc.remito_nro || (oc.remito_path ? "Adjunto" : "—"))}</td></tr><tr><th>Medio de pago</th><td>${esc(oc.op_medio || "")}</td></tr>${proveedor.cbu || proveedor.alias ? `<tr><th>Cuenta</th><td>${esc([proveedor.cbu && "CBU " + proveedor.cbu, proveedor.alias && "Alias " + proveedor.alias].filter(Boolean).join(" · "))}</td></tr>` : ""}${oc.op_nota ? `<tr><th>Nota</th><td>${esc(oc.op_nota)}</td></tr>` : ""}</table>
+       <p class="big">Importe a pagar: <b>${esc(fmt(oc.op_monto, factura?.moneda || oc.moneda))}</b></p>`
+    : `<table class="it"><thead><tr><th>#</th><th>Descripción</th><th class="n">Cantidad</th><th class="n">Precio unitario</th><th class="n">Subtotal</th></tr></thead><tbody>${filas}</tbody><tfoot><tr><td colspan="4" class="n">TOTAL</td><td class="n">${esc(fmt(oc.total, oc.moneda))}</td></tr></tfoot></table>
+       ${oc.entrega ? `<p><b>Fecha de entrega:</b> ${esc(fechaLinda(oc.entrega))}</p>` : ""}${oc.condiciones ? `<p><b>Condiciones:</b> ${esc(oc.condiciones)}</p>` : ""}
+       <p class="mut">Al entregar, subí el remito firmado en el Área Proveedores de Gasti indicando este número de orden. La factura debe hacer referencia a ${esc(oc.numero)}.</p>`;
+  const html = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>${esc(num)}</title><style>
+    body{font:14px/1.45 Arial,sans-serif;color:#111;margin:32px}h1{font-size:26px;margin:0}header{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:3px solid #111;padding-bottom:12px;margin-bottom:16px}
+    .num{font-size:20px;font-weight:700;text-align:right}.mut{color:#555}table{width:100%;border-collapse:collapse;margin:12px 0}th,td{border:1px solid #bbb;padding:6px 8px;text-align:left}th{background:#f1f1f1}
+    .n{text-align:right}tfoot td{font-weight:700}.big{font-size:18px}.firmas{display:flex;gap:40px;margin-top:60px}.firmas div{flex:1;border-top:1px solid #111;padding-top:6px;text-align:center}
+    .anul{color:#c0260a;font-size:22px;font-weight:700;border:3px solid #c0260a;display:inline-block;padding:4px 12px;transform:rotate(-4deg)}
+    @media print{button{display:none}body{margin:12mm}}</style></head><body>
+    <header><div><h1>${esc(empresa)}</h1><div class="mut">${esOP ? "Orden de pago" : "Orden de compra"}</div></div><div class="num">${esc(num)}<div class="mut" style="font-size:13px;font-weight:400">Fecha ${esc(fechaLinda(esOP ? oc.op_fecha : oc.fecha))}</div></div></header>
+    ${oc.estado === "anulada" ? '<p class="anul">ANULADA</p>' : ""}
+    <p><b>Proveedor:</b> ${esc(proveedor.nombre || "")}${proveedor.cuit ? " · CUIT " + esc(proveedor.cuit) : ""}${proveedor.condicion_iva ? " · " + esc(proveedor.condicion_iva) : ""}</p>
+    ${cuerpo}
+    <div class="firmas"><div>${esOP ? "Autorizó" : "Emitió"}</div><div>${esOP ? "Recibí conforme" : "Aprobó"}</div></div>
+    <p style="margin-top:24px"><button onclick="print()">Imprimir o guardar PDF</button></p>
+    <script>setTimeout(()=>print(),400)<\/script></body></html>`;
+  const w = window.open("", "_blank");
+  if (!w) return toast("Permití las ventanas emergentes para ver el documento.");
+  w.document.open(); w.document.write(html); w.document.close();
+}
