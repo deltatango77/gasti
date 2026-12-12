@@ -55,6 +55,12 @@ const F = { mes: mesActual(), empresa: "", empleado: "", estado: "" };
 const nomEmp = (id) => empresas.find((e) => e.id === id)?.nombre || "Sin empresa";
 const nomPer = (id) => { const p = perfiles.find((x) => x.id === id); return p ? p.nombre || p.email : "?"; };
 const carPer = (id) => perfiles.find((x) => x.id === id)?.cargo || "";
+/* Niveles: quién ve y quién aprueba (lo mismo se controla en Supabase) */
+const NIVELES = { empleado: "Empleado (ve solo lo suyo)", jefe: "Jefe (ve y aprueba a su equipo)", gerente: "Gerente (ve y aprueba sus empresas)", contadora: "Contadora (solo ve y baja Excel)", admin: "Administrador (todo)" };
+const esAdmin = () => yo?.rol === "admin";
+const misEmpresas = () => (yo?.rol === "gerente" || yo?.rol === "contadora") && (yo.empresas_ver || []).length ? empresas.filter((e) => yo.empresas_ver.includes(e.id)) : empresas;
+const esDeMiEquipo = (uid) => (perfiles.find((x) => x.id === uid)?.jefe_email || "").toLowerCase() === (yo?.email || "").toLowerCase();
+const puedeAprobar = (g) => esAdmin() || (g.usuario_id !== yo.id && ((yo.rol === "gerente" && (yo.empresas_ver || []).includes(g.empresa_id)) || (yo.rol === "jefe" && esDeMiEquipo(g.usuario_id))));
 
 async function iniciar() {
   if (!sb) { main.innerHTML = '<div class="card"><h2>Falta configurar</h2><p>Completá el archivo config.js.</p></div>'; return; }
@@ -63,8 +69,9 @@ async function iniciar() {
   $("salir").classList.remove("hide");
   if (necesitaClave(ses)) return crearClave(main, async () => { const r = await sb.auth.getSession(); ses = r.data.session; iniciar(); });
   const { data: p } = await sb.from("perfiles").select("*").eq("id", ses.user.id).maybeSingle(); yo = p;
-  if (!yo || yo.rol !== "admin") { main.innerHTML = `<div class="card"><h2>Sin permiso</h2><p>Tu usuario (${esc(ses.user.email)}) no es administrador. Si sos vos quien administra, seguí el paso para hacerte administrador.</p></div>`; return; }
-  $("chats").classList.remove("hide");
+  if (!yo || !yo.activo || !yo.rol || yo.rol === "empleado") { main.innerHTML = `<div class="card"><h2>Sin permiso</h2><p>Tu usuario (${esc(ses.user.email)}) no tiene permiso para ver la Central. Pedile al administrador que te asigne un nivel (jefe, gerente o contadora).</p></div>`; return; }
+  if (esAdmin()) $("chats").classList.remove("hide");
+  else tab = "gastos";
   await cargarBase(); render();
 }
 async function cargarBase() {
@@ -79,12 +86,15 @@ async function cargarGastos() {
   if (F.estado) q = q.eq("estado", F.estado);
   const { data, error } = await q; if (error) { toast("No se pudieron cargar los gastos."); gastos = []; return; }
   gastos = data; sel.clear();
+  const nc = (x) => String(x || "").toLowerCase().normalize("NFD").replace(/[^a-z0-9]/g, "").slice(0, 6), vistos = {};
+  gastos.forEach((g) => { if (g.estado === "rechazado") return; const k = g.fecha + "|" + Number(g.monto) + "|" + nc(g.comercio); (vistos[k] = vistos[k] || []).push(g); });
+  Object.values(vistos).forEach((l) => l.length > 1 && l.forEach((g) => (g._dup = l.length)));
   const paths = gastos.filter((g) => g.foto_path && !urls[g.foto_path]).map((g) => g.foto_path);
   for (let i = 0; i < paths.length; i += 100) { const { data: s } = await sb.storage.from("tickets").createSignedUrls(paths.slice(i, i + 100), 7200); (s || []).forEach((x) => x.signedUrl && (urls[x.path] = x.signedUrl)); }
 }
 
 function render() {
-  main.innerHTML = `<div class="tabs"><button data-t="gastos" class="${tab === "gastos" ? "on" : ""}">Gastos</button><button data-t="empleados" class="${tab === "empleados" ? "on" : ""}">Empleados y empresas</button></div><div id="tab"></div>`;
+  main.innerHTML = `<div class="tabs"><button data-t="gastos" class="${tab === "gastos" ? "on" : ""}">Gastos</button>${esAdmin() ? `<button data-t="empleados" class="${tab === "empleados" ? "on" : ""}">Empleados y empresas</button>` : `<span class="mut" style="align-self:center;margin-left:8px">Tu nivel: ${esc(NIVELES[yo.rol] || yo.rol)}</span>`}</div><div id="tab"></div>`;
   main.querySelector(".tabs").onclick = (e) => { const t = e.target.dataset.t; if (t) { tab = t; render(); } };
   tab === "gastos" ? vistaGastos() : vistaEmpleados();
 }
@@ -94,7 +104,7 @@ async function vistaGastos() {
   const T = $("tab");
   T.innerHTML = `<div class="filt card">
    <div><label for="qMes">Mes</label><input type="month" id="qMes" value="${esc(F.mes)}"></div>
-   <div><label for="qEmp">Empresa</label><select id="qEmp"><option value="">Todas</option>${empresas.map((e) => `<option value="${e.id}"${String(e.id) === F.empresa ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div>
+   <div><label for="qEmp">Empresa</label><select id="qEmp"><option value="">Todas</option>${misEmpresas().map((e) => `<option value="${e.id}"${String(e.id) === F.empresa ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div>
    <div><label for="qPer">Empleado</label><select id="qPer"><option value="">Todos</option>${perfiles.filter((p) => !F.empresa || String(p.empresa_id) === F.empresa).map((p) => `<option value="${esc(p.id)}"${p.id === F.empleado ? " selected" : ""}>${esc(p.nombre || p.email)}</option>`).join("")}</select></div>
    <div><label for="qEst">Estado</label><select id="qEst"><option value="">Todos</option>${Object.entries(ESTADOS).map(([k, v]) => `<option value="${k}"${k === F.estado ? " selected" : ""}>${v}</option>`).join("")}</select></div>
    <button class="btn dark" id="xls" type="button">Ver Excel para la contadora</button></div>
@@ -116,14 +126,14 @@ function resultados() {
    <div class="kpi">Aprobado<b>${esc(sumar(apr))}</b></div><div class="kpi">Pendientes de revisar<b>${pend.length}</b></div></div>
    <div class="cols"><div class="card"><h2 style="font-size:20px;margin-bottom:8px">Por empresa</h2>${barras(vivos, "empresa_id", nomEmp)}</div>
    <div class="card"><h2 style="font-size:20px;margin-bottom:8px">Por empleado</h2>${barras(vivos, "usuario_id", nomPer)}</div></div>
-   <div class="selbar"><h2 style="font-size:22px;flex:1">Comprobantes (${gastos.length})</h2><button class="btn sm" id="apSel" type="button" disabled>Aprobar seleccionados</button></div>
+   <div class="selbar"><h2 style="font-size:22px;flex:1">Comprobantes (${gastos.length})</h2><button class="btn sm${gastos.some(puedeAprobar) ? "" : " hide"}" id="apSel" type="button" disabled>Aprobar seleccionados</button></div>
    ${gastos.length ? `<div class="scroll"><table class="stack"><thead><tr><th><input type="checkbox" id="all" aria-label="Seleccionar todos"></th><th>Ticket</th><th>Fecha</th><th>Empleado</th><th>Empresa</th><th>Comercio</th><th>Categoría</th><th class="num">Monto</th><th>Estado</th><th></th></tr></thead><tbody>
-   ${gastos.map((g) => `<tr data-id="${esc(g.id)}"><td>${g.estado === "pendiente" ? `<input type="checkbox" class="ck" aria-label="Seleccionar">` : ""}</td>
+   ${gastos.map((g) => `<tr data-id="${esc(g.id)}"><td>${g.estado === "pendiente" && puedeAprobar(g) ? `<input type="checkbox" class="ck" aria-label="Seleccionar">` : ""}</td>
     <td>${g.foto_path && urls[g.foto_path] ? `<img class="thumb" src="${esc(urls[g.foto_path])}" data-z="${esc(urls[g.foto_path])}" alt="Ticket">` : '<span class="mut">Sin foto</span>'}</td>
     <td>${esc(fechaLinda(g.fecha))}</td><td>${esc(nomPer(g.usuario_id))}${carPer(g.usuario_id) ? `<div class="mut">${esc(carPer(g.usuario_id))}</div>` : ""}</td><td>${esc(nomEmp(g.empresa_id))}</td>
     <td>${esc(g.comercio || "")}${g.nota ? `<div class="mut">${esc(g.nota)}</div>` : ""}${g.cuit ? `<div class="mut">CUIT ${esc(g.cuit)}</div>` : ""}</td><td>${esc(g.categoria)}</td>
-    <td class="num">${esc(fmt(g.monto, g.moneda))}</td><td>${badge(g.estado)}${g.motivo ? `<div class="mut">${esc(g.motivo)}</div>` : ""}</td>
-    <td class="wide"><div class="acc">${g.estado !== "aprobado" ? '<button class="btn sm" data-a="aprobado">Aprobar</button>' : ""}${g.estado !== "observado" && g.estado !== "aprobado" ? '<button class="btn sm" data-a="observar">Falta ticket</button>' : ""}${g.estado !== "rechazado" ? '<button class="btn sm" data-a="rechazar">Rechazar</button>' : ""}${g.estado !== "pendiente" ? '<button class="btn sm" data-a="pendiente">Deshacer</button>' : ""}</div></td></tr>`).join("")}
+    <td class="num">${esc(fmt(g.monto, g.moneda))}</td><td>${badge(g.estado)}${g._dup ? '<div class="dup" title="Mismo comercio, fecha y monto que otro gasto">⚠️ Posible duplicado</div>' : ""}${g.motivo ? `<div class="mut">${esc(g.motivo)}</div>` : ""}</td>
+    <td class="wide">${!puedeAprobar(g) ? '<span class="mut">Solo lectura</span>' : `<div class="acc">${g.estado !== "aprobado" ? '<button class="btn sm" data-a="aprobado">Aprobar</button>' : ""}${g.estado !== "observado" && g.estado !== "aprobado" ? '<button class="btn sm" data-a="observar">Falta ticket</button>' : ""}${g.estado !== "rechazado" ? '<button class="btn sm" data-a="rechazar">Rechazar</button>' : ""}${g.estado !== "pendiente" ? '<button class="btn sm" data-a="pendiente">Deshacer</button>' : ""}</div>`}</td></tr>`).join("")}
    </tbody></table></div>` : '<p class="mut">No hay comprobantes con estos filtros.</p>'}`;
   const tb = $("res").querySelector("tbody"); if (!tb) return;
   const upd = () => { $("apSel").disabled = !sel.size; $("apSel").textContent = sel.size ? `Aprobar seleccionados (${sel.size})` : "Aprobar seleccionados"; };
@@ -180,7 +190,7 @@ function armarHojas() {
   Object.entries(pe).forEach(([k, v]) => { const [e, m] = k.split("|"); res.push([nomEmp(+e), "", "", "", m, v]); resEmp[res.length - 1] = +e; });
   const hojas = [{ nombre: "Resumen", filas: res, anchos: [24, 24, 20, 13, 8, 14, 14, 14], cab: 3, plata: [5, 6, 7], emp: (r) => resEmp[r] }];
   hojas.push({ nombre: "Todos los gastos", filas: [cab, ...gastos.map(fila), ...totalFilas(gastos)], anchos, cab: 0, plata: [10], emp: (r) => gastos[r - 1]?.empresa_id });
-  empresas.filter((e) => !F.empresa || String(e.id) === F.empresa).forEach((e) => {
+  misEmpresas().filter((e) => !F.empresa || String(e.id) === F.empresa).forEach((e) => {
     const l = gastos.filter((g) => g.empresa_id === e.id);
     hojas.push({ nombre: e.nombre.slice(0, 31), filas: [cab, ...l.map(fila), ...totalFilas(l)], anchos, cab: 0, plata: [10], vacia: !l.length, empresa: e.id, emp: () => e.id });
   });
@@ -256,19 +266,25 @@ async function vistaEmpleados() {
   autorizados = data; await cargarBase();
   const opEmp = (sel) => empresas.map((e) => `<option value="${e.id}"${e.id === sel ? " selected" : ""}>${esc(e.nombre)}</option>`).join("");
   const reg = (m) => perfiles.find((p) => (p.email || "").toLowerCase() === m);
+  const opNiv = (sel) => Object.entries(NIVELES).map(([k, v]) => `<option value="${k}"${k === sel ? " selected" : ""}>${esc(v)}</option>`).join("");
+  const opJefe = (sel, yoMismo) => '<option value="">Sin jefe (aprueba gerente o admin)</option>' + autorizados.filter((a) => a.email !== yoMismo && ["jefe", "gerente", "admin"].includes(a.rol)).map((a) => `<option value="${esc(a.email)}"${a.email === sel ? " selected" : ""}>${esc(a.nombre)}</option>`).join("");
+  const chEmp = (lista, cls) => empresas.map((e) => `<label class="ev"><input type="checkbox" class="${cls}" value="${e.id}"${(lista || []).includes(e.id) ? " checked" : ""}> ${esc(e.nombre)}</label>`).join("");
   T.innerHTML = `<div class="card" style="margin-bottom:16px"><h2 style="font-size:20px">Habilitar un empleado</h2>
    <p class="mut">Solo pueden entrar los mails que agregues acá. El nombre, cargo y empresa los fijás vos y el empleado no los puede cambiar.</p>
    <div class="grid2"><div><label for="nMail">Mail</label><input id="nMail" type="email" placeholder="nombre@empresa.com"></div><div><label for="nNom">Nombre y apellido</label><input id="nNom"></div>
    <div><label for="nCar">Cargo</label><input id="nCar" placeholder="Ej: Vendedor"></div><div><label for="nEmp2">Empresa</label><select id="nEmp2">${opEmp()}</select></div></div>
-   <label for="nRol">Rol</label><select id="nRol" style="max-width:260px"><option value="empleado">Empleado</option><option value="admin">Administrador</option></select>
+   <div class="grid2"><div><label for="nRol">Nivel de autorización</label><select id="nRol">${opNiv("empleado")}</select></div><div><label for="nJefe">Jefe que aprueba sus gastos (opcional)</label><select id="nJefe">${opJefe("")}</select></div></div>
+   <div id="nEvBox" class="hide"><label>Empresas que puede ver (si no marcás ninguna y es contadora, ve todas)</label><div class="evs">${chEmp([], "nEv")}</div></div>
    <div style="margin-top:14px"><button class="btn pri" id="nOk" type="button">Habilitar</button></div><p class="err" id="nErr"></p></div>
    <div class="card" style="margin-bottom:16px"><p style="margin:0">Después mandale este link por WhatsApp: <b id="lnk"></b> <button class="btn sm" id="cp" type="button">Copiar</button></p>
    <p class="mut" style="margin:6px 0 0">Entra con su mail. En el celular: Android, menú ⋮ y "Instalar app"; iPhone, botón Compartir y "Agregar a inicio".</p></div>
-   <div class="scroll"><table class="stack"><thead><tr><th>Nombre</th><th>Cargo</th><th>Mail</th><th>Empresa</th><th>Rol</th><th>Estado</th><th></th></tr></thead><tbody>
+   <div class="scroll"><table class="stack"><thead><tr><th>Nombre</th><th>Cargo</th><th>Mail</th><th>Empresa</th><th>Nivel</th><th>Jefe</th><th>Empresas que ve</th><th>Estado</th><th></th></tr></thead><tbody>
    ${autorizados.map((a) => `<tr data-m="${esc(a.email)}"><td><input data-f="nombre" aria-label="Nombre" value="${esc(a.nombre)}" style="min-height:38px"></td>
     <td><input data-f="cargo" aria-label="Cargo" value="${esc(a.cargo || "")}" style="min-height:38px"></td><td>${esc(a.email)}</td>
     <td><select data-f="empresa_id" aria-label="Empresa">${opEmp(a.empresa_id)}</select></td>
-    <td><select data-f="rol" aria-label="Rol"${a.email === (ses.user.email || "").toLowerCase() ? " disabled" : ""}><option value="empleado"${a.rol === "empleado" ? " selected" : ""}>Empleado</option><option value="admin"${a.rol === "admin" ? " selected" : ""}>Administrador</option></select></td>
+    <td><select data-f="rol" aria-label="Rol"${a.email === (ses.user.email || "").toLowerCase() ? " disabled" : ""}>${opNiv(a.rol)}</select></td>
+    <td><select data-f="jefe_email" aria-label="Jefe">${opJefe(a.jefe_email || "", a.email)}</select></td>
+    <td>${a.rol === "gerente" || a.rol === "contadora" ? `<div class="evs">${chEmp(a.empresas_ver, "ev")}</div>` : '<span class="mut">—</span>'}</td>
     <td>${reg(a.email) ? '<span class="badge b-aprobado">Ya entró</span>' : '<span class="badge b-pendiente">Todavía no entró</span>'}</td>
     <td>${a.email === (ses.user.email || "").toLowerCase() ? "" : '<button class="btn sm" data-q="1">Quitar acceso</button>'}</td></tr>`).join("")}
    </tbody></table></div>
@@ -279,17 +295,23 @@ async function vistaEmpleados() {
   $("nOk").onclick = async () => {
     const email = $("nMail").value.trim().toLowerCase(), nombre = $("nNom").value.trim();
     if (!/^\S+@\S+\.\S+$/.test(email) || !nombre) return ($("nErr").textContent = "Completá el mail y el nombre.");
-    const { error } = await sb.from("autorizados").upsert({ email, nombre, cargo: $("nCar").value.trim(), empresa_id: Number($("nEmp2").value), rol: $("nRol").value });
+    const empresas_ver = [...T.querySelectorAll(".nEv:checked")].map((c) => Number(c.value));
+    const { error } = await sb.from("autorizados").upsert({ email, nombre, cargo: $("nCar").value.trim(), empresa_id: Number($("nEmp2").value), rol: $("nRol").value, jefe_email: $("nJefe").value || null, empresas_ver });
     if (error) return ($("nErr").textContent = "No se pudo guardar: " + error.message);
     toast(nombre + " ya puede entrar."); vistaEmpleados();
   };
+  $("nRol").onchange = () => $("nEvBox").classList.toggle("hide", !["gerente", "contadora"].includes($("nRol").value));
   const tb = T.querySelector("tbody");
   tb.onchange = async (e) => {
-    const f = e.target.dataset.f, m = e.target.closest("tr").dataset.m; if (!f) return;
-    const v = f === "empresa_id" ? Number(e.target.value) : e.target.value.trim();
+    const tr = e.target.closest("tr"), m = tr.dataset.m;
+    let f = e.target.dataset.f, v;
+    if (e.target.classList.contains("ev")) { f = "empresas_ver"; v = [...tr.querySelectorAll(".ev:checked")].map((c) => Number(c.value)); }
+    else if (!f) return;
+    else v = f === "empresa_id" ? Number(e.target.value) : f === "jefe_email" ? e.target.value || null : e.target.value.trim();
     const { error } = await sb.from("autorizados").update({ [f]: v }).eq("email", m);
     if (error) return toast("No se pudo guardar: " + error.message);
     toast("Guardado."); await cargarBase();
+    if (f === "rol") vistaEmpleados();
   };
   tb.onclick = async (e) => {
     const b = e.target.closest("[data-q]"); if (!b) return;

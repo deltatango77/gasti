@@ -57,7 +57,7 @@ async function iniciar() {
   if (!perfil) { main.innerHTML = `<div class="card"><h2>Mail no habilitado</h2><p>Tu mail (${esc(ses.user.email)}) todavía no está habilitado en Gasti. Pedile a administración que te agregue.</p></div>`; return; }
   if (perfil.activo === false) { main.innerHTML = '<div class="card"><h2>Usuario desactivado</h2><p>Hablá con administración.</p></div>'; return; }
   const emp = empresas.find((x) => x.id === perfil.empresa_id);
-  if (perfil.rol === "admin") $("central").classList.remove("hide");
+  if (perfil.rol && perfil.rol !== "empleado") $("central").classList.remove("hide");
   $("quien").textContent = [perfil.nombre, perfil.cargo, emp && emp.nombre].filter(Boolean).join(" · ");
   inicio();
 }
@@ -163,7 +163,10 @@ async function nuevaFoto(f) {
 $("cam").onchange = (e) => { nuevaFoto(e.target.files[0]); e.target.value = ""; };
 $("gal").onchange = (e) => { nuevaFoto(e.target.files[0]); e.target.value = ""; };
 
+let dupOk = false;
+const normCom = (x) => String(x || "").toLowerCase().normalize("NFD").replace(/[^a-z0-9]/g, "");
 function formulario(d, aviso = "", url = "") {
+  dupOk = false;
   main.innerHTML = `${url ? `<img class="prev" src="${url}" alt="Ticket escaneado">` : ""}
    ${aviso ? `<div class="aviso">${esc(aviso)}</div>` : url ? '<div class="aviso" style="background:#e3f5ea;color:#145c33">Listo, revisá que los datos estén bien y guardá.</div>' : ""}
    <div class="grid2"><div><label for="fFecha">Fecha</label><input id="fFecha" type="date" value="${esc(/^\d{4}-\d{2}-\d{2}$/.test(d.fecha || "") ? d.fecha : hoy())}"></div>
@@ -187,6 +190,14 @@ async function guardar() {
   if (!monto || monto <= 0) return ($("fErr").textContent = "Poné el monto total del ticket.");
   if (!$("fCom").value.trim()) return ($("fErr").textContent = "Poné el nombre del comercio.");
   $("fOk").disabled = true; $("fOk").textContent = "Guardando…";
+  if (!dupOk) {
+    const { data: dup } = await sb.from("gastos").select("id,comercio,estado").eq("usuario_id", ses.user.id).eq("fecha", $("fFecha").value || hoy()).eq("monto", monto);
+    const c = normCom($("fCom").value), igual = (dup || []).filter((x) => (!editando || x.id !== editando.id) && x.estado !== "rechazado" && (() => { const o = normCom(x.comercio); return !o || !c || o === c || o.includes(c) || c.includes(o) || o.slice(0, 5) === c.slice(0, 5); })());
+    if (igual.length) {
+      dupOk = true; $("fOk").disabled = false; $("fOk").textContent = "Guardar igual";
+      return ($("fErr").innerHTML = "⚠️ Ya cargaste un gasto de <b>" + esc(igual[0].comercio || "ese comercio") + "</b> con la misma fecha y el mismo monto. ¿No es el mismo ticket? Si es otro gasto, tocá <b>Guardar igual</b>.");
+    }
+  }
   let foto_path = null;
   if (foto) {
     foto_path = ses.user.id + "/" + crypto.randomUUID() + ".jpg";
