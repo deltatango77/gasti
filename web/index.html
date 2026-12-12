@@ -70,6 +70,7 @@ const IGAL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-
 async function inicio() {
   main.innerHTML = `<div class="tot"><span>Tus gastos de este mes</span><b id="tMes">…</b></div>
    <div class="hero"><button class="btn pri" id="bCam" type="button">${ICAM}Escanear ticket</button><button class="btn" id="bGal" type="button">${IGAL}Subir foto o PDF</button></div>
+   <button class="btn voz" id="bVoz" type="button">🎤 Dictar un gasto</button>
    <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" id="bMan" type="button">Cargar un gasto sin foto</button><button class="btn sm" id="bKm" type="button">🚗 Cargar kilómetros</button></div>
    <div id="notis"></div><div id="avisos"></div>
    <h2 style="margin-top:22px">Mis gastos</h2><div id="lista"><p class="mut">Cargando…</p></div>`;
@@ -77,6 +78,7 @@ async function inicio() {
   $("bGal").onclick = () => $("gal").click();
   $("bMan").onclick = () => { foto = null; editando = null; formulario({}); };
   $("bKm").onclick = () => { foto = null; editando = null; formKm({}); };
+  $("bVoz").onclick = () => { foto = null; editando = null; dictar(); };
   sb.from("avisos").select("*").eq("usuario_id", ses.user.id).eq("leido", false).order("creado", { ascending: false }).limit(10).then(({ data: av }) => {
     if (!av || !av.length || !$("notis")) return;
     $("notis").innerHTML = av.map((a) => `<div class="noti"><span>🔔 ${esc(a.texto)}</span><button class="btn sm" data-av="${a.id}" type="button">Entendido</button></div>`).join("");
@@ -156,9 +158,9 @@ async function nuevaFoto(f) {
   main.innerHTML = `<img class="prev" src="${url}" alt="Ticket escaneado"><div class="leyendo" id="ley"><span class="spin"></span>Gasti está leyendo el ticket…</div>`;
   let datos = {}, aviso = "";
   try {
-    const { data, error } = await sb.functions.invoke("leer-ticket", { body: { imagen: await aBase64(foto), tipo: "image/jpeg" } });
+    const { data, error } = await sb.functions.invoke("leer-ticket", { body: { imagen: await aBase64(foto), tipo: "image/jpeg", empresas: empresas.map((x) => x.nombre) } });
     if (error || !data?.datos) throw error || new Error("sin datos");
-    datos = data.datos;
+    datos = conEmpresa(data.datos);
     if (!datos.es_comprobante) aviso = "Esto no parece un comprobante. Revisá la foto o completá los datos a mano.";
     else if (!datos.legible || datos.observaciones) aviso = datos.observaciones || "Algunos datos no se leyeron bien. Revisalos antes de guardar.";
   } catch (e) {
@@ -166,7 +168,7 @@ async function nuevaFoto(f) {
     try { const r = e && e.context; if (r && typeof r.status === "number") { det = "código " + r.status; try { const j = await r.clone().json(); if (j && (j.error || j.msg || j.message)) det += ": " + (j.error || j.msg || j.message); } catch {} } else if (e && e.message) det = e.message; } catch {}
     aviso = "No pude leer el ticket automáticamente. Completá los datos a mano." + (det ? " (Detalle para soporte: " + det + ")" : "");
   }
-  if (editando) { const base = { ...editando }; for (const k of ["fecha", "comercio", "cuit", "tipo_comprobante", "categoria", "monto", "moneda"]) if (datos[k]) base[k] = datos[k]; datos = base; }
+  if (editando) { const base = { ...editando }; for (const k of ["fecha", "comercio", "cuit", "tipo_comprobante", "nro_comprobante", "iva", "categoria", "monto", "moneda", "empresa_id"]) if (datos[k]) base[k] = datos[k]; datos = base; }
   formulario(datos, aviso, url);
 }
 $("cam").onchange = (e) => { nuevaFoto(e.target.files[0]); e.target.value = ""; };
@@ -187,6 +189,48 @@ async function revisarTope(categoria, fecha, monto) {
     if (suma > Number(t.monto)) return `⚠️ Con este gasto llegás a <b>${esc(fmt(suma))}</b> en ${esc(t.categoria || "gastos")} ${t.periodo === "dia" ? "en el día" : "en el mes"}, y el tope es <b>${esc(fmt(t.monto))}</b>. Administración lo va a ver marcado. Si igual corresponde, tocá <b>Guardar igual</b> y explicá el motivo en la nota.`;
   }
   return "";
+}
+/* La IA devuelve el nombre de la empresa: lo paso a su número */
+function conEmpresa(d) {
+  const n = String(d.empresa || "").toLowerCase().trim();
+  const e = n && empresas.find((x) => x.nombre.toLowerCase() === n || x.nombre.toLowerCase().includes(n) || n.includes(x.nombre.toLowerCase().split(" ").pop()));
+  return e ? { ...d, empresa_id: e.id } : d;
+}
+/* Cargar un gasto hablando: el navegador pasa la voz a texto y Gasti completa el formulario */
+function dictar() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  main.innerHTML = `<h2>🎤 Dictá el gasto</h2>
+   <p class="mut">Decí qué fue, cuánto, para qué empresa y cuándo. Por ejemplo: <i>"Almuerzo con un cliente en La Parolaccia, 45 mil pesos, para Domus Airways, ayer"</i>.</p>
+   ${SR ? '<button class="btn mic" id="vMic" type="button" aria-label="Hablar">🎤</button><p class="mut" id="vEst" style="text-align:center">Tocá el micrófono y hablá</p>' : '<div class="aviso">Tocá el cuadro de abajo y usá el <b>micrófono del teclado</b> 🎤 para dictar.</div>'}
+   <label for="vTxt">Lo que dijiste (podés corregirlo)</label><textarea id="vTxt" rows="4" placeholder="Ej: taxi al aeropuerto 12 mil pesos Viatana hoy"></textarea>
+   <div style="display:flex;gap:8px;margin-top:16px"><button class="btn pri" id="vOk" style="flex:1">Completar el gasto</button><button class="btn" id="vNo">Cancelar</button></div><p class="err" id="vErr"></p>`;
+  let rec = null, base = "", oyendo = false;
+  const parar = () => { oyendo = false; try { rec && rec.stop(); } catch {} if ($("vMic")) { $("vMic").classList.remove("on"); $("vEst").textContent = "Tocá el micrófono para seguir hablando"; } };
+  if (SR) {
+    $("vMic").onclick = () => {
+      if (oyendo) return parar();
+      rec = new SR(); rec.lang = "es-AR"; rec.interimResults = true; rec.continuous = true;
+      base = $("vTxt").value ? $("vTxt").value.trim() + " " : "";
+      rec.onresult = (e) => { let fin = "", tmp = ""; for (let i = 0; i < e.results.length; i++) (e.results[i].isFinal ? (fin += e.results[i][0].transcript) : (tmp += e.results[i][0].transcript)); $("vTxt").value = (base + fin + tmp).trim(); };
+      rec.onerror = (e) => { parar(); if (e.error === "not-allowed" || e.error === "service-not-allowed") $("vEst").innerHTML = "No tengo permiso para el micrófono. Usá el <b>micrófono del teclado</b> en el cuadro de abajo."; };
+      rec.onend = () => { if (oyendo) parar(); };
+      try { rec.start(); oyendo = true; $("vMic").classList.add("on"); $("vEst").textContent = "Te escucho… tocá de nuevo para terminar"; } catch { parar(); }
+    };
+  }
+  $("vNo").onclick = () => { parar(); inicio(); };
+  $("vOk").onclick = async () => {
+    parar();
+    const texto = $("vTxt").value.trim(); if (!texto) return ($("vErr").textContent = "Primero decí o escribí el gasto.");
+    main.innerHTML = '<div class="leyendo"><span class="spin"></span>Gasti está armando el gasto…</div>';
+    try {
+      const { data, error } = await sb.functions.invoke("leer-ticket", { body: { texto, empresas: empresas.map((x) => x.nombre) } });
+      if (error || !data?.datos) throw error || new Error("sin datos");
+      const d = conEmpresa(data.datos); d.nota = d.nota || texto;
+      formulario(d, d.observaciones || "Revisá que esté todo bien y guardá. Si tenés el ticket, después podés sumarle la foto.");
+    } catch (e) {
+      formulario({ nota: texto }, "No pude completar el gasto solo (puede que falte actualizar la función en Supabase). Completalo a mano: te dejé lo que dijiste en la nota.");
+    }
+  };
 }
 /* Kilometraje: km × valor por km que fija la central */
 function formKm(d, aviso = "") {

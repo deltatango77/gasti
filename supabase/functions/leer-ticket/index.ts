@@ -17,7 +17,7 @@ const CATEGORIAS = ["Comida", "Transporte", "Alojamiento", "Combustible", "Peaje
 const esquema = {
   type: "object",
   additionalProperties: false,
-  required: ["es_comprobante", "fecha", "comercio", "cuit", "tipo_comprobante", "nro_comprobante", "iva", "categoria", "monto", "moneda", "legible", "observaciones"],
+  required: ["es_comprobante", "fecha", "comercio", "cuit", "tipo_comprobante", "nro_comprobante", "iva", "categoria", "monto", "moneda", "empresa", "nota", "legible", "observaciones"],
   properties: {
     es_comprobante: { type: "boolean", description: "true si la imagen es un ticket, factura o comprobante de pago" },
     fecha: { type: "string", description: "Fecha del comprobante en formato AAAA-MM-DD, o vacío si no se lee" },
@@ -29,6 +29,8 @@ const esquema = {
     categoria: { type: "string", enum: CATEGORIAS },
     monto: { type: "number", description: "TOTAL final pagado (no subtotal, no propina sugerida). 0 si no se lee" },
     moneda: { type: "string", description: "Código ISO, ej ARS, USD" },
+    empresa: { type: "string", description: "Empresa del grupo a la que corresponde el gasto (exactamente uno de los nombres dados), o vacío" },
+    nota: { type: "string", description: "Motivo o detalle breve del gasto (ej: almuerzo con cliente), o vacío" },
     legible: { type: "boolean", description: "false si la foto es borrosa o falta el total" },
     observaciones: { type: "string", description: "Aviso breve en español si algo no se pudo leer bien, o vacío" },
   },
@@ -46,14 +48,36 @@ Deno.serve(async (req) => {
   const { data: u, error: ue } = await sb.auth.getUser();
   if (ue || !u?.user) return json({ error: "Tenés que iniciar sesión" }, 401);
 
-  let body: { imagen?: string; tipo?: string };
+  let body: { imagen?: string; tipo?: string; texto?: string; empresas?: string[] };
   try { body = await req.json(); } catch { return json({ error: "Pedido inválido" }, 400); }
   const imagen = body.imagen ?? "";
+  const texto = String(body.texto ?? "").slice(0, 2000).trim();
+  const empresas = (Array.isArray(body.empresas) ? body.empresas : []).map((x) => String(x).slice(0, 80)).slice(0, 20);
   const tipo = ["image/jpeg", "image/png", "image/webp"].includes(body.tipo ?? "") ? body.tipo! : "image/jpeg";
-  if (!imagen || imagen.length > 8_000_000) return json({ error: "Falta la imagen o es muy grande" }, 400);
+  if (!texto && (!imagen || imagen.length > 8_000_000)) return json({ error: "Falta la imagen o es muy grande" }, 400);
 
   const client = new Anthropic({ apiKey: Deno.env.get("ANTHROPIC_API_KEY") });
-  const hoy = new Date().toISOString().slice(0, 10);
+  const hoy = new Date().toLocaleDateString("sv-SE", { timeZone: "America/Argentina/Buenos_Aires" });
+  const dias = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"][new Date(hoy + "T12:00:00").getDay()];
+  const listaEmp = empresas.length ? `Empresas del grupo: ${empresas.join(", ")}. ` : "";
+  const contenido = texto
+    ? [{ type: "text", text:
+        `Un empleado argentino dictó por voz este gasto (hoy es ${dias} ${hoy}): "${texto.replace(/"/g, "'")}". ` +
+        `Completá los datos. es_comprobante = true y legible = true si dijo al menos el monto. Fechas relativas ("ayer", "el lunes") convertilas a AAAA-MM-DD; si no dice fecha, usá hoy. ` +
+        `Moneda ARS salvo que diga dólares (USD), euros, reales, etc. "Lucas" o "luca" = mil pesos. ${listaEmp}` +
+        `En empresa poné exactamente el nombre de la lista si la menciona (aunque la diga incompleta o mal pronunciada), si no vacío. ` +
+        `En comercio el lugar si lo dice; si no, una descripción corta (ej: "Almuerzo"). En nota el motivo. CUIT, comprobante, número e IVA vacíos/0 salvo que los diga. ` +
+        `Categorías: ${CATEGORIAS.join(", ")}. Si falta algo importante, avisalo en observaciones en una frase.` }]
+    : [
+        { type: "image", source: { type: "base64", media_type: tipo, data: imagen } },
+        { type: "text", text:
+          `Leé este comprobante argentino de un gasto de un empleado (hoy es ${hoy}). ` +
+          `Extraé los datos pedidos. El monto es el TOTAL final. Si la fecha tiene formato DD/MM/AA, convertila a AAAA-MM-DD. ` +
+          `Datos fiscales: el CUIT es el del EMISOR (11 dígitos, formato 30-12345678-9), no el del cliente. La letra (A, B o C) suele estar en un recuadro arriba al centro. ` +
+          `El IVA solo se informa si está discriminado en el comprobante. ${listaEmp}` +
+          `Si la factura está a nombre de una de esas empresas, ponela en empresa; si no, vacío. Nota vacía. ` +
+          `Categorías: ${CATEGORIAS.join(", ")}. Si no estás seguro de un dato, dejalo vacío y avisalo en observaciones.` },
+      ];
   try {
     const r = await client.messages.create({
       model: (Deno.env.get("MODELO") || "claude-opus-5-5").trim(),
@@ -61,15 +85,7 @@ Deno.serve(async (req) => {
       output_config: { effort: "low", format: { type: "json_schema", schema: esquema } },
       messages: [{
         role: "user",
-        content: [
-          { type: "image", source: { type: "base64", media_type: tipo, data: imagen } },
-          { type: "text", text:
-            `Leé este comprobante argentino de un gasto de un empleado (hoy es ${hoy}). ` +
-            `Extraé los datos pedidos. El monto es el TOTAL final. Si la fecha tiene formato DD/MM/AA, convertila a AAAA-MM-DD. ` +
-            `Datos fiscales: el CUIT es el del EMISOR (11 dígitos, formato 30-12345678-9), no el del cliente. La letra (A, B o C) suele estar en un recuadro arriba al centro. ` +
-            `El IVA solo se informa si está discriminado en el comprobante. ` +
-            `Categorías: ${CATEGORIAS.join(", ")}. Si no estás seguro de un dato, dejalo vacío y avisalo en observaciones.` },
-        ],
+        content: contenido,
       }],
     } as any);
     if (r.stop_reason === "refusal") return json({ error: "No se pudo leer este comprobante" }, 422);

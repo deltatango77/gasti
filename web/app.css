@@ -37,3 +37,6 @@ th{font-size:13px;color:var(--mut);font-weight:600}
 .dup{color:#b26a00;font-size:12px;font-weight:700;margin-top:3px}
 .evs{display:flex;flex-wrap:wrap;gap:4px 10px}.ev{display:flex;gap:4px;align-items:center;font-size:13px;font-weight:500;margin:0;white-space:nowrap}.ev input{width:auto;min-height:0}
 .noti{display:flex;gap:10px;align-items:center;justify-content:space-between;background:#fff8e1;border:1px solid #ffe082;border-radius:12px;padding:10px 12px;margin-top:10px;font-size:14px}
+.btn.voz{width:100%;margin:10px 0;background:#e8effc;border-color:#c7d7f7;color:#1f5fd6;font-weight:700}
+.btn.mic{display:block;margin:18px auto 6px;width:96px;height:96px;border-radius:50%;font-size:40px;background:#1f5fd6;color:#fff;border:none}
+.btn.mic.on{background:#d93025;animation:lat 1s infinite}@keyframes lat{50%{transform:scale(1.08)}}
