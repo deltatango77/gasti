@@ -1,5 +1,5 @@
 /* Portal del proveedor: carga facturas solo para las empresas a las que provee y ve su estado y pagos */
-window.portalProveedor = async function ({ main, perfil, empresas, ses }) {
+window.portalProveedor = async function ({ main, perfil, empresas, ses, compartido = null }) {
   document.body.classList.add("prov");
   document.querySelector('meta[name="theme-color"]')?.setAttribute("content", "#004225");
   const misEmp = empresas.filter((e) => (perfil.empresas_ver || []).includes(e.id));
@@ -124,5 +124,5 @@ window.portalProveedor = async function ({ main, perfil, empresas, ses }) {
       foto = null; ocSel = null; toast("¡Factura enviada! Te avisamos cuando la aprueben o la paguen."); inicio();
     };
   }
-  inicio();
+  if (compartido) nueva(compartido); else inicio();
 };

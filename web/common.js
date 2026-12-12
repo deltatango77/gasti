@@ -111,3 +111,15 @@ function imprimirOC(oc, { empresa = "", proveedor = {}, factura = null, tipo = "
   if (!w) return toast("Permití las ventanas emergentes para ver el documento.");
   w.document.open(); w.document.write(html); w.document.close();
 }
+
+/* Archivo compartido a Gasti desde otra app (WhatsApp, Archivos…) */
+async function tomarCompartido(borrar = true) {
+  if (!new URLSearchParams(location.search).has("compartido") || !("caches" in window)) return null;
+  try {
+    const c = await caches.open("gasti-compartido"), r = await c.match("archivo");
+    if (!r) return null;
+    const b = await r.blob(), f = new File([b], decodeURIComponent(r.headers.get("X-Nombre") || "archivo"), { type: b.type || r.headers.get("Content-Type") || "" });
+    if (borrar) { await c.delete("archivo"); history.replaceState(null, "", location.pathname); }
+    return f;
+  } catch { return null; }
+}

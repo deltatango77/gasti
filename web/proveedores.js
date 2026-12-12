@@ -27,7 +27,10 @@ async function iniciar() {
   const { data: p } = await sb.from("perfiles").select("*").eq("id", ses.user.id).maybeSingle(); yo = p;
   if (!yo || !["admin", "gerente", "contadora"].includes(yo.rol)) { main.innerHTML = '<div class="card"><h2>Sin permiso</h2><p>Proveedores lo ven el administrador, los gerentes y la contadora.</p></div>'; return; }
   const e = await sb.from("empresas").select("*").order("id"); empresas = e.data || [];
-  await cargar(); render();
+  await cargar();
+  const comp = await tomarCompartido();
+  if (comp && misEmpresas().some((e) => puedePagar(e.id))) { tab = "facturas"; render(); return nuevaFactura(comp); }
+  render();
 }
 async function cargar() {
   const [p, f] = await Promise.all([sb.from("proveedores").select("*").order("nombre"), sb.from("facturas_prov").select("*").order("vencimiento", { ascending: true, nullsFirst: false }).limit(5000)]);

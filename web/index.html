@@ -61,11 +61,19 @@ async function iniciar() {
   await cargarViajes();
   if (!perfil) { main.innerHTML = `<div class="card"><h2>Mail no habilitado</h2><p>Tu mail (${esc(ses.user.email)}) todavía no está habilitado en Gasti. Pedile a administración que te agregue.</p></div>`; return; }
   if (perfil.activo === false) { main.innerHTML = '<div class="card"><h2>Usuario desactivado</h2><p>Hablá con administración.</p></div>'; return; }
-  if (perfil.rol === "proveedor") { $("quien").textContent = perfil.nombre + " · Proveedor"; return window.portalProveedor({ main, perfil, empresas, ses }); }
+  if (perfil.rol === "proveedor") { $("quien").textContent = perfil.nombre + " · Proveedor"; return window.portalProveedor({ main, perfil, empresas, ses, compartido: await tomarCompartido() }); }
   const emp = empresas.find((x) => x.id === perfil.empresa_id);
   if (perfil.rol && !["empleado", "proveedor"].includes(perfil.rol)) $("central").classList.remove("hide");
   $("quien").textContent = [perfil.nombre, perfil.cargo, emp && emp.nombre].filter(Boolean).join(" · ");
-  inicio();
+  const comp = await tomarCompartido(false);
+  if (!comp) return inicio();
+  if (!["admin", "gerente"].includes(perfil.rol)) { await tomarCompartido(); return nuevaFoto(comp); }
+  main.innerHTML = `<div class="hola">${GASTI_SVG}<div class="globo">Me llegó <b>${esc(comp.name)}</b>. ¿Qué es?</div></div>
+   <div class="hero"><button class="btn pri" id="cGas" type="button">🧾 Un gasto mío</button><button class="btn" id="cFac" type="button">🏭 Factura de un proveedor</button></div>
+   <button class="btn sm" id="cNo" type="button" style="margin-top:10px">Cancelar</button>`;
+  $("cGas").onclick = async () => { await tomarCompartido(); nuevaFoto(comp); };
+  $("cFac").onclick = () => { location.href = "proveedores.html?compartido=1"; };
+  $("cNo").onclick = async () => { await tomarCompartido(); inicio(); };
 }
 
 const ICAM = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3"/><path d="M7 12h10"/></svg>';
