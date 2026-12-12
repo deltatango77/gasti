@@ -1,5 +1,6 @@
 select c.relname from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relkind='r' and not c.relrowsecurity;
 insert into proveedores (id, nombre, cuit, cbu) overriding system value values (1,'Prov Uno','30-11111111-1','CBU-UNO'),(2,'Prov Dos','30-22222222-2','CBU-DOS');
+alter table proveedores alter column id restart with 100;
 insert into autorizados (email,nombre,empresa_id,rol,jefe_email,empresas_ver,proveedor_id) values
 ('admin@x.com','Admin',1,'admin',null,'{}',null),
 ('ger@x.com','Gerente',1,'gerente',null,'{1}',null),
