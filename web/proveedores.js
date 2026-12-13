@@ -686,31 +686,101 @@ function detalleOC(oc) {
 const COLC = ["FFD54F", "4FC3F7", "AED581", "FFB74D", "BA68C8", "4DB6AC", "F06292", "90A4AE", "A1887F", "7986CB", "81C784", "E57373", "FF8A65"];
 const EMPC = { cibus: ["2E7D32", "E8F5E9"], domus: ["1565C0", "E3F2FD"], craso: ["E65100", "FFF3E0"], picta: ["6A1B9A", "F3E5F5"], viatana: ["00838F", "E0F7FA"] };
 const colorEmp = (id) => { const n = nomEmp(id).toLowerCase(), k = Object.keys(EMPC).find((x) => n.includes(x)); return k ? EMPC[k] : ["455A64", "ECEFF1"]; };
-async function excel() {
-  if (!window.ExcelJS) return toast("No se pudo cargar el generador de Excel.");
-  const l = filtradas(), wb = new ExcelJS.Workbook();
-  const cab = ["Vencimiento", "Empresa", "Proveedor", "CUIT", "Tipo", "Número", "Fecha", "Concepto", "Moneda", "Total", "IVA", "Pagado", "Saldo", "Estado"];
-  const fila = (f) => { const p = provs.find((x) => x.id === f.proveedor_id) || {}; return [f.vencimiento || "", nomEmp(f.empresa_id), p.nombre || "", p.cuit || "", f.tipo || "", f.numero || "", f.fecha, f.concepto || "", f.moneda, Number(f.monto), Number(f.iva) || 0, Number(f.pagado) || 0, saldo(f), ESTF[f.estado]]; };
-  const hoja = (nombre, lista, color) => {
-    const ws = wb.addWorksheet(nombre.slice(0, 31), { properties: { tabColor: { argb: "FF" + (color ? color[0] : "1F5FD6") } } });
-    ws.columns = [12, 20, 28, 15, 11, 16, 11, 30, 8, 14, 12, 14, 14, 11].map((w) => ({ width: w }));
-    const h = ws.addRow(cab); h.eachCell((c, n) => { c.font = { bold: true }; c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF" + COLC[(n - 1) % COLC.length] } }; });
-    lista.forEach((f) => { const r = ws.addRow(fila(f)), ec = colorEmp(f.empresa_id); r.eachCell({ includeEmpty: true }, (c, n) => { c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF" + ec[1] } }; if (n >= 10 && n <= 13) c.numFmt = "#,##0.00"; }); });
-    const t = {}; lista.forEach((f) => { const x = (t[f.moneda] = t[f.moneda] || [0, 0, 0, 0]); x[0] += Number(f.monto); x[1] += Number(f.iva) || 0; x[2] += Number(f.pagado) || 0; x[3] += saldo(f); });
-    Object.entries(t).forEach(([m, v]) => { const r = ws.addRow(["", "", "", "", "", "", "", "TOTAL", m, ...v, ""]); r.font = { bold: true }; r.eachCell((c, n) => { if (n >= 10 && n <= 13) c.numFmt = "#,##0.00"; }); });
-    ws.views = [{ state: "frozen", ySplit: 1 }];
-  };
-  const res = wb.addWorksheet("Por proveedor", { properties: { tabColor: { argb: "FF1F5FD6" } } });
-  res.columns = [30, 16, 22, 10, 16].map((w) => ({ width: w }));
-  res.addRow(["Proveedores · saldo a pagar al " + fechaLinda(hoy())]).font = { bold: true, size: 14 }; res.addRow([]);
-  const h = res.addRow(["Proveedor", "CUIT", "Empresa", "Moneda", "Saldo"]); h.eachCell((c, n) => { c.font = { bold: true }; c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF" + COLC[n - 1] } }; });
-  const g = {}; l.filter((f) => ["pendiente", "aprobada"].includes(f.estado)).forEach((f) => { const k = f.proveedor_id + "|" + f.empresa_id + "|" + f.moneda; g[k] = (g[k] || 0) + saldo(f); });
-  Object.entries(g).sort((a, b) => b[1] - a[1]).forEach(([k, v]) => { const [p, e, m] = k.split("|"); const r = res.addRow([nomProv(p), provs.find((x) => x.id === +p)?.cuit || "", nomEmp(e), m, v]); r.getCell(5).numFmt = "#,##0.00"; r.eachCell((c) => (c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF" + colorEmp(e)[1] } })); });
-  hoja("Todas las facturas", l, null);
-  misEmpresas().filter((e) => !F.empresa || String(e.id) === F.empresa).forEach((e) => hoja(e.nombre, l.filter((f) => f.empresa_id === e.id), colorEmp(e.id)));
-  const blob = new Blob([await wb.xlsx.writeBuffer()], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
-  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `proveedores-${hoy()}.xlsx`; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+/* Excel para la contadora: facturas y pagos del período, con vista previa antes de bajar o enviar */
+const XL = { desde: "", hasta: "", emp: "" };
+const esTotP = (f) => f.some((v) => typeof v === "string" && v.startsWith("TOTAL"));
+function hojasCont(pagos) {
+  const enP = (d) => d && d >= XL.desde && d <= XL.hasta, enE = (e) => !XL.emp || String(e) === XL.emp;
+  const prov = (id) => provs.find((x) => x.id === Number(id)) || {}, comp = (f) => [f.tipo, f.numero].filter(Boolean).join(" ");
+  const ocDe = (f) => ocs.find((o) => o.id === f.oc_id || o.factura_id === f.id);
+  const fs = facts.filter((f) => enP(f.fecha) && enE(f.empresa_id) && misEmpresas().some((e) => e.id === f.empresa_id)).sort((x, y) => x.fecha.localeCompare(y.fecha));
+  const ps = pagos.map((x) => ({ ...x, f: facts.find((f) => f.id === x.factura_id) })).filter((x) => x.f && enP(x.fecha) && enE(x.f.empresa_id) && misEmpresas().some((e) => e.id === x.f.empresa_id)).sort((x, y) => x.fecha.localeCompare(y.fecha));
+  const cab = ["Fecha", "Empresa", "Movimiento", "Proveedor", "CUIT", "Comprobante", "Vence", "Detalle", "Orden de compra", "Orden de pago", "Moneda", "Facturado", "IVA", "Pagado", "Saldo de la factura", "Estado"];
+  const anchos = [11, 20, 11, 26, 14, 18, 11, 28, 15, 15, 8, 14, 12, 14, 14, 11], plata = [11, 12, 13, 14];
+  const filaF = (f) => { const o = ocDe(f); return { e: f.empresa_id, fecha: f.fecha, r: [f.fecha, nomEmp(f.empresa_id), "Factura", prov(f.proveedor_id).nombre || "", prov(f.proveedor_id).cuit || "", comp(f), f.vencimiento || "", f.concepto || "", o?.numero || "", o?.op_numero || "", f.moneda, Number(f.monto), Number(f.iva) || 0, "", f.estado === "rechazada" ? "" : saldo(f), ESTF[f.estado] || f.estado] }; };
+  const filaP = (x) => { const f = x.f, o = ocDe(f); return { e: f.empresa_id, fecha: x.fecha, r: [x.fecha, nomEmp(f.empresa_id), "Pago", prov(f.proveedor_id).nombre || "", prov(f.proveedor_id).cuit || "", comp(f), "", [x.medio, x.referencia].filter(Boolean).join(" · "), o?.numero || "", o?.op_numero || "", f.moneda, "", "", Number(x.monto), "", ""] }; };
+  const tot = (lf, lp) => { const t = {}; const z = (m) => (t[m] = t[m] || [0, 0, 0, 0]);
+    lf.filter((f) => f.estado !== "rechazada").forEach((f) => { const v = z(f.moneda); v[0] += Number(f.monto); v[1] += Number(f.iva) || 0; v[3] += saldo(f); });
+    lp.forEach((x) => (z(x.f.moneda)[2] += Number(x.monto)));
+    return Object.entries(t).map(([m, v]) => ({ e: null, r: ["", "", "", "", "", "", "", "TOTAL " + m + " (sin rechazadas)", "", "", m, v[0], v[1], v[2], v[3], ""] })); };
+  const hoja = (nombre, lf, lp, extra) => { const l = [...lf.map(filaF), ...lp.map(filaP)].sort((x, y) => x.fecha.localeCompare(y.fecha)); const t = tot(lf, lp); const rows = [cab, ...l.map((x) => x.r), ...t.map((x) => x.r)], em = [null, ...l.map((x) => x.e), ...t.map(() => extra?.empresa || null)]; return { nombre, filas: rows, anchos, cab: 0, plata, emp: (r) => em[r], vacia: !l.length, ...extra }; };
+  const per = "del " + fechaLinda(XL.desde) + " al " + fechaLinda(XL.hasta);
+  const res = [["Proveedores: facturas y pagos " + per + (XL.emp ? " · " + nomEmp(XL.emp) : "")], ["Generado el " + fechaLinda(hoy()) + ". Cada importe en su moneda original. \"Saldo hoy\" es lo que se le debe hoy al proveedor (todas sus facturas abiertas)."], [], ["Proveedor", "CUIT", "Empresa", "Moneda", "Facturado en el período", "Pagado en el período", "Saldo hoy"]];
+  const resE = {}, g = {}, k = (pid, e, m) => pid + "|" + e + "|" + m, z = (x) => (g[x] = g[x] || [0, 0, 0]);
+  fs.filter((f) => f.estado !== "rechazada").forEach((f) => (z(k(f.proveedor_id, f.empresa_id, f.moneda))[0] += Number(f.monto)));
+  ps.forEach((x) => (z(k(x.f.proveedor_id, x.f.empresa_id, x.f.moneda))[1] += Number(x.monto)));
+  Object.keys(g).forEach((x) => { const [pid, e, m] = x.split("|"); g[x][2] = facts.filter((f) => String(f.proveedor_id) === pid && String(f.empresa_id) === e && f.moneda === m && ["pendiente", "aprobada"].includes(f.estado)).reduce((t, f) => t + saldo(f), 0); });
+  Object.entries(g).sort(([a], [b]) => (nomEmp(a.split("|")[1]) + nomProv(a.split("|")[0])).localeCompare(nomEmp(b.split("|")[1]) + nomProv(b.split("|")[0]))).forEach(([x, v]) => { const [pid, e, m] = x.split("|"); res.push([nomProv(pid), prov(pid).cuit || "", nomEmp(e), m, ...v]); resE[res.length - 1] = +e; });
+  res.push([]); res.push(["Totales por empresa"]);
+  const ge = {}; Object.entries(g).forEach(([x, v]) => { const [, e, m] = x.split("|"), q = (ge[e + "|" + m] = ge[e + "|" + m] || [0, 0, 0]); v.forEach((n, i) => (q[i] += n)); });
+  Object.entries(ge).forEach(([x, v]) => { const [e, m] = x.split("|"); res.push([nomEmp(e), "", "", m, ...v]); resE[res.length - 1] = +e; });
+  const hojas = [{ nombre: "Resumen", filas: res, anchos: [28, 15, 20, 8, 18, 18, 16], cab: 3, plata: [4, 5, 6], emp: (r) => resE[r] }];
+  hojas.push(hoja("Facturas", fs, []), hoja("Pagos", [], ps));
+  misEmpresas().filter((e) => !XL.emp || String(e.id) === XL.emp).forEach((e) => hojas.push(hoja(e.nombre.slice(0, 31), fs.filter((f) => f.empresa_id === e.id), ps.filter((x) => x.f.empresa_id === e.id), { empresa: e.id })));
+  return hojas;
 }
+const archivoCont = () => `proveedores-${XL.desde}-al-${XL.hasta}${XL.emp ? "-" + nomEmp(XL.emp).toLowerCase().replace(/\s+/g, "-") : ""}.xlsx`;
+async function libroCont(hojas) {
+  const wb = new window.ExcelJS.Workbook();
+  hojas.forEach((s) => {
+    const ce = s.empresa ? colorEmp(s.empresa) : null;
+    const ws = wb.addWorksheet(s.nombre, { properties: { tabColor: { argb: "FF" + (ce ? ce[0] : "004225") } } });
+    ws.columns = s.anchos.map((w) => ({ width: w }));
+    const filas = s.filas.length > 1 || s.nombre === "Resumen" ? s.filas : [...s.filas, ["Sin movimientos en el período"]];
+    filas.forEach((f, r) => {
+      const row = ws.addRow(f);
+      if (r === s.cab) { row.eachCell((c, n) => { c.font = { bold: true, color: { argb: "FF111111" } }; c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF" + COLC[(n - 1) % COLC.length] } }; c.border = { bottom: { style: "thin" } }; }); row.height = 22; }
+      else if (r > s.cab) {
+        const t = esTotP(f), ec = s.emp(r) ? colorEmp(s.emp(r)) : null;
+        row.eachCell({ includeEmpty: true }, (c, n) => {
+          if (n > f.length) return;
+          if (ec) c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF" + (t ? ec[0] : ec[1]) } };
+          if (t) c.font = { bold: true, color: { argb: ec ? "FFFFFFFF" : "FF111111" } };
+          if (s.plata.includes(n - 1) && typeof c.value === "number") c.numFmt = "#,##0.00";
+        });
+      } else if (r === 0) row.getCell(1).font = { bold: true, size: 14 };
+    });
+    ws.views = [{ state: "frozen", ySplit: s.cab + 1 }];
+  });
+  return new Blob([await wb.xlsx.writeBuffer()], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+}
+async function excel() {
+  if (!window.ExcelJS) return toast("No se pudo cargar el generador de Excel. Revisá tu conexión.");
+  if (!XL.desde) { XL.desde = hoy().slice(0, 8) + "01"; XL.hasta = hoy(); }
+  XL.emp = F.empresa;
+  const { data: pagos, error } = await sb.from("pagos_prov").select("*").order("fecha").limit(10000);
+  if (error) return toast("No se pudieron leer los pagos: " + error.message);
+  let hojas, i = 0, blobP;
+  const rearmar = () => { hojas = hojasCont(pagos || []); i = Math.min(i, hojas.length - 1); blobP = libroCont(hojas); };
+  const ov = document.createElement("div"); ov.className = "prevx";
+  const pinta = () => {
+    const s = hojas[i];
+    const celda = (v, c, r) => typeof v === "number" && s.plata.includes(c) && r > s.cab ? `<td class="num">${esc(Number(v).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }))}</td>` : `<td${typeof v === "number" ? ' class="num"' : ""}>${esc(v ?? "")}</td>`;
+    const fondo = (r, t) => { const ec = r > s.cab && s.emp(r) ? colorEmp(s.emp(r)) : null; return ec ? ` style="background:#${t ? ec[0] : ec[1]}${t ? ";color:#fff" : ""}"` : ""; };
+    const cuerpo = s.filas.map((f, r) => { const t = esTotP(f); return r === s.cab ? `<tr>${f.map((v, c) => `<th style="background:#${COLC[c % COLC.length]}">${esc(v)}</th>`).join("")}</tr>` : f.length === 1 ? `<tr><td colspan="${s.anchos.length}" style="white-space:normal${r === 0 ? ";font-weight:700;font-size:16px" : ""}">${esc(f[0])}</td></tr>` : `<tr${t ? ' class="tot"' : ""}${fondo(r, t)}>${f.map((v, c) => celda(v, c, r)).join("")}</tr>`; }).join("");
+    ov.innerHTML = `<div class="prevbox"><div class="prevtop"><h2 style="font-size:24px;flex:1">Vista previa · ${esc(archivoCont())}</h2><button class="btn sm" data-x="cerrar" type="button">Cerrar</button></div>
+     <div class="filt" style="grid-template-columns:repeat(3,minmax(0,1fr))"><div><label for="xD">Desde</label><input id="xD" type="date" value="${esc(XL.desde)}"></div><div><label for="xH">Hasta</label><input id="xH" type="date" value="${esc(XL.hasta)}"></div>
+      <div><label for="xE">Empresa</label><select id="xE"><option value="">Todas</option>${misEmpresas().map((e) => `<option value="${e.id}"${String(e.id) === XL.emp ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div></div>
+     <div class="prevtabs">${hojas.map((h, k) => { const ec = h.empresa ? colorEmp(h.empresa) : null; return `<button type="button" data-h="${k}" class="${k === i ? "on" : ""}" style="${ec ? (k === i ? `background:#${ec[0]};border-color:#${ec[0]};color:#fff` : `border-top:4px solid #${ec[0]}`) : ""}">${esc(h.nombre)}${h.vacia ? " (vacía)" : ""}</button>`; }).join("")}</div>
+     <div class="scroll prevtab">${s.vacia ? '<p class="mut" style="padding:12px">Sin movimientos con los filtros elegidos.</p>' : `<table>${cuerpo}</table>`}</div>
+     <div class="prevbot"><button class="btn pri" data-x="bajar" type="button">Descargar Excel</button>${navigator.canShare ? '<button class="btn dark" data-x="compartir" type="button">Enviar (WhatsApp, mail…)</button>' : ""}<span class="mut">El archivo trae ${hojas.length} pestañas: ${esc(hojas.map((h) => h.nombre).join(", "))}.</span></div></div>`;
+  };
+  ov.onchange = (e) => { const id = e.target.id; if (!["xD", "xH", "xE"].includes(id)) return; if (id === "xD") XL.desde = e.target.value || XL.desde; if (id === "xH") XL.hasta = e.target.value || XL.hasta; if (id === "xE") XL.emp = e.target.value; if (XL.desde > XL.hasta) [XL.desde, XL.hasta] = [XL.hasta, XL.desde]; rearmar(); pinta(); };
+  ov.onclick = async (e) => {
+    if (e.target === ov) return ov.remove();
+    const h = e.target.closest("[data-h]"); if (h) { i = +h.dataset.h; return pinta(); }
+    const x = e.target.closest("[data-x]")?.dataset.x; if (!x) return;
+    if (x === "cerrar") return ov.remove();
+    if (x === "bajar") { const b = await blobP; const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = archivoCont(); document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); return; }
+    if (x === "compartir") {
+      const file = new File([await blobP], archivoCont(), { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+      if (!navigator.canShare({ files: [file] })) return toast("Este navegador no permite enviar archivos. Descargalo y adjuntalo.");
+      try { await navigator.share({ files: [file], title: archivoCont(), text: "Proveedores: facturas y pagos del " + fechaLinda(XL.desde) + " al " + fechaLinda(XL.hasta) }); } catch (err) { if (err && err.name !== "AbortError") toast("No se pudo enviar. Descargalo y adjuntalo."); }
+    }
+  };
+  rearmar(); pinta(); document.body.appendChild(ov);
+}
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") document.querySelector(".prevx")?.remove(); });
 
 $("salir").onclick = async () => { await sb.auth.signOut(); location.reload(); };
 alCambiarSesion(() => { if (!ses) iniciar(); });
