@@ -26,6 +26,7 @@ create table if not exists public.arca_tickets (       -- tickets de acceso WSAA
 alter table public.arca_config enable row level security;
 alter table public.arca_tickets enable row level security;
 revoke all on public.arca_config, public.arca_tickets from anon, authenticated;
+grant all on public.arca_config, public.arca_tickets to service_role;
 
 -- 2) Datos de ARCA en cada proveedor
 alter table public.proveedores add column if not exists arca_estado text check (arca_estado in ('ok','problema'));
