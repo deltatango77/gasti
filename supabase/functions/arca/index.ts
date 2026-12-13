@@ -186,8 +186,13 @@ Deno.serve(async (req) => {
   const { data: u } = await sb.auth.getUser();
   if (!u?.user) return json({ error: "Tenés que iniciar sesión" }, 401);
   const adm = createClient(url, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
-  const { data: yo } = await adm.from("perfiles").select("rol, activo").eq("id", u.user.id).maybeSingle();
-  if (!yo?.activo || !["admin", "gerente"].includes(yo.rol)) return json({ error: "Solo el administrador o un gerente pueden consultar ARCA" }, 403);
+  // El perfil se lee con la sesión del usuario (siempre puede ver el suyo) y, si no, con la clave de servicio
+  let { data: yo } = await sb.from("perfiles").select("rol, activo").eq("id", u.user.id).maybeSingle();
+  if (!yo) ({ data: yo } = await adm.from("perfiles").select("rol, activo").eq("id", u.user.id).maybeSingle());
+  if (!yo || yo.activo === false || !["admin", "gerente"].includes(yo.rol)) return json({ error: "Solo el administrador o un gerente pueden consultar ARCA" + (yo ? " (tu nivel figura como " + yo.rol + ")" : " (no encontré tu perfil)") }, 403);
+  // Prueba de que la clave de servicio funciona (sin ella no se puede guardar nada)
+  const prueba = await adm.from("arca_config").select("id").limit(1);
+  if (prueba.error) return json({ error: "La función arca no puede usar la base con permisos de servicio: " + prueba.error.message }, 500);
   // deno-lint-ignore no-explicit-any
   let b: any; try { b = await req.json(); } catch { return json({ error: "Pedido inválido" }, 400); }
   const { data: cfg } = await adm.from("arca_config").select("*").eq("id", 1).maybeSingle();
