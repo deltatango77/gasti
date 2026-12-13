@@ -336,12 +336,21 @@ function fichaProv(p) {
      <div class="mut">${p.invitado ? "Invitado el " + esc(new Date(p.invitado).toLocaleDateString("es-AR")) + " a " + esc(p.email) : p.email ? "Todavía no se le mandó la invitación." : "Sin mail cargado."}</div>
      <div class="grid2" style="margin-top:6px"><div><label for="iMail">Mail</label><input id="iMail" type="email" value="${esc(p.email || "")}"></div><div><label>Empresas a las que provee</label><div class="chks">${empsInv.map((x) => `<label><input type="checkbox" class="iEmp" value="${x.id}" checked> ${esc(x.nombre)}</label>`).join("")}</div></div></div>
      <button class="btn sm pri" data-inv type="button" style="margin-top:8px">✉️ ${p.invitado ? "Reenviar invitación" : "Mandar invitación"}</button></div>` : ""}
-   ${e ? `<h3 style="margin:14px 0 4px">Documentación</h3>${e.lista.map(({ r, d }) => fDoc(r, d)).join("")}${e.otros.map((d) => fDoc(null, d)).join("")}` : '<p class="mut">Falta correr documentos.sql en Supabase.</p>'}
+   <div class="tabs" style="margin:14px 0 6px"><button class="on" data-ft="docs" type="button">Documentación</button><button data-ft="cc" type="button">Cuenta corriente</button><button data-ft="hist" type="button">Historial</button></div>
+   <div id="ftDocs">${e ? `${e.lista.map(({ r, d }) => fDoc(r, d)).join("")}${e.otros.map((d) => fDoc(null, d)).join("")}` : '<p class="mut">Falta correr documentos.sql en Supabase.</p>'}</div><div id="ftOtro" class="hide"></div>
    </div><p class="err" id="fErr2"></p></div>`;
   document.body.appendChild(ov);
   const re = async (msg) => { if (msg) toast(msg, 4000); await cargar(); if (tab === "proveedores") vistaProveedores(); fichaProv(provs.find((x) => x.id === p.id)); };
   ov.onclick = async (ev) => {
     if (ev.target === ov || ev.target.closest("[data-x]")) return ov.remove();
+    const ft = ev.target.closest("[data-ft]");
+    if (ft) {
+      ov.querySelectorAll("[data-ft]").forEach((b) => b.classList.toggle("on", b === ft));
+      ov.querySelector("#ftDocs").classList.toggle("hide", ft.dataset.ft !== "docs");
+      const o = ov.querySelector("#ftOtro"); o.classList.toggle("hide", ft.dataset.ft === "docs");
+      if (ft.dataset.ft === "cc") cuentaCorriente(p, o); else if (ft.dataset.ft === "hist") historialProv(p, o);
+      return;
+    }
     if (ev.target.closest("[data-inv]")) {
       const email = ov.querySelector("#iMail").value.trim().toLowerCase(), emps = [...ov.querySelectorAll(".iEmp:checked")].map((x) => Number(x.value));
       ev.target.disabled = true; const r = await arcaFn({ modo: "invitar", proveedor_id: p.id, email, empresas: emps }); ev.target.disabled = false;
@@ -368,6 +377,91 @@ function fichaProv(p) {
       x.querySelector("button").onclick = async () => { const motivo = x.querySelector("input").value.trim(); if (!motivo) return toast("Escribí el motivo."); const { error } = await sb.from("docs_proveedor").update({ estado: "rechazado", motivo }).eq("id", d.id); if (error) return toast(error.message); re("Rechazado. Le avisamos al proveedor."); };
     }
   };
+}
+
+/* ------------------------------ CUENTA CORRIENTE E HISTORIAL ------------------------------ */
+async function movimientosProv(p) {
+  const fs = facts.filter((f) => f.proveedor_id === p.id && f.estado !== "rechazada");
+  let pagos = [];
+  if (fs.length) { const { data } = await sb.from("pagos_prov").select("*").in("factura_id", fs.map((f) => f.id)); pagos = (data || []).filter((x) => fs.some((f) => f.id === x.factura_id)); }
+  const os = ocs.filter((o) => o.proveedor_id === p.id && o.estado !== "anulada");
+  const comp = (f) => [f.tipo, f.numero].filter(Boolean).join(" ") || "Factura";
+  const mov = [];
+  fs.forEach((f) => mov.push({ fecha: f.fecha, empresa_id: f.empresa_id, moneda: f.moneda, tipo: "Factura", detalle: comp(f) + (f.concepto ? " · " + f.concepto : ""), haber: Number(f.monto), debe: 0, entregado: 0 }));
+  pagos.forEach((x) => { const f = fs.find((y) => y.id === x.factura_id), o = os.find((y) => y.factura_id === x.factura_id); mov.push({ fecha: x.fecha, empresa_id: f.empresa_id, moneda: f.moneda, tipo: "Pago", detalle: ["Pago de " + comp(f), o?.op_numero, x.medio, x.referencia].filter(Boolean).join(" · "), haber: 0, debe: Number(x.monto), entregado: 0 }); });
+  os.filter((o) => o.remito_path).forEach((o) => mov.push({ fecha: o.remito_fecha || o.fecha, empresa_id: o.empresa_id, moneda: o.moneda, tipo: "Remito", detalle: "Entrega" + (o.remito_nro ? " remito " + o.remito_nro : "") + " · " + o.numero, haber: 0, debe: 0, entregado: Number(o.total) }));
+  mov.sort((a, b) => (a.fecha || "").localeCompare(b.fecha || "") || ({ Remito: 0, Factura: 1, Pago: 2 }[a.tipo] - { Remito: 0, Factura: 1, Pago: 2 }[b.tipo]));
+  return { mov, pagos, fs, os };
+}
+async function cuentaCorriente(p, el) {
+  el.innerHTML = '<div class="leyendo"><span class="spin"></span>Armando la cuenta corriente…</div>';
+  const { mov, os } = await movimientosProv(p);
+  const F2 = el._f || (el._f = { desde: "", hasta: hoy(), emp: "" });
+  const pinta = () => {
+    const base = mov.filter((m) => !F2.emp || String(m.empresa_id) === F2.emp);
+    const monedas = [...new Set(base.map((m) => m.moneda))].sort();
+    const sinFac = os.filter((o) => o.remito_path && !o.factura_id && (!F2.emp || String(o.empresa_id) === F2.emp));
+    el.innerHTML = `<div class="filt" style="grid-template-columns:repeat(3,minmax(0,1fr)) auto"><div><label for="ccD">Desde</label><input id="ccD" type="date" value="${esc(F2.desde)}"></div><div><label for="ccH">Hasta</label><input id="ccH" type="date" value="${esc(F2.hasta)}"></div>
+      <div><label for="ccE">Empresa</label><select id="ccE"><option value="">Todas</option>${misEmpresas().map((e) => `<option value="${e.id}"${String(e.id) === F2.emp ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div><button class="btn sm" id="ccX" type="button">⬇️ Excel</button></div>
+      ${sinFac.length ? `<div class="aviso">Mercadería entregada sin facturar: ${esc(sumaPorMon(sinFac.map((o) => ({ moneda: o.moneda, v: Number(o.total) })), (x) => x.v))} (${sinFac.map((o) => esc(o.numero)).join(", ")})</div>` : ""}
+      ${monedas.length ? monedas.map((m) => {
+        const todos = base.filter((x) => x.moneda === m), ant = todos.filter((x) => F2.desde && x.fecha < F2.desde), l = todos.filter((x) => (!F2.desde || x.fecha >= F2.desde) && (!F2.hasta || x.fecha <= F2.hasta));
+        let sal = ant.reduce((t, x) => t + x.haber - x.debe, 0);
+        const tH = l.reduce((t, x) => t + x.haber, 0), tD = l.reduce((t, x) => t + x.debe, 0), tE = l.reduce((t, x) => t + x.entregado, 0);
+        return `<h3 style="margin:16px 0 6px">Cuenta en ${esc(m)}</h3><div class="scroll"><table class="cc"><thead><tr><th>Fecha</th><th>Empresa</th><th>Movimiento</th><th class="num">Entregado</th><th class="num">Facturado</th><th class="num">Pagado</th><th class="num">Saldo</th></tr></thead><tbody>
+          ${F2.desde ? `<tr class="mut"><td>${esc(fechaLinda(F2.desde))}</td><td></td><td>Saldo anterior</td><td></td><td></td><td></td><td class="num">${esc(fmt(sal, m))}</td></tr>` : ""}
+          ${l.map((x) => { sal += x.haber - x.debe; return `<tr><td>${esc(fechaLinda(x.fecha))}</td><td>${esc(nomEmp(x.empresa_id))}</td><td><b>${x.tipo}</b> ${esc(x.detalle)}</td><td class="num">${x.entregado ? esc(fmt(x.entregado, m)) : ""}</td><td class="num">${x.haber ? esc(fmt(x.haber, m)) : ""}</td><td class="num">${x.debe ? esc(fmt(x.debe, m)) : ""}</td><td class="num"><b>${esc(fmt(sal, m))}</b></td></tr>`; }).join("")}
+          <tr class="tot"><td colspan="3">Totales del período</td><td class="num">${esc(fmt(tE, m))}</td><td class="num">${esc(fmt(tH, m))}</td><td class="num">${esc(fmt(tD, m))}</td><td class="num">${esc(fmt(sal, m))}</td></tr></tbody></table></div>`;
+      }).join("") : '<p class="mut">Todavía no hay movimientos con este proveedor.</p>'}
+      <p class="mut" style="font-size:13px">Saldo = lo facturado menos lo pagado (lo que se le debe al proveedor). "Entregado" es el valor de la mercadería recibida con remito, según la orden de compra.</p>`;
+    el.querySelector("#ccD").onchange = (e) => { F2.desde = e.target.value; pinta(); };
+    el.querySelector("#ccH").onchange = (e) => { F2.hasta = e.target.value; pinta(); };
+    el.querySelector("#ccE").onchange = (e) => { F2.emp = e.target.value; pinta(); };
+    el.querySelector("#ccX").onclick = () => excelCC(p, base, F2);
+  };
+  pinta();
+}
+async function excelCC(p, base, F2) {
+  if (!window.ExcelJS) return toast("No se pudo cargar el generador de Excel.");
+  const wb = new ExcelJS.Workbook(), fmtN = "#,##0.00";
+  const res = wb.addWorksheet("Resumen", { properties: { tabColor: { argb: "FF1F5FD6" } } });
+  res.columns = [26, 10, 16, 16, 16, 16].map((w) => ({ width: w }));
+  res.addRow([`Cuenta corriente · ${p.nombre}${p.cuit ? " · CUIT " + p.cuit : ""}`]).font = { bold: true, size: 14 };
+  res.addRow([`Período: ${F2.desde ? fechaLinda(F2.desde) : "desde el inicio"} al ${fechaLinda(F2.hasta || hoy())}`]); res.addRow([]);
+  const h = res.addRow(["Empresa", "Moneda", "Entregado", "Facturado", "Pagado", "Saldo"]); h.eachCell((c, n) => { c.font = { bold: true }; c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF" + COLC[n - 1] } }; });
+  const enP = (x) => (!F2.desde || x.fecha >= F2.desde) && (!F2.hasta || x.fecha <= F2.hasta);
+  const g = {}; base.forEach((x) => { const k = x.empresa_id + "|" + x.moneda, t = (g[k] = g[k] || [0, 0, 0, 0]); if (!F2.hasta || x.fecha <= F2.hasta) t[3] += x.haber - x.debe; if (enP(x)) { t[0] += x.entregado; t[1] += x.haber; t[2] += x.debe; } });
+  Object.entries(g).forEach(([k, v]) => { const [e, m] = k.split("|"); const r = res.addRow([nomEmp(e), m, ...v]); r.eachCell((c, n) => { c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF" + colorEmp(e)[1] } }; if (n >= 3) c.numFmt = fmtN; }); });
+  [...new Set(base.map((x) => x.moneda))].forEach((m) => {
+    const ws = wb.addWorksheet("Movimientos " + m); ws.columns = [12, 22, 10, 50, 16, 16, 16, 16].map((w) => ({ width: w }));
+    const hh = ws.addRow(["Fecha", "Empresa", "Tipo", "Detalle", "Entregado", "Facturado", "Pagado", "Saldo"]); hh.eachCell((c, n) => { c.font = { bold: true }; c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF" + COLC[(n - 1) % COLC.length] } }; });
+    const todos = base.filter((x) => x.moneda === m); let sal = todos.filter((x) => F2.desde && x.fecha < F2.desde).reduce((t, x) => t + x.haber - x.debe, 0);
+    if (F2.desde) ws.addRow([F2.desde, "", "", "Saldo anterior", "", "", "", sal]).getCell(8).numFmt = fmtN;
+    todos.filter(enP).forEach((x) => { sal += x.haber - x.debe; const r = ws.addRow([x.fecha, nomEmp(x.empresa_id), x.tipo, x.detalle, x.entregado || null, x.haber || null, x.debe || null, sal]); r.eachCell((c, n) => { c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF" + colorEmp(x.empresa_id)[1] } }; if (n >= 5) c.numFmt = fmtN; }); });
+    ws.views = [{ state: "frozen", ySplit: 1 }];
+  });
+  const blob = new Blob([await wb.xlsx.writeBuffer()], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `cuenta-corriente-${(p.nombre || "proveedor").replace(/[^a-z0-9]+/gi, "-").toLowerCase()}-${hoy()}.xlsx`; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+async function historialProv(p, el) {
+  el.innerHTML = '<div class="leyendo"><span class="spin"></span>Buscando el historial…</div>';
+  const { pagos, fs, os } = await movimientosProv(p);
+  const ar = await sb.from("arca_consultas").select("*").eq("proveedor_id", p.id);
+  const ev = [], comp = (f) => [f.tipo, f.numero].filter(Boolean).join(" ") || "Factura";
+  os.forEach((o) => {
+    ev.push({ t: o.creado || o.fecha, i: "🛒", x: `Orden de compra ${o.numero} (${nomEmp(o.empresa_id)}, ${fmt(o.total, o.moneda)})${o.origen === "factura" ? " generada desde la factura" : ""}` });
+    if (o.remito_path) ev.push({ t: o.remito_fecha || o.fecha, i: "🚚", x: `Remito firmado${o.remito_nro ? " N° " + o.remito_nro : ""} de ${o.numero}` });
+    if (o.op_numero) ev.push({ t: o.op_fecha, i: "📄", x: `Orden de pago ${o.op_numero} por ${fmt(o.op_monto, o.moneda)}${o.op_auto ? " (automática)" : ""}${o.op_aprobada ? " · aprobada" : " · pendiente de aprobación"}` });
+    if (o.estado === "anulada") ev.push({ t: o.fecha, i: "✖️", x: `${o.numero} anulada` });
+  });
+  facts.filter((f) => f.proveedor_id === p.id).forEach((f) => ev.push({ t: f.creado || f.fecha, i: "🧾", x: `${comp(f)} · ${nomEmp(f.empresa_id)} · ${fmt(f.monto, f.moneda)} · ${ESTF[f.estado] || f.estado}${f.motivo ? " (" + f.motivo + ")" : ""}` }));
+  pagos.forEach((x) => { const f = fs.find((y) => y.id === x.factura_id); ev.push({ t: x.creado || x.fecha, i: "💸", x: `Pago de ${fmt(x.monto, f?.moneda)} · ${f ? comp(f) : ""}${x.medio ? " · " + x.medio : ""}${x.referencia ? " · " + x.referencia : ""}` }); });
+  docsDe(p.id).forEach((d) => { const r = reqs.find((y) => y.id === d.doc_id); ev.push({ t: d.creado, i: "📎", x: `${r ? r.nombre : d.nombre || d.archivo} · ${DOCE[d.estado][0]}${d.motivo ? " (" + d.motivo + ")" : ""}` }); });
+  (ar.data || []).forEach((a) => ev.push({ t: a.creado, i: "🔎", x: `ARCA: ${a.resultado === "ok" ? "sin observaciones" : a.resultado === "excepcion" ? a.motivo : "con problemas · " + (a.motivo || "")}` }));
+  if (p.invitado) ev.push({ t: p.invitado, i: "✉️", x: "Invitación al Área Proveedores enviada a " + (p.email || "") });
+  if (p.creado) ev.push({ t: p.creado, i: "➕", x: "Alta del proveedor" });
+  ev.sort((a, b) => String(b.t || "").localeCompare(String(a.t || "")));
+  el.innerHTML = ev.length ? `<div class="hist">${ev.map((e) => `<div class="hrow"><span>${e.i}</span><div>${esc(e.x)}</div><small class="mut">${esc(new Date(String(e.t).length <= 10 ? e.t + "T12:00:00" : e.t).toLocaleDateString("es-AR"))}</small></div>`).join("")}</div>` : '<p class="mut">Sin movimientos todavía.</p>';
 }
 
 /* ------------------------------ ARCA ------------------------------ */
@@ -441,12 +535,12 @@ function vistaCompras() {
   if (ocsFalta) { T.innerHTML = '<div class="card"><h2>Falta un paso</h2><p>Hay que correr <b>supabase/compras.sql</b> en Supabase para activar las órdenes de compra.</p></div>'; return; }
   const l = ocs.filter((o) => (!FO.empresa || String(o.empresa_id) === FO.empresa) && (FO.estado === "todas" || (FO.estado === "abiertas" ? !["pagada", "anulada"].includes(o.estado) : o.estado === FO.estado)));
   const cuenta = (e) => ocs.filter((o) => o.estado === e).length;
-  T.innerHTML = `<div class="kpis"><div class="kpi main">Esperando remito<b>${cuenta("emitida")}</b></div><div class="kpi">Para facturar<b>${cuenta("remito")}</b></div><div class="kpi">Para emitir orden de pago<b>${cuenta("facturada")}</b></div></div>
+  T.innerHTML = `<div class="kpis"><div class="kpi main">Esperando remito<b>${cuenta("emitida")}</b></div><div class="kpi">Para facturar<b>${cuenta("remito")}</b></div><div class="kpi">Órdenes de pago por aprobar<b>${ocs.filter((o) => o.op_numero && !o.op_aprobada).length}</b></div></div>
    <div class="filt" style="grid-template-columns:repeat(2,minmax(0,1fr)) auto auto"><div><label for="oEmp">Empresa</label><select id="oEmp"><option value="">Todas</option>${misEmpresas().map((e) => `<option value="${e.id}"${String(e.id) === FO.empresa ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div>
    <div><label for="oEst">Estado</label><select id="oEst">${[["abiertas", "En curso"], ["todas", "Todas"], ...Object.entries(OC_EST)].map(([v, n]) => `<option value="${v}"${v === FO.estado ? " selected" : ""}>${esc(n)}</option>`).join("")}</select></div>
    ${emite ? '<button class="btn pri" id="oNueva" type="button">➕ Nueva orden de compra</button>' : "<span></span>"}<span></span></div>
    ${l.length ? `<div class="scroll" style="margin-top:14px"><table class="stack"><thead><tr><th>File</th><th>Fecha</th><th>Proveedor</th><th>Empresa</th><th class="num">Total</th><th>Estado</th><th></th></tr></thead><tbody>
-   ${l.map((o) => `<tr data-o="${o.id}"><td><b>${esc(o.numero)}</b>${o.op_numero ? `<div class="mut">${esc(o.op_numero)}</div>` : ""}</td><td>${esc(fechaLinda(o.fecha))}</td><td>${esc(nomProv(o.proveedor_id))}</td><td>${esc(nomEmp(o.empresa_id))}</td><td class="num">${esc(fmt(o.total, o.moneda))}</td><td>${pasoChips(o)}</td><td><button class="btn sm" data-ab="${o.id}" type="button">Abrir</button></td></tr>`).join("")}
+   ${l.map((o) => `<tr data-o="${o.id}"><td><b>${esc(o.numero)}</b>${o.origen === "factura" ? '<div class="mut">🧾 desde factura</div>' : ""}${o.op_numero ? `<div class="${o.op_aprobada ? "mut" : "dup"}">${esc(o.op_numero)}${o.op_aprobada ? "" : " · por aprobar"}</div>` : ""}</td><td>${esc(fechaLinda(o.fecha))}</td><td>${esc(nomProv(o.proveedor_id))}</td><td>${esc(nomEmp(o.empresa_id))}</td><td class="num">${esc(fmt(o.total, o.moneda))}</td><td>${pasoChips(o)}</td><td><button class="btn sm" data-ab="${o.id}" type="button">Abrir</button></td></tr>`).join("")}
    </tbody></table></div>` : '<p class="mut" style="margin-top:14px">No hay órdenes de compra con estos filtros.</p>'}`;
   $("oEmp").onchange = (e) => { FO.empresa = e.target.value; vistaCompras(); };
   $("oEst").onchange = (e) => { FO.estado = e.target.value; vistaCompras(); };
@@ -495,7 +589,7 @@ function detalleOC(oc) {
   const docArgs = { empresa: nomEmp(oc.empresa_id), proveedor: pr, factura: fac };
   const paso = (n, t, cuerpo, ok) => `<div class="paso${ok ? " ok" : ""}"><div class="pn">${ok ? "✓" : n}</div><div style="flex:1"><b>${t}</b>${cuerpo}</div></div>`;
   const ov = document.createElement("div"); ov.className = "prevx";
-  ov.innerHTML = `<div class="prevbox" style="max-width:760px"><div class="prevtop"><div style="flex:1"><h2 style="margin:0">File ${esc(oc.numero)}</h2><div class="mut">${esc(nomProv(oc.proveedor_id))} · ${esc(nomEmp(oc.empresa_id))} · ${esc(fmt(oc.total, oc.moneda))}</div></div><button class="btn" data-x type="button">Cerrar</button></div>
+  ov.innerHTML = `<div class="prevbox" style="max-width:760px"><div class="prevtop"><div style="flex:1"><h2 style="margin:0">File ${esc(oc.numero)}</h2><div class="mut">${esc(nomProv(oc.proveedor_id))} · ${esc(nomEmp(oc.empresa_id))} · ${esc(fmt(oc.total, oc.moneda))}${oc.origen === "factura" ? " · 🧾 generada desde la factura" : ""}</div></div><button class="btn" data-x type="button">Cerrar</button></div>
    <div style="overflow:auto">
    ${anulada ? '<div class="aviso">Esta orden está anulada.</div>' : ""}
    ${paso(1, "Orden de compra emitida", `<div class="mut">${esc(fechaLinda(oc.fecha))}${oc.entrega ? " · entrega " + esc(fechaLinda(oc.entrega)) : ""}</div><div class="mut">${(oc.items || []).map((i) => esc(`${i.c} × ${i.d}`)).join(" · ")}</div><button class="btn sm" data-doc="OC" type="button">📄 Ver / imprimir OC</button>`, true)}
@@ -503,12 +597,14 @@ function detalleOC(oc) {
      : `<div class="mut">Lo sube el proveedor desde el Área Proveedores.</div>${pp && !anulada ? '<div class="rech"><input id="dRn" placeholder="N° de remito (opcional)"><button class="btn sm" data-rem type="button">Subir remito yo</button></div>' : ""}`, !!oc.remito_path)}
    ${paso(3, "Factura", fac ? `<div class="mut">${esc([fac.tipo, fac.numero].filter(Boolean).join(" ") || "Factura")} · ${esc(fmt(fac.monto, fac.moneda))} · ${esc(ESTF[fac.estado])}${Number(fac.pagado) ? " · pagado " + esc(fmt(fac.pagado, fac.moneda)) : ""}</div>${fac.foto_path && urls[fac.foto_path] ? `<button class="btn sm" data-z="${esc(urls[fac.foto_path])}" type="button">🖼 Ver factura</button>` : ""}`
      : `<div class="mut">La sube el proveedor indicando esta OC, o la vinculás acá.</div>${pp && !anulada && libres.length ? `<div class="rech"><select id="dFac">${libres.map((f) => `<option value="${f.id}">${esc([f.tipo, f.numero].filter(Boolean).join(" ") || "Factura")} · ${esc(fmt(f.monto, f.moneda))} · ${esc(fechaLinda(f.fecha))}</option>`).join("")}</select><button class="btn sm" data-vin type="button">Vincular</button></div>` : ""}`, !!fac)}
-   ${paso(4, "Orden de pago", oc.op_numero ? `<div class="mut">${esc(oc.op_numero)} · ${esc(fechaLinda(oc.op_fecha))} · ${esc(oc.op_medio || "")} · ${esc(fmt(oc.op_monto, fac?.moneda || oc.moneda))}</div><button class="btn sm" data-doc="OP" type="button">📄 Ver / imprimir OP</button>`
+   ${paso(4, "Orden de pago", oc.op_numero && !oc.op_aprobada ? `<div class="aviso">⏳ ${esc(oc.op_numero)} por ${esc(fmt(oc.op_monto, fac?.moneda || oc.moneda))}: se generó sola con el remito firmado y está <b>pendiente de aprobación</b>.</div><div class="acc" style="justify-content:flex-start;margin-top:6px"><button class="btn sm" data-doc="OP" type="button">📄 Ver OP</button>${pp && !bloqueado(oc.proveedor_id) ? '<button class="btn pri sm" data-apop type="button">✅ Aprobar orden de pago</button>' : ""}</div>`
+     : oc.op_numero ? `<div class="mut">${esc(oc.op_numero)} · ${esc(fechaLinda(oc.op_fecha))} · ${esc(oc.op_medio || "")} · ${esc(fmt(oc.op_monto, fac?.moneda || oc.moneda))}</div><button class="btn sm" data-doc="OP" type="button">📄 Ver / imprimir OP</button>`
      : !fac ? '<div class="mut">Se habilita cuando está la factura.</div>'
      : pp && !anulada ? `<div class="grid2" style="margin-top:6px"><div><label for="dMonto">Importe</label><input id="dMonto" inputmode="decimal" value="${esc(String(saldo(fac)).replace(".", ","))}"></div><div><label for="dMed">Medio</label><select id="dMed"><option>Transferencia</option><option>Cheque</option><option>E-cheq</option><option>Efectivo</option><option>Tarjeta</option></select></div></div>
         <label for="dNota">Nota (opcional)</label><input id="dNota" placeholder="Retenciones, cuenta, etc."><div style="margin-top:8px"><button class="btn pri sm" data-op type="button">Generar orden de pago</button></div>${fac.estado === "pendiente" ? '<p class="mut">Al generarla, la factura queda aprobada.</p>' : ""}`
      : '<div class="mut">La emite el administrador o el gerente de la empresa.</div>', !!oc.op_numero)}
    ${paso(5, "Pago", oc.estado === "pagada" ? `<div class="mut">Pagada${fac ? " · " + esc(fmt(fac.pagado, fac.moneda)) : ""}</div>`
+     : oc.op_numero && !oc.op_aprobada ? '<div class="mut">Primero hay que aprobar la orden de pago.</div>'
      : oc.op_numero && fac && pp ? `<div class="rech"><input id="dPago" inputmode="decimal" value="${esc(String(saldo(fac)).replace(".", ","))}"><input id="dRef" placeholder="Referencia / N° de transferencia"><button class="btn pri sm" data-pag type="button">Registrar pago</button></div>${Number(fac.pagado) ? `<div class="mut">Ya pagado ${esc(fmt(fac.pagado, fac.moneda))}, saldo ${esc(fmt(saldo(fac), fac.moneda))}</div>` : ""}`
      : '<div class="mut">Después de la orden de pago.</div>', oc.estado === "pagada")}
    ${bloqueado(oc.proveedor_id) && !oc.op_numero ? `<div class="aviso mal" style="margin-top:12px">⛔ Este proveedor tiene problemas en ARCA (${esc(provDe(oc.proveedor_id).arca_motivo || "")}). No se le puede emitir la orden de pago hasta resolverlo o que el admin autorice una excepción.</div>` : ""}
@@ -548,6 +644,10 @@ function detalleOC(oc) {
       const { error } = await sb.from("ordenes_compra").update({ op_fecha: hoy(), op_monto: monto, op_medio: ov.querySelector("#dMed").value, op_nota: ov.querySelector("#dNota").value.trim() || null }).eq("id", oc.id);
       if (error) { b.disabled = false; return err("No se pudo generar: " + error.message); }
       return listo("Orden de pago generada.");
+    }
+    if (e.target.closest("[data-apop]")) {
+      const { error } = await sb.from("ordenes_compra").update({ op_aprobada: true }).eq("id", oc.id);
+      return error ? err("No se pudo aprobar: " + error.message) : listo("Orden de pago aprobada. Ya podés registrar el pago.");
     }
     const pg = e.target.closest("[data-pag]");
     if (pg) {
