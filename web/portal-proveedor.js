@@ -8,7 +8,7 @@ window.portalProveedor = async function ({ main, perfil, empresas, ses, comparti
   const nomEmp = (id) => empresas.find((e) => e.id === id)?.nombre || "";
   const numero = (v) => { let t = String(v || "").trim().replace(/[^\d.,]/g, ""); if (t.includes(",")) t = t.replace(/\./g, "").replace(",", "."); else if (/^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, ""); return Number(t) || 0; };
   const saldo = (f) => Math.max(0, Number(f.monto) - Number(f.pagado || 0));
-  let foto = null, facts = [], prov = null, ocs = [], ocSel = null;
+  let foto = null, facts = [], prov = null, ocs = [], ocSel = null, reqs = [], docs = [];
   const OCP = { emitida: "Para entregar", remito: "Remito enviado", facturada: "Facturada", op: "Orden de pago emitida", pagada: "Pagada", anulada: "Anulada" };
   const OCB = { emitida: "b-pendiente", remito: "b-observado", facturada: "b-observado", op: "b-aprobado", pagada: "b-aprobado", anulada: "b-rechazado" };
   if (!perfil.proveedor_id || !misEmp.length) { main.innerHTML = '<div class="card"><h2>Falta configurar tu acceso</h2><p>Pedile a administración que te vincule con tu empresa proveedora y con las empresas a las que les facturás.</p></div>'; return; }
@@ -28,6 +28,8 @@ window.portalProveedor = async function ({ main, perfil, empresas, ses, comparti
   async function inicio() {
     const [p, f] = await Promise.all([sb.from("proveedores").select("*").eq("id", perfil.proveedor_id).maybeSingle(), sb.from("facturas_prov").select("*").eq("proveedor_id", perfil.proveedor_id).order("fecha", { ascending: false }).limit(200)]);
     prov = p.data; facts = f.data || [];
+    const [rq, dc] = await Promise.all([sb.from("docs_requeridos").select("*").eq("activo", true).order("orden"), sb.from("docs_proveedor").select("*").eq("proveedor_id", perfil.proveedor_id).order("id", { ascending: false })]);
+    reqs = rq.data || []; docs = dc.data || [];
     const o = await sb.from("ordenes_compra").select("*").eq("proveedor_id", perfil.proveedor_id).order("id", { ascending: false }).limit(100);
     ocs = o.data || [];
     const abiertas = facts.filter((x) => ["pendiente", "aprobada"].includes(x.estado));
@@ -37,6 +39,11 @@ window.portalProveedor = async function ({ main, perfil, empresas, ses, comparti
      <div class="tot"><span>${esc(prov?.nombre || "Tu empresa")} · pendiente de cobro</span><b>${Object.keys(t).length ? esc(Object.entries(t).map(([m, v]) => fmt(v, m)).join(" + ")) : esc(fmt(0))}</b></div>
      <div class="hero"><button class="btn pri" id="vCam" type="button">📷 Escanear factura</button><button class="btn" id="vGal" type="button">Subir PDF o foto</button></div>
      <div id="notis"></div>
+     ${reqs.length ? (() => { const ult = (r) => docs.find((d) => d.doc_id === r.id); const falta = reqs.filter((r) => r.obligatorio && !["aprobado", "pendiente"].includes(ult(r)?.estado)).length;
+       return `<h2 style="margin-top:22px">Documentación de tu empresa</h2>${falta ? `<div class="aviso">Te falta subir ${falta} documento${falta > 1 ? "s" : ""} obligatorio${falta > 1 ? "s" : ""}.</div>` : '<p class="mut">¡Gracias! Ya subiste todo lo obligatorio.</p>'}
+       ${reqs.map((r) => { const d = ult(r), est = d ? { pendiente: ["En revisión", "b-pendiente"], aprobado: ["Aprobado", "b-aprobado"], rechazado: ["Rechazado", "b-rechazado"] }[d.estado] : null;
+         return `<div class="item" style="grid-template-columns:minmax(0,1fr) auto" data-req="${r.id}"><div><b>${esc(r.nombre)}</b>${r.obligatorio ? "" : ' <span class="mut">(opcional)</span>'}<small>${esc(r.detalle || "")}</small>${d?.estado === "rechazado" && d.motivo ? `<small style="color:#c0260a">Motivo: ${esc(d.motivo)}</small>` : ""}${d ? `<small>${esc(d.archivo || "")}</small>` : ""}</div>
+           <div class="r">${est ? `<span class="badge ${est[1]}">${est[0]}</span>` : '<span class="badge b-pendiente">Falta</span>'}${d?.estado !== "aprobado" ? `<div><button class="btn sm${d ? "" : " pri"}" style="min-height:32px;margin-top:4px" data-sdoc type="button">${d ? "Subir otro" : "Subir"}</button></div>` : ""}</div></div>`; }).join("")}`; })() : ""}
      ${ocs.length ? `<h2 style="margin-top:22px">Órdenes de compra</h2>
      ${ocs.map((o) => `<div class="item" style="grid-template-columns:minmax(0,1fr) auto" data-oc="${o.id}"><div><b>${esc(o.numero)}</b> · ${esc(nomEmp(o.empresa_id))}<small>${esc(fechaLinda(o.fecha))}${o.entrega ? " · entregar el " + esc(fechaLinda(o.entrega)) : ""}</small><small>${(o.items || []).map((i) => esc(`${i.c} × ${i.d}`)).join(" · ")}</small>${o.op_numero ? `<small>Orden de pago ${esc(o.op_numero)} · ${esc(fmt(o.op_monto, o.moneda))}</small>` : ""}
        <div class="ocb"><button class="btn sm" data-ver="OC" type="button">📄 Ver OC</button>${o.op_numero ? '<button class="btn sm" data-ver="OP" type="button">📄 Orden de pago</button>' : ""}${["emitida", "remito"].includes(o.estado) ? `<button class="btn sm${o.estado === "emitida" ? " pri" : ""}" data-rem type="button">${o.remito_path ? "Cambiar remito" : "🚚 Subir remito"}</button>` : ""}${!o.factura_id && ["emitida", "remito"].includes(o.estado) ? `<button class="btn sm${o.estado === "remito" ? " pri" : ""}" data-fac type="button">🧾 Subir factura de esta OC</button>` : ""}</div>
@@ -54,6 +61,24 @@ window.portalProveedor = async function ({ main, perfil, empresas, ses, comparti
       $("notis").onclick = async (e) => { const b = e.target.closest("[data-av]"); if (!b) return; b.closest(".noti").remove(); await sb.from("avisos").update({ leido: true }).eq("id", Number(b.dataset.av)); };
     });
     main.onclick = async (e) => {
+      const sd = e.target.closest("[data-sdoc]");
+      if (sd) {
+        const r = reqs.find((x) => x.id === Number(sd.closest("[data-req]").dataset.req));
+        const inp = document.createElement("input"); inp.type = "file"; inp.accept = "image/*,application/pdf";
+        inp.onchange = async () => {
+          const f = inp.files[0]; if (!f) return;
+          if (f.size > 15e6) return toast("El archivo es muy grande (máximo 15 MB).");
+          sd.disabled = true; sd.textContent = "Subiendo…";
+          const ext = (f.name.split(".").pop() || "pdf").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 5) || "pdf";
+          const path = ses.user.id + "/doc-" + crypto.randomUUID() + "." + ext;
+          const up = await sb.storage.from("tickets").upload(path, f, { contentType: f.type || "application/octet-stream" });
+          if (up.error) { toast("No se pudo subir: " + up.error.message); return inicio(); }
+          const { error } = await sb.from("docs_proveedor").insert({ proveedor_id: perfil.proveedor_id, doc_id: r.id, path, archivo: f.name });
+          if (error) { sb.storage.from("tickets").remove([path]); toast("No se pudo guardar: " + error.message); return inicio(); }
+          toast("¡Recibido! Lo revisamos y te avisamos.", 4000); inicio();
+        };
+        return inp.click();
+      }
       const it = e.target.closest("[data-oc]"), oc = it && ocs.find((o) => o.id === Number(it.dataset.oc));
       if (oc) {
         const v = e.target.closest("[data-ver]"); if (v) return imprimirOC(oc, { empresa: nomEmp(oc.empresa_id), proveedor: prov || {}, factura: facts.find((f) => f.id === oc.factura_id), tipo: v.dataset.ver });

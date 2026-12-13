@@ -1,5 +1,6 @@
 // Función "arca": conexión de Gasti con ARCA (ex AFIP).
 // - preparar / certificado / estado: el admin conecta Gasti con ARCA (la clave privada se genera acá y nunca sale de Supabase).
+// - invitar: da de alta al proveedor como usuario (Área Proveedores) y le manda el mail de invitación.
 // - consultar: trae la constancia de inscripción de un CUIT (padrón ws_sr_constancia_inscripcion),
 //   la evalúa, guarda un PDF y marca al proveedor "ok" o "problema".
 // Se despliega en Supabase > Edge Functions con el nombre "arca". No necesita secretos propios:
@@ -187,8 +188,8 @@ Deno.serve(async (req) => {
   if (!u?.user) return json({ error: "Tenés que iniciar sesión" }, 401);
   const adm = createClient(url, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
   // El perfil se lee con la sesión del usuario (siempre puede ver el suyo) y, si no, con la clave de servicio
-  let { data: yo } = await sb.from("perfiles").select("rol, activo").eq("id", u.user.id).maybeSingle();
-  if (!yo) ({ data: yo } = await adm.from("perfiles").select("rol, activo").eq("id", u.user.id).maybeSingle());
+  let { data: yo } = await sb.from("perfiles").select("rol, activo, empresas_ver").eq("id", u.user.id).maybeSingle();
+  if (!yo) ({ data: yo } = await adm.from("perfiles").select("rol, activo, empresas_ver").eq("id", u.user.id).maybeSingle());
   if (!yo || yo.activo === false || !["admin", "gerente"].includes(yo.rol)) return json({ error: "Solo el administrador o un gerente pueden consultar ARCA" + (yo ? " (tu nivel figura como " + yo.rol + ")" : " (no encontré tu perfil)") }, 403);
   // Prueba de que la clave de servicio funciona (sin ella no se puede guardar nada)
   const prueba = await adm.from("arca_config").select("id").limit(1);
@@ -231,6 +232,30 @@ Deno.serve(async (req) => {
       await adm.from("arca_config").update({ certificado: forge.pki.certificateToPem(cert), cert_vence: cert.validity.notAfter.toISOString(), actualizado: new Date().toISOString() }).eq("id", 1);
       await adm.from("arca_tickets").delete().eq("entorno", cfg.entorno);
       return json({ ok: true, vence: cert.validity.notAfter.toISOString() });
+    }
+    if (b.modo === "invitar") {
+      const email = String(b.email || "").trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ error: "Ese mail no es válido" }, 400);
+      const { data: prov } = await adm.from("proveedores").select("id, nombre").eq("id", Number(b.proveedor_id)).maybeSingle();
+      if (!prov) return json({ error: "Proveedor inexistente" }, 404);
+      let empresas = (Array.isArray(b.empresas) ? b.empresas : []).map(Number).filter(Boolean);
+      if (yo.rol === "gerente") empresas = empresas.filter((e: number) => (yo.empresas_ver || []).includes(e));
+      if (!empresas.length) return json({ error: "Marcá al menos una empresa a la que provee" }, 400);
+      const { data: ya } = await adm.from("autorizados").select("rol, proveedor_id").eq("email", email).maybeSingle();
+      if (ya && (ya.rol !== "proveedor" || (ya.proveedor_id && ya.proveedor_id !== prov.id))) return json({ error: "Ese mail ya lo usa otra persona en Gasti (" + ya.rol + "). Usá otro mail del proveedor." }, 400);
+      const au = await adm.from("autorizados").upsert({ email, nombre: prov.nombre, rol: "proveedor", proveedor_id: prov.id, empresas_ver: empresas, empresa_id: null });
+      if (au.error) return json({ error: "No se pudo habilitar el mail: " + au.error.message }, 500);
+      const sitio = (() => { try { const o = new URL(req.headers.get("origin") || ""); return o.origin + "/"; } catch { return "https://gasti-web.vercel.app/"; } })();
+      const { data: existe } = await adm.from("perfiles").select("id").eq("email", email).maybeSingle();
+      const env = existe
+        ? await adm.auth.signInWithOtp({ email, options: { shouldCreateUser: false, emailRedirectTo: sitio } })
+        : await adm.auth.admin.inviteUserByEmail(email, { redirectTo: sitio, data: { proveedor: prov.nombre } });
+      await adm.from("proveedores").update({ email, invitado: env.error ? null : new Date().toISOString() }).eq("id", prov.id);
+      if (env.error) {
+        const m = env.error.message || "";
+        return json({ error: /sending|smtp|email/i.test(m) ? "El proveedor quedó habilitado, pero no se pudo mandar el mail: falta configurar el envío de mails (Gmail) en Supabase. (" + m + ")" : /rate|seconds/i.test(m) ? "Supabase frenó el envío por demasiados mails seguidos. Probá en unos minutos." : "No se pudo mandar el mail: " + m, habilitado: true }, 502);
+      }
+      return json({ ok: true, nuevo: !existe });
     }
     if (b.modo === "consultar") {
       const cuit = soloDigitos(b.cuit);
