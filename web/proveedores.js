@@ -210,7 +210,7 @@ function vistaProveedores() {
   const empsAlta = misEmpresas().filter((e) => puedePagar(e.id));
   T.innerHTML = `${edita ? `<div class="card" style="margin-bottom:16px"><h2 style="font-size:20px">Agregar proveedor</h2>
     <p class="mut" style="margin-top:0">Poné el CUIT: Gasti busca en ARCA, completa los datos y guarda la constancia. Con el mail, le mandamos una invitación para que suba la documentación de su empresa.</p>
-    <div class="grid2"><div><label for="aCuit">CUIT</label><div style="display:flex;gap:6px"><input id="aCuit" inputmode="numeric" placeholder="30-12345678-9"><button class="btn sm" id="aArca" type="button" style="white-space:nowrap">🔎 Buscar en ARCA</button></div></div>
+    <div class="grid2"><div><label for="aCuit">CUIT</label><div style="display:flex;gap:6px"><input id="aCuit" inputmode="numeric" placeholder="30-12345678-9"><button class="btn sm" id="aArca" type="button" style="white-space:nowrap">🔎 Buscar en ARCA</button></div><div class="mut" style="font-size:13px;margin-top:4px">¿ARCA no responde? <a href="#" id="aWeb">🌐 Abrir constancia en ARCA</a> y subí el PDF: <input id="aConst" type="file" accept="application/pdf,image/*" style="font-size:13px;max-width:220px"></div></div>
     <div><label for="aNom">Razón social</label><input id="aNom" placeholder="Se completa sola desde ARCA"></div>
     <div><label for="aMail">Mail del proveedor (para la invitación)</label><input id="aMail" type="email" placeholder="administracion@proveedor.com"></div>
     <div><label>Empresas a las que provee</label><div class="chks">${empsAlta.map((e) => `<label><input type="checkbox" class="aEmp" value="${e.id}"${empsAlta.length === 1 ? " checked" : ""}> ${esc(e.nombre)}</label>`).join("")}</div></div></div>
@@ -223,7 +223,7 @@ function vistaProveedores() {
    ${l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Proveedor</th><th>CUIT</th><th>Documentación</th><th>ARCA</th><th class="num">Facturas abiertas</th><th class="num">Saldo</th><th></th></tr></thead><tbody id="provTb">
    ${l.map(({ p, deuda, nAb }) => `<tr data-p="${p.id}"><td><b>${esc(p.nombre)}</b><div class="mut">${esc(p.condicion_iva || "")}</div>${p.email ? `<div class="mut">${esc(p.email)}${p.invitado ? " · invitado" : ""}</div>` : ""}</td><td>${esc(p.cuit || "")}</td>
      <td class="wide">${chipDocs(p)}</td>
-     <td class="wide">${chipArca(p)}<div class="acc" style="justify-content:flex-start;margin-top:4px">${p.constancia_path && urls[p.constancia_path] ? `<a class="btn sm" href="${esc(urls[p.constancia_path])}" target="_blank" rel="noopener">📄 Constancia</a>` : ""}${edita && p.cuit ? `<button class="btn sm" data-arca="${p.id}" type="button">🔄 Consultar</button>` : ""}${esAdmin() && p.arca_estado === "problema" ? `<button class="btn sm" data-exc="${p.id}" type="button">${p.arca_forzado_motivo ? "Quitar excepción" : "Autorizar excepción"}</button>` : ""}</div></td>
+     <td class="wide">${chipArca(p)}<div class="acc" style="justify-content:flex-start;margin-top:4px">${linkConst(p, "Constancia")}${edita && p.cuit ? `<button class="btn sm" data-arca="${p.id}" type="button">🔄 Consultar</button>` : ""}${esAdmin() && p.arca_estado === "problema" ? `<button class="btn sm" data-exc="${p.id}" type="button">${p.arca_forzado_motivo ? "Quitar excepción" : "Autorizar excepción"}</button>` : ""}</div></td>
      <td class="num">${nAb}</td><td class="num"><b>${esc(deuda)}</b></td><td><button class="btn sm" data-ficha="${p.id}" type="button">📂 Ficha</button></td></tr>`).join("")}
    </tbody></table></div>` : '<p class="mut">Todavía no hay proveedores. Agregalos con el CUIT, o se crean solos al escanear una factura.</p>'}`;
   if (esAdmin() && !docsFalta) editorReqs();
@@ -253,6 +253,7 @@ function vistaProveedores() {
     $("aRes").innerHTML = `${ya ? `<div class="aviso">Ese CUIT ya está cargado: <b>${esc(ya.nombre)}</b>.</div>` : ""}<div class="aviso${previa.estado === "ok" ? " ok" : previa.estado === "error" ? "" : " mal"}" style="margin-top:12px">${previa.estado === "ok" ? "✅ ARCA: sin observaciones." : previa.estado === "problema" ? "⛔ Con problemas en ARCA: " + esc(previa.motivo) + ". Se puede agregar, pero no se le van a poder emitir órdenes de compra ni de pago." : "⚠️ " + esc(previa.motivo) + (previa.sin_config ? " Mientras tanto, escribí la razón social a mano." : "")}${d ? `<div style="margin-top:6px;font-size:14px">${esc([d.razon_social, d.condicion_iva + (d.monotributo ? " " + d.monotributo : ""), d.domicilio].filter(Boolean).join(" · "))}${d.actividades?.length ? "<br>Actividad: " + esc(d.actividades[0].nombre) : ""}</div>` : ""}</div>`;
   };
   $("aArca").onclick = buscar;
+  $("aWeb").onclick = (ev) => { ev.preventDefault(); abrirConstancia($("aCuit").value); };
   $("aCuit").oninput = () => { const c = $("aCuit").value.replace(/\D/g, ""); if (c.length === 11 && c !== buscado) buscar(); };
   $("aOk").onclick = async () => {
     const nombre = $("aNom").value.trim(), cuit = $("aCuit").value.trim() || null, email = $("aMail").value.trim().toLowerCase();
@@ -266,7 +267,9 @@ function vistaProveedores() {
     const { data, error } = await sb.from("proveedores").insert(datos).select().single();
     if (error) { $("aOk").disabled = false; $("aOk").textContent = "Agregar e invitar"; return ($("aErr").textContent = /duplicate|unique/i.test(error.message) ? "Ya existe un proveedor con ese CUIT." : "No se pudo guardar: " + error.message); }
     const msgs = ["Proveedor agregado."];
-    if (cuit) { $("aOk").textContent = "Guardando la constancia…"; const r = await arcaFn({ modo: "consultar", cuit, proveedor_id: data.id }); msgs.push(textoArca(r)); }
+    const archConst = $("aConst").files[0];
+    if (archConst) { $("aOk").textContent = "Subiendo la constancia…"; msgs.push(await subirDoc(data, null, archConst, CONST_NOM) ? "📄 Constancia guardada." : "⚠️ No se pudo subir la constancia."); }
+    else if (cuit) { $("aOk").textContent = "Guardando la constancia…"; const r = await arcaFn({ modo: "consultar", cuit, proveedor_id: data.id }); msgs.push(textoArca(r)); }
     if (email) { $("aOk").textContent = "Mandando la invitación…"; const r = await arcaFn({ modo: "invitar", proveedor_id: data.id, email, empresas: emps }); msgs.push(r.ok ? "✉️ Invitación enviada a " + email + "." : "⚠️ " + (r.error || r.motivo || "No se pudo mandar la invitación.")); }
     toast(msgs.join(" "), 8000);
     await cargar(); vistaProveedores();
@@ -304,14 +307,24 @@ function editorReqs() {
     if (error) return toast(error.message); toast("Guardado."); await cargar();
   };
 }
-async function subirDoc(prov, req, file) {
+const CONST_NOM = "Constancia de inscripción ARCA", URL_CONST = "https://seti.afip.gob.ar/padron-puc-constancia-internet/ConsultaConstanciaAction.do";
+const constManual = (p) => docsFalta ? null : docsDe(p.id).filter((d) => !d.doc_id && d.nombre === CONST_NOM && d.estado !== "rechazado").sort((a, b) => b.id - a.id)[0];
+async function abrirConstancia(cuit) {
+  const c = (cuit || "").replace(/\D/g, "");
+  window.open(URL_CONST, "_blank", "noopener");
+  if (c.length !== 11) return toast("Se abrió la página de ARCA. Poné el CUIT, resolvé el captcha y bajá el PDF.", 7000);
+  try { await navigator.clipboard.writeText(c); toast("CUIT " + c + " copiado. En ARCA pegalo, resolvé el captcha y bajá el PDF. Después subilo acá.", 8000); }
+  catch { toast("En ARCA poné el CUIT " + c + ", resolvé el captcha y bajá el PDF. Después subilo acá.", 8000); }
+}
+const linkConst = (p, txt) => { if (p.constancia_path && urls[p.constancia_path]) return `<a class="btn sm" href="${esc(urls[p.constancia_path])}" target="_blank" rel="noopener">📄 ${txt}</a>`; const m = constManual(p); return m && urls[m.path] ? `<a class="btn sm" href="${esc(urls[m.path])}" target="_blank" rel="noopener">📄 ${txt} (${esc(new Date(m.creado).toLocaleDateString("es-AR"))})</a>` : ""; };
+async function subirDoc(prov, req, file, nombre) {
   if (!file) return false;
   if (file.size > 15e6) { toast("El archivo es muy grande (máximo 15 MB)."); return false; }
   const ext = (file.name.split(".").pop() || "pdf").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 5) || "pdf";
   const path = ses.user.id + "/doc-" + crypto.randomUUID() + "." + ext;
   const up = await sb.storage.from("tickets").upload(path, file, { contentType: file.type || "application/octet-stream" });
   if (up.error) { toast("No se pudo subir: " + up.error.message); return false; }
-  const { error } = await sb.from("docs_proveedor").insert({ proveedor_id: prov.id, doc_id: req?.id || null, nombre: req ? null : file.name, path, archivo: file.name, estado: esAdmin() ? "aprobado" : "pendiente" });
+  const { error } = await sb.from("docs_proveedor").insert({ proveedor_id: prov.id, doc_id: req?.id || null, nombre: req ? null : nombre || file.name, path, archivo: file.name, estado: esAdmin() ? "aprobado" : "pendiente" });
   if (error) { sb.storage.from("tickets").remove([path]); toast("No se pudo guardar: " + error.message); return false; }
   return true;
 }
@@ -329,7 +342,8 @@ function fichaProv(p) {
      ${edita && r ? '<button class="btn sm" data-sub type="button">Subir yo</button>' : ""}</div></div></div>`;
   ov.innerHTML = `<div class="prevbox" style="max-width:760px"><div class="prevtop"><div style="flex:1"><h2 style="margin:0">${esc(p.nombre)}</h2><div class="mut">${esc([p.cuit && "CUIT " + p.cuit, p.condicion_iva, p.domicilio].filter(Boolean).join(" · "))}</div></div><button class="btn" data-x type="button">Cerrar</button></div>
    <div style="overflow:auto">
-   <div class="card" style="margin-bottom:10px">${chipArca(p)} ${p.constancia_path && urls[p.constancia_path] ? `<a class="btn sm" href="${esc(urls[p.constancia_path])}" target="_blank" rel="noopener">📄 Constancia de inscripción</a>` : ""}
+   <div class="card" style="margin-bottom:10px">${chipArca(p)} ${linkConst(p, "Constancia de inscripción")}
+     ${edita ? `<div class="acc" style="justify-content:flex-start;margin-top:6px"><button class="btn sm" data-cweb type="button">🌐 Abrir constancia en ARCA</button><button class="btn sm" data-csub type="button">📤 Subir constancia (PDF)</button></div><div class="mut" style="font-size:13px">Sin conexión con ARCA: abrí la página, resolvé el captcha, bajá el PDF y subilo. Queda guardado con la fecha.</div>` : ""}
      <div style="margin-top:8px"><b>Datos de pago:</b> ${p.cbu ? "CBU " + esc(p.cbu) : "sin CBU"}${p.alias ? " · Alias " + esc(p.alias) : ""} <span class="mut">(los carga y cambia solo el administrador)</span></div>
      ${esAdmin() ? `<div class="rech"><input id="pCbu" inputmode="numeric" placeholder="CBU (22 números)" value="${esc(p.cbu || "")}"><input id="pAli" placeholder="Alias" value="${esc(p.alias || "")}"><button class="btn sm" data-pago type="button">Guardar</button></div>` : ""}</div>
    ${edita ? `<div class="card" style="margin-bottom:10px"><b>Acceso del proveedor al Área Proveedores</b>
@@ -351,6 +365,8 @@ function fichaProv(p) {
       if (ft.dataset.ft === "cc") cuentaCorriente(p, o); else if (ft.dataset.ft === "hist") historialProv(p, o);
       return;
     }
+    if (ev.target.closest("[data-cweb]")) return abrirConstancia(p.cuit);
+    if (ev.target.closest("[data-csub]")) { const inp = document.createElement("input"); inp.type = "file"; inp.accept = "application/pdf,image/*"; inp.onchange = async () => { if (await subirDoc(p, null, inp.files[0], CONST_NOM)) re("📄 Constancia guardada con fecha de hoy."); }; return inp.click(); }
     if (ev.target.closest("[data-inv]")) {
       const email = ov.querySelector("#iMail").value.trim().toLowerCase(), emps = [...ov.querySelectorAll(".iEmp:checked")].map((x) => Number(x.value));
       ev.target.disabled = true; const r = await arcaFn({ modo: "invitar", proveedor_id: p.id, email, empresas: emps }); ev.target.disabled = false;
