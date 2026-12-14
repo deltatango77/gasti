@@ -241,4 +241,23 @@ end $$;
 drop trigger if exists rventa_stock on public.remitos_venta;
 create trigger rventa_stock after update on public.remitos_venta for each row execute function public.rventa_stock();
 
+-- ===================== LO CARGADO ANTES =====================
+-- Remitos de órdenes de compra que se subieron antes del stock automático: entran ahora (una sola vez).
+do $$ declare o record; i jsonb; c numeric; pid bigint; begin
+  for o in select * from public.ordenes_compra oc where oc.remito_path is not null and oc.estado <> 'anulada' and coalesce(oc.origen, '') <> 'factura'
+      and not exists (select 1 from public.mov_stock m where m.oc_id = oc.id)
+      and not exists (select 1 from public.mov_stock m join public.facturas_prov f on f.id = m.factura_prov_id where f.oc_id = oc.id) loop
+    begin
+      for i in select * from jsonb_array_elements(coalesce(o.items, '[]'::jsonb)) loop
+        c := coalesce(nullif(i->>'c', '')::numeric, 0);
+        if c <= 0 or coalesce(trim(i->>'d'), '') = '' then continue; end if;
+        pid := public.producto_para(o.empresa_id, i->>'d', i->>'codigo', i->>'u', coalesce(nullif(i->>'p', '')::numeric, 0));
+        insert into public.mov_stock (producto_id, empresa_id, fecha, tipo, cantidad, costo_unit, oc_id, nota)
+          values (pid, o.empresa_id, coalesce(o.remito_fecha, o.fecha, current_date), 'entrada', c, nullif(coalesce(nullif(i->>'p', '')::numeric, 0), 0), o.id, 'Remito ' || o.numero);
+      end loop;
+    exception when others then null; -- si una OC no se puede, sigue con las demás
+    end;
+  end loop;
+end $$;
+
 select 'Listo: stock automático instalado (compras, remitos de entrega y facturas)' as resultado;

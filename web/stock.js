@@ -27,6 +27,7 @@ async function iniciar() {
   const e = await sb.from("empresas").select("*").order("id"); empresas = e.data || [];
   if (!F.empresa && misEmpresas().length > 1) { const c = misEmpresas().find((x) => /craso/i.test(x.nombre)); if (c) F.empresa = String(c.id); }
   await cargar(); render();
+  if (tab !== "viejas") autoViejas().catch(() => localStorage.removeItem("gasti-viejas-lock"));
 }
 async function cargar() {
   const [p, m] = await Promise.all([sb.from("productos").select("*").order("nombre"), sb.from("mov_stock").select("*").order("fecha").order("id").limit(100000)]);
@@ -264,27 +265,48 @@ async function vistaViejas() {
    ${sinFoto.length ? `<p class="mut" style="margin-bottom:0">${sinFoto.length} sin foto: a esas cargales el detalle a mano en 🏭 Proveedores (editar la factura).</p>` : ""}</div>
    ${fviejas.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Fecha</th><th>Proveedor</th><th>Factura</th><th>Empresa</th><th>Resultado</th></tr></thead><tbody>${fviejas.map(fila).join("")}</tbody></table></div>` : ""}`;
   if ($("vjTodo")) $("vjTodo").onclick = async () => {
-    const b = $("vjTodo"); b.disabled = true; let ok = 0, n = 0, uds = 0;
-    for (const f of conFoto) {
-      n++; $("vjProg").textContent = `Leyendo ${n} de ${conFoto.length}…`;
-      const celda = T.querySelector(`tr[data-f="${f.id}"] .vjE`), pon = (t) => { if (celda) celda.innerHTML = t; };
-      try {
-        const d = await sb.storage.from("tickets").download(f.foto_path); if (d.error) throw new Error("no encontré la foto");
-        const blob = d.data, esPdf = /pdf/i.test(blob.type) || /\.pdf$/i.test(f.foto_path);
-        const jpg = await vjJpeg(esPdf ? await vjPdfPagina(blob) : await vjImg(blob));
-        const r = await sb.functions.invoke("leer-ticket", { body: { modo: "factura", imagen: await vjB64(jpg), tipo: "image/jpeg", empresas: empresas.map((e) => e.nombre), cuits: empresas.map((e) => e.cuit).filter(Boolean) } });
-        if (r.error || !r.data?.datos) throw new Error("no se pudo leer");
-        const nu = facturaEsNuestra(r.data.datos, empresas);
-        if (nu) { localStorage.setItem("gasti-fact-sin-prod", JSON.stringify([...sinProductos(), f.id])); pon(`<span class="badge b-observado">Es una venta de ${esc(nu.nombre)}</span> <span class="mut">no suma: cargala en 💰 Ventas</span>`); continue; }
-        const items = (Array.isArray(r.data.datos.items) ? r.data.datos.items : []).filter((x) => Number(x.cantidad) > 0 && (x.descripcion || x.codigo))
-          .map((x) => ({ factura_prov_id: f.id, producto_id: null, descripcion: String(x.descripcion || x.codigo).trim().slice(0, 200), codigo: x.codigo || null, unidad: x.unidad || null, cantidad: Number(x.cantidad), precio_unit: Number(x.precio_unit) || 0, nuevo: true }));
-        if (!items.length) { localStorage.setItem("gasti-fact-sin-prod", JSON.stringify([...sinProductos(), f.id])); pon('<span class="mut">Sin productos (servicio)</span>'); continue; }
-        const { error } = await sb.from("factura_items").insert(items); if (error) throw new Error(error.message.replace(/^.*?: /, ""));
-        ok++; uds += items.reduce((t, x) => t + x.cantidad, 0); pon(`<span class="badge b-aprobado">✓ ${items.length} producto${items.length === 1 ? "" : "s"}</span>`);
-      } catch (e) { pon(`<span class="badge b-rechazado">No se pudo</span> <span class="mut">${esc(e.message || "")}</span>`); }
-    }
-    $("vjProg").textContent = `Listo: ${ok} de ${conFoto.length} facturas pasadas al stock (${dec(uds)} unidades).`;
+    $("vjTodo").disabled = true;
+    const r = await procesarViejas(conFoto, (f, t) => { const c = T.querySelector(`tr[data-f="${f.id}"] .vjE`); if (c) c.innerHTML = t; }, (n) => { $("vjProg").textContent = `Leyendo ${n} de ${conFoto.length}…`; });
+    $("vjProg").textContent = `Listo: ${r.ok} de ${conFoto.length} facturas pasadas al stock (${dec(r.uds)} unidades).`;
     await cargar();
   };
+}
+// Lee cada factura vieja y le carga el detalle (el stock se mueve solo). Las que fallan se reintentan hasta 2 veces.
+const fallas = () => { try { return JSON.parse(localStorage.getItem("gasti-fact-fallas") || "{}"); } catch { return {}; } };
+async function procesarViejas(lista, pon = () => {}, prog = () => {}) {
+  let ok = 0, n = 0, uds = 0;
+  for (const f of lista) {
+    n++; prog(n);
+    try {
+      const d = await sb.storage.from("tickets").download(f.foto_path); if (d.error) throw new Error("no encontré la foto");
+      const blob = d.data, esPdf = /pdf/i.test(blob.type) || /\.pdf$/i.test(f.foto_path);
+      const jpg = await vjJpeg(esPdf ? await vjPdfPagina(blob) : await vjImg(blob));
+      const r = await sb.functions.invoke("leer-ticket", { body: { modo: "factura", imagen: await vjB64(jpg), tipo: "image/jpeg", empresas: empresas.map((e) => e.nombre), cuits: empresas.map((e) => e.cuit).filter(Boolean) } });
+      if (r.error || !r.data?.datos) throw new Error("no se pudo leer");
+      const nu = facturaEsNuestra(r.data.datos, empresas);
+      if (nu) { localStorage.setItem("gasti-fact-sin-prod", JSON.stringify([...sinProductos(), f.id])); pon(f, `<span class="badge b-observado">Es una venta de ${esc(nu.nombre)}</span> <span class="mut">no suma: cargala en 💰 Ventas</span>`); continue; }
+      const items = (Array.isArray(r.data.datos.items) ? r.data.datos.items : []).filter((x) => Number(x.cantidad) > 0 && (x.descripcion || x.codigo))
+        .map((x) => ({ factura_prov_id: f.id, producto_id: null, descripcion: String(x.descripcion || x.codigo).trim().slice(0, 200), codigo: x.codigo || null, unidad: x.unidad || null, cantidad: Number(x.cantidad), precio_unit: Number(x.precio_unit) || 0, nuevo: true }));
+      if (!items.length) { localStorage.setItem("gasti-fact-sin-prod", JSON.stringify([...sinProductos(), f.id])); pon(f, '<span class="mut">Sin productos (servicio)</span>'); continue; }
+      const { error } = await sb.from("factura_items").insert(items); if (error) throw new Error(error.message.replace(/^.*?: /, ""));
+      ok++; uds += items.reduce((t, x) => t + x.cantidad, 0); pon(f, `<span class="badge b-aprobado">✓ ${items.length} producto${items.length === 1 ? "" : "s"}</span>`);
+    } catch (e) {
+      const fa = fallas(); fa[f.id] = (fa[f.id] || 0) + 1; localStorage.setItem("gasti-fact-fallas", JSON.stringify(fa));
+      pon(f, `<span class="badge b-rechazado">No se pudo</span> <span class="mut">${esc(e.message || "")}</span>`);
+    }
+  }
+  return { ok, uds };
+}
+// Al entrar a Stock, las facturas cargadas antes pasan solas al stock (una sola vez cada una)
+async function autoViejas() {
+  if (!misEmpresas().some((e) => puedeCargar(e.id))) return;
+  const ahora = Date.now(), lock = Number(localStorage.getItem("gasti-viejas-lock") || 0); if (ahora - lock < 10 * 60e3) return;
+  const l = ((await cargarViejas()) || []).filter((f) => f.foto_path && (fallas()[f.id] || 0) < 2); if (!l.length) return;
+  localStorage.setItem("gasti-viejas-lock", String(ahora));
+  toast(`📥 Pasando al stock ${l.length === 1 ? "1 factura cargada" : l.length + " facturas cargadas"} antes del stock automático…`, 5000);
+  const r = await procesarViejas(l);
+  localStorage.removeItem("gasti-viejas-lock");
+  toast(`✅ Listo: ${r.ok} factura${r.ok === 1 ? "" : "s"} sumada${r.ok === 1 ? "" : "s"} al stock (${dec(r.uds)} unidades).`, 6000);
+  await cargar(); render();
 }
 }
