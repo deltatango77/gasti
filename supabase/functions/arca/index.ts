@@ -241,8 +241,13 @@ Deno.serve(async (req) => {
       let empresas = (Array.isArray(b.empresas) ? b.empresas : []).map(Number).filter(Boolean);
       if (yo.rol === "gerente") empresas = empresas.filter((e: number) => (yo.empresas_ver || []).includes(e));
       if (!empresas.length) return json({ error: "Marcá al menos una empresa a la que provee" }, 400);
-      const { data: ya } = await adm.from("autorizados").select("rol, proveedor_id").eq("email", email).maybeSingle();
+      const { data: ya } = await adm.from("autorizados").select("rol, proveedor_id, empresas_ver").eq("email", email).maybeSingle();
       if (ya && (ya.rol !== "proveedor" || (ya.proveedor_id && ya.proveedor_id !== prov.id))) return json({ error: "Ese mail ya lo usa otra persona en Gasti (" + ya.rol + "). Usá otro mail del proveedor." }, 400);
+      // Seguridad: un gerente no le saca al proveedor las empresas que no son suyas (las que habilitó el admin u otro gerente)
+      if (ya && yo.rol === "gerente") {
+        const ajenas = (ya.empresas_ver || []).filter((e: number) => !(yo.empresas_ver || []).includes(e));
+        empresas = [...new Set([...ajenas, ...empresas])];
+      }
       const au = await adm.from("autorizados").upsert({ email, nombre: prov.nombre, rol: "proveedor", proveedor_id: prov.id, empresas_ver: empresas, empresa_id: null });
       if (au.error) return json({ error: "No se pudo habilitar el mail: " + au.error.message }, 500);
       const sitio = (() => { try { const o = new URL(req.headers.get("origin") || ""); return o.origin + "/"; } catch { return "https://gasti-web.vercel.app/"; } })();
