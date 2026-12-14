@@ -424,6 +424,8 @@ function gxTipoVenta(t) {
 // Factura o NC EMITIDA por una de nuestras empresas → Ventas (con cliente, detalle y stock). Devuelve {ok, html, dup} o {ok:false, motivo}
 async function crearVentaAuto(x, emp, jpg, yo) {
   const nada = (motivo) => ({ ok: false, motivo });
+  if (x.clase === "remito" || /remito/i.test(String(x.tipo || ""))) return nada("Es un remito, no una factura: un remito no es una venta.");
+  if (x.tipo && !/factura|cr[eé]dito|d[eé]bito/i.test(x.tipo)) return nada(`No parece una factura (dice "${x.tipo}").`);
   if (!puedeArea(yo, emp.id, "ventas")) return nada(`Las facturas de ${emp.nombre} las carga Ventas.`);
   const total = Number(x.monto) || 0; if (!(total > 0)) return nada("No pude leer el total de la factura.");
   const iva = Math.min(Number(x.iva) || 0, total), neto = Math.min(Number(x.neto) || total - iva, total - iva);

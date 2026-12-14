@@ -139,6 +139,8 @@ async function escanearVenta(file) {
   $("tab").innerHTML = '<div class="leyendo"><span class="spin"></span>Gasti está leyendo la factura…</div>';
   let x;
   try { x = await gxLeerFactura(await gxImagenJpeg(file, file.name), empresas); } catch { toast("No pude leer la factura. Cargala a mano.", 5000); return formFactura({}); }
+  // Un REMITO no es una venta (aunque tenga precios): va a Remitos de entrega y mueve el stock
+  if (x.clase === "remito" || /remito/i.test(String(x.tipo || ""))) { toast("📤 Es un remito, no una factura: lo cargo como remito.", 5000); tab = "remitos"; history.replaceState(null, "", "ventas.html?tab=remitos"); render(); return subirRemitoFoto(file); }
   const emp = facturaEsNuestra(x, empresas);
   if (!emp) {
     $("tab").innerHTML = `<div class="card" style="max-width:640px"><h2 style="font-size:22px">Esta factura es de un proveedor</h2>

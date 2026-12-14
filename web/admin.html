@@ -290,9 +290,10 @@ async function autoRevisar() {
   const ya = new Set(revisados());
   await revisarNC(data || [], r);
   await revisarProvEmitidas(r);
+  await revisarVentasRemito(r);
   const esRem = (g) => /remito/i.test([g.comercio, g.nota, g.tipo_comprobante, g.categoria].join(" ")) || !(Number(g.monto) > 0);
   const l = (data || []).filter((g) => (!ya.has(g.id) || esRem(g)) && g.categoria !== "Sueldos y honorarios" && g.categoria !== "Kilometraje" && (esRem(g) || cuitNuestra(g) || empresaPorNombre(g.comercio, empresas) || /\bA\b/.test(g.tipo_comprobante || "") || Number(g.monto_ars ?? g.monto) >= 300000 || ["Otros", "Insumos"].includes(g.categoria)));
-  if (!l.length) { avisoRevision(r); if ((r.ncFix || r.provAVentas || r.duplicados || r.sueldos) && tab === "gastos") { await cargarGastos(); resultados(); } return; }
+  if (!l.length) { avisoRevision(r); if ((r.ncFix || r.provAVentas || r.duplicados || r.sueldos || r.ventaRemito) && tab === "gastos") { await cargarGastos(); resultados(); } return; }
   localStorage.setItem("gasti-rev-lock", String(Date.now()));
   toast(`🔎 Gasti está revisando ${l.length} comprobante${l.length === 1 ? "" : "s"} cargado${l.length === 1 ? "" : "s"} como gasto…`, 5000);
   const [cl, pr, pd] = await Promise.all([sb.from("clientes").select("id,nombre,cuit"), sb.from("proveedores").select("id,nombre,cuit"), sb.from("productos").select("id,empresa_id,nombre,codigo")]);
@@ -306,7 +307,8 @@ async function autoRevisar() {
       const items = (Array.isArray(x.items) ? x.items : []).filter((i) => Number(i.cantidad) > 0 && (i.descripcion || i.codigo));
       const total = Number(x.monto) || Number(g.monto) || 0, iva = Math.min(Number(x.iva) || 0, total), neto = Math.min(Number(x.neto) || total - iva, total - iva);
       const pv = String(x.numero || g.nro_comprobante || "").split("-");
-      if (nu && total > 0) {
+      const esRemito = x.clase === "remito" || /remito/i.test(String(x.tipo || ""));
+      if (nu && total > 0 && !esRemito) {
         // VENTA nuestra
         const cc = soloDig(x.receptor_cuit); let cli = clis.find((c) => cc && soloDig(c.cuit) === cc) || clis.find((c) => x.receptor && c.nombre.toLowerCase() === x.receptor.toLowerCase());
         if (!cli) { const n = await sb.from("clientes").insert({ nombre: x.receptor || "Cliente sin nombre", cuit: x.receptor_cuit || null, condicion_iva: x.receptor_condicion_iva || null }).select().single(); if (n.error) throw n.error; cli = n.data; clis.push(cli); }
@@ -322,7 +324,7 @@ async function autoRevisar() {
         }
         { const u = await sb.from("gastos").update({ estado: "rechazado", motivo: "No es un gasto: Gasti lo pasó a Ventas (" + nu.nombre + ")", revisado_por: ses.user.id, revisado_en: new Date().toISOString() }).eq("id", g.id).select("id"); if (u.error || !u.data?.length) r.err = u.error?.message || "no se pudo anular el gasto"; }
         r.ventas++;
-      } else if (x.clase === "remito") {
+      } else if (esRemito) {
         // Un REMITO cargado como gasto: se lee completo, se mueve el stock (entrada o salida) y el gasto se anula
         const rm = await gxLeerRemito(jpg, empresas), a = await procesarRemitoAuto(rm, jpg, yo);
         if (a.ok) { const u = await sb.from("gastos").update({ estado: "rechazado", motivo: "No es un gasto: era un remito de " + (rm.sentido === "entrada" ? "entrada" : "salida") + " y Gasti movió el stock", revisado_por: ses.user.id, revisado_en: new Date().toISOString() }).eq("id", g.id).select("id"); if (u.error || !u.data?.length) r.err = u.error?.message || "no se pudo anular el gasto"; r.remitos = (r.remitos || 0) + 1; }
@@ -348,7 +350,7 @@ async function autoRevisar() {
 }
 function avisoRevision(r) {
   const n = (k, a, b) => `${k} ${k === 1 ? a : b}`;
-  const t = [r.duplicados && n(r.duplicados, "gasto anulado porque esa factura ya estaba en Ventas", "gastos anulados porque esas facturas ya estaban en Ventas"), r.provAVentas && n(r.provAVentas, "factura emitida por nosotros pasada de Proveedores a Ventas", "facturas emitidas por nosotros pasadas de Proveedores a Ventas"), r.ncFix && n(r.ncFix, "nota de crédito corregida a factura", "notas de crédito corregidas a factura"), r.ventas && `${r.ventas} a Ventas`, r.compras && `${r.compras} a Proveedores`, r.remitos && n(r.remitos, "remito cargado como gasto: se movió el stock", "remitos cargados como gasto: se movió el stock"), r.sueldos && n(r.sueldos, "pago a una persona pasado a Sueldos y honorarios", "pagos a personas pasados a Sueldos y honorarios")].filter(Boolean);
+  const t = [r.duplicados && n(r.duplicados, "gasto anulado porque esa factura ya estaba en Ventas", "gastos anulados porque esas facturas ya estaban en Ventas"), r.provAVentas && n(r.provAVentas, "factura emitida por nosotros pasada de Proveedores a Ventas", "facturas emitidas por nosotros pasadas de Proveedores a Ventas"), r.ventaRemito && n(r.ventaRemito, "venta anulada porque era un remito (se pasó a Remitos y se movió el stock)", "ventas anuladas porque eran remitos (se pasaron a Remitos y se movió el stock)"), r.ncFix && n(r.ncFix, "nota de crédito corregida a factura", "notas de crédito corregidas a factura"), r.ventas && `${r.ventas} a Ventas`, r.compras && `${r.compras} a Proveedores`, r.remitos && n(r.remitos, "remito cargado como gasto: se movió el stock", "remitos cargados como gasto: se movió el stock"), r.sueldos && n(r.sueldos, "pago a una persona pasado a Sueldos y honorarios", "pagos a personas pasados a Sueldos y honorarios")].filter(Boolean);
   if (t.length) toast(`✅ Gasti reordenó lo cargado: ${t.join(", ")}.`, 9000);
   if (r.err) toast("⚠️ Gasti no pudo terminar de reordenar: " + r.err, 9000);
 }
@@ -435,6 +437,31 @@ async function revisarNC(_, r) {
     } catch {}
   }
   localStorage.setItem("gasti-nc-revisadas", JSON.stringify([...hechas].slice(-3000)));
+}
+/* Ventas cargadas solas que en realidad eran REMITOS (un remito no es una venta: no tiene importe a cobrar, solo mueve stock).
+   Se relee la foto de donde salió cada venta sin CAE ni cobros; si es un remito, la venta se anula y el remito se procesa como tal. */
+async function revisarVentasRemito(r) {
+  const { data: fvs } = await sb.from("facturas_venta").select("*").eq("estado", "emitida").is("cae", null).limit(5000); if (!fvs?.length) return;
+  const hechas = new Set((() => { try { return JSON.parse(localStorage.getItem("gasti-ventas-remito") || "[]"); } catch { return []; } })());
+  const { data: rech } = await sb.from("gastos").select("id,fecha,monto,foto_path,motivo").eq("estado", "rechazado").like("motivo", "%pasó a Ventas%");
+  for (const f of fvs) {
+    if (hechas.has(f.id) || Number(f.cobrado) > 0) continue;
+    const g = f.foto_path ? null : (rech || []).find((x) => x.foto_path && Math.abs((new Date(x.fecha) - new Date(f.fecha)) / 864e5) <= 7 && Math.abs(Number(x.monto) - Number(f.total)) < 1);
+    const foto = f.foto_path || g?.foto_path; if (!foto) continue;
+    try {
+      const d = await sb.storage.from("tickets").download(foto); if (d.error) continue;
+      const jpg = await gxImagenJpeg(d.data, foto), x = await gxLeerFactura(jpg, empresas);
+      hechas.add(f.id);
+      if (!(x.clase === "remito" || /remito/i.test(String(x.tipo || "")))) continue;
+      const u = await sb.from("facturas_venta").update({ estado: "anulada", concepto: [f.concepto, "(Anulada por Gasti: era un remito, no una venta)"].filter(Boolean).join(" ") }).eq("id", f.id).select("id");
+      if (u.error || !u.data?.length) { r.err = "no se pudo anular una venta que era remito: " + (u.error?.message || "sin permiso"); continue; }
+      r.ventaRemito = (r.ventaRemito || 0) + 1;
+      const rm = await gxLeerRemito(jpg, empresas), a = await procesarRemitoAuto(rm, jpg, yo);
+      if (g) await sb.from("gastos").update({ motivo: "No es un gasto: era un remito" + (a.ok ? " y Gasti movió el stock" : "") }).eq("id", g.id);
+      if (!a.ok) r.err = "una venta que era remito se anuló, pero el remito no se pudo cargar solo (" + a.motivo + "). Subilo con 📷 Subir comprobante.";
+    } catch {}
+  }
+  localStorage.setItem("gasti-ventas-remito", JSON.stringify([...hechas].slice(-5000)));
 }
 const cuitNuestra = (g) => { const c = soloDig(g.cuit); return c ? empresas.find((e) => soloDig(e.cuit) === c) : null; };
 /* Un comprobante cargado como gasto que en realidad es una venta nuestra o una factura de proveedor: se lee de nuevo y se pasa al lugar correcto */

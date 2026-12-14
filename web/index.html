@@ -214,6 +214,7 @@ async function ventaEnApp(img, nuestra) {
   let x = null; try { x = await gxLeerFactura(img, empresas); } catch {}
   if (!x) { toast("No pude leerla completa: completala en Ventas.", 6000); return pasarArchivo(img, "factura.jpg", "ventas.html"); }
   if (x.clase === "remito") return remitoEnApp(img);
+  if (/remito/i.test(String(x.tipo || ""))) return remitoEnApp(img);
   const emp = facturaEsNuestra(x, empresas) || nuestra, a = await crearVentaAuto(x, emp, img, perfil);
   if (!a.ok) { toast(a.motivo + " Revisala en Ventas.", 7000); guardarVentaEscaneada(x, emp); return pasarArchivo(img, "factura.jpg", "ventas.html?escaneada=1"); }
   resultadoComp({ html: a.html, color: a.dup ? "#fff4e0" : "#e3f5ea", link: ["ventas.html?tab=facturas", "💰 Ver en Ventas"], borrar: a.dup ? null : ["venta", { id: a.id, cobrado: 0 }] });
