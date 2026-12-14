@@ -232,3 +232,18 @@ function imprimirRemito(r, { empresa = {}, cliente = {}, items = [], factura = n
   if (!w) return toast("Permití las ventanas emergentes para ver el documento.");
   w.document.open(); w.document.write(html); w.document.close();
 }
+
+/* Llama a la función "arca" de Supabase y devuelve el error legible */
+async function arcaFn(body) {
+  let det = "";
+  try {
+    const { data, error } = await sb.functions.invoke("arca", { body });
+    if (!error) return data;
+    const r = error.context;
+    if (r && typeof r.status === "number") {
+      det = "código " + r.status;
+      try { const t = await r.clone().text(); try { const j = JSON.parse(t); if (j.error || j.motivo || j.msg || j.message) return { estado: "error", motivo: j.error || j.motivo || j.msg || j.message, codigo: r.status }; } catch {} if (t) det += ": " + t.slice(0, 160); } catch {}
+    } else det = error.message || String(error);
+  } catch (e) { det = e.message || String(e); }
+  return { estado: "error", motivo: "No se pudo conectar con la función arca de Supabase (detalle para soporte: " + (det || "sin respuesta") + ")." };
+}

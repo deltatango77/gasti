@@ -560,15 +560,16 @@ async function vistaEmpleados() {
   const opProv = (sel) => '<option value="">Elegí el proveedor…</option>' + provs.map((p) => `<option value="${p.id}"${p.id === sel ? " selected" : ""}>${esc(p.nombre)}</option>`).join("");
   const etEmp = (rol) => rol === "proveedor" ? "A qué empresas les factura" : rol === "gerente" || rol === "contadora" ? "Empresas que ve (contadora sin marcar = todas)" : ["compras", "tesoreria", "ventas"].includes(rol) ? "Otras empresas donde trabaja (además de la suya)" : rol === "admin" ? "" : "Empresas donde puede cargar gastos (además de la suya)";
   const chEmp = (lista, cls) => empresas.map((e) => `<label class="ev"><input type="checkbox" class="${cls}" value="${e.id}"${(lista || []).includes(e.id) ? " checked" : ""}> ${esc(e.nombre)}</label>`).join("");
-  T.innerHTML = `<div class="card" style="margin-bottom:16px"><h2 style="font-size:20px">Habilitar un empleado o proveedor</h2>
+  T.innerHTML = `<div class="card" style="margin-bottom:16px"><h2 style="font-size:20px">Invitar a una persona (empleado o proveedor)</h2>
    <p class="mut">Solo pueden entrar los mails que agregues acá. El nombre, cargo y empresa los fijás vos y el empleado no los puede cambiar.</p>
    <div class="grid2"><div><label for="nMail">Mail</label><input id="nMail" type="email" placeholder="nombre@empresa.com"></div><div><label for="nNom">Nombre y apellido</label><input id="nNom"></div>
    <div><label for="nCar">Cargo</label><input id="nCar" placeholder="Ej: Vendedor"></div><div><label for="nEmp2">Empresa</label><select id="nEmp2">${opEmp()}</select></div></div>
    <div class="grid2"><div><label for="nRol">Nivel de autorización</label><select id="nRol">${opNiv("empleado")}</select></div><div><label for="nJefe">Jefe que aprueba sus gastos (opcional)</label><select id="nJefe">${opJefe("")}</select></div></div>
    <div id="nProvBox" class="hide"><label for="nProv">¿Qué proveedor es? (de la lista de Proveedores)</label><select id="nProv">${opProv()}</select></div>
    <div id="nEvBox"><label id="nEvLbl">${etEmp("empleado")}</label><div class="evs">${chEmp([], "nEv")}</div></div>
+   <label class="ev" style="margin-top:12px"><input type="checkbox" id="nInv" checked> Mandarle ahora el mail de invitación (le llega un botón para entrar y crear su contraseña)</label>
    <div style="margin-top:14px"><button class="btn pri" id="nOk" type="button">Habilitar</button></div><p class="err" id="nErr"></p></div>
-   <div class="card" style="margin-bottom:16px"><p style="margin:0">Después mandale este link por WhatsApp: <b id="lnk"></b> <button class="btn sm" id="cp" type="button">Copiar</button></p>
+   <div class="card" style="margin-bottom:16px"><p style="margin:0">Si no le llegó el mail (que mire en Spam), tocá "✉️ Reenviar invitación" en su fila, o mandale este link por WhatsApp: <b id="lnk"></b> <button class="btn sm" id="cp" type="button">Copiar</button></p>
    <p style="margin:8px 0 0">A los proveedores mandales este otro: <b id="lnkP"></b> <button class="btn sm" id="cpP" type="button">Copiar</button></p>
    <p class="mut" style="margin:6px 0 0">Entra con su mail. En el celular: Android, menú ⋮ y "Instalar app"; iPhone, botón Compartir y "Agregar a inicio".</p></div>
    <div class="scroll"><table class="stack"><thead><tr><th>Nombre</th><th>Cargo</th><th>Mail</th><th>Empresa</th><th>Nivel</th><th>Jefe / proveedor</th><th>Empresas</th><th>Estado</th><th></th></tr></thead><tbody>
@@ -579,7 +580,7 @@ async function vistaEmpleados() {
     <td>${a.rol === "proveedor" ? `<select data-f="proveedor_id" aria-label="Proveedor">${opProv(a.proveedor_id)}</select>` : `<select data-f="jefe_email" aria-label="Jefe">${opJefe(a.jefe_email || "", a.email)}</select>`}</td>
     <td>${a.rol === "admin" ? '<span class="mut">Todas</span>' : `<div class="mut" style="font-size:12px">${esc(etEmp(a.rol))}</div><div class="evs">${chEmp(a.empresas_ver, "ev")}</div>`}</td>
     <td>${reg(a.email) ? '<span class="badge b-aprobado">Ya entró</span>' : '<span class="badge b-pendiente">Todavía no entró</span>'}</td>
-    <td>${a.email === (ses.user.email || "").toLowerCase() ? "" : '<button class="btn sm" data-q="1">Quitar acceso</button>'}</td></tr>`).join("")}
+    <td>${a.email === (ses.user.email || "").toLowerCase() ? "" : `<div class="acc">${reg(a.email) ? "" : '<button class="btn sm" data-inv="1" type="button">✉️ Reenviar invitación</button>'}<button class="btn sm" data-q="1" type="button">Quitar acceso</button></div>`}</td></tr>`).join("")}
    </tbody></table></div>
    <div class="card" style="margin-top:16px;max-width:520px"><h2 style="font-size:20px">Empresas</h2><p class="mut">${empresas.map((e) => esc(e.nombre)).join(" · ")}</p>
    <div style="display:flex;gap:8px"><input id="nEmp" placeholder="Nombre de la nueva empresa" aria-label="Nueva empresa"><button class="btn sm pri" id="aEmp" type="button">Agregar</button></div></div>`;
@@ -596,7 +597,12 @@ async function vistaEmpleados() {
     if (rol === "proveedor" && !empresas_ver.length) return ($("nErr").textContent = "Marcá a qué empresas les factura.");
     const { error } = await sb.from("autorizados").upsert({ email, nombre, cargo: $("nCar").value.trim(), empresa_id: rol === "proveedor" ? null : Number($("nEmp2").value), rol, jefe_email: rol === "proveedor" ? null : $("nJefe").value || null, empresas_ver, proveedor_id });
     if (error) return ($("nErr").textContent = "No se pudo guardar: " + error.message);
-    toast(nombre + " ya puede entrar."); vistaEmpleados();
+    if ($("nInv").checked) {
+      $("nOk").disabled = true; $("nOk").textContent = "Mandando la invitación…";
+      const r = await arcaFn({ modo: "invitar_persona", email });
+      toast(r.ok ? "✉️ " + nombre + " quedó habilitado y le mandamos la invitación a " + email + "." : nombre + " quedó habilitado, pero el mail no salió: " + (r.error || r.motivo), 7000);
+    } else toast(nombre + " ya puede entrar. Mandale el link.");
+    vistaEmpleados();
   };
   $("nRol").onchange = () => { const r = $("nRol").value; $("nEvBox").classList.toggle("hide", r === "admin"); $("nEvLbl").textContent = etEmp(r); $("nProvBox").classList.toggle("hide", r !== "proveedor"); };
   const tb = T.querySelector("tbody");
@@ -612,6 +618,13 @@ async function vistaEmpleados() {
     if (f === "rol") vistaEmpleados();
   };
   tb.onclick = async (e) => {
+    const bi = e.target.closest("[data-inv]");
+    if (bi) {
+      const m = bi.closest("tr").dataset.m; bi.disabled = true; bi.textContent = "Mandando…";
+      const r = await arcaFn({ modo: "invitar_persona", email: m });
+      bi.disabled = false; bi.textContent = r.ok ? "✓ Enviada" : "✉️ Reenviar invitación";
+      return toast(r.ok ? "✉️ Invitación enviada a " + m + ". Si no la ve, que mire en Spam." : "No se pudo mandar: " + (r.error || r.motivo), 7000);
+    }
     const b = e.target.closest("[data-q]"); if (!b) return;
     if (b.dataset.ok !== "1") { b.dataset.ok = "1"; b.textContent = "¿Seguro? Tocá de nuevo"; return; }
     const { error } = await sb.from("autorizados").delete().eq("email", b.closest("tr").dataset.m);

@@ -1,3 +1,4 @@
+{{ if .Data.proveedor }}
 <h2>Te damos la bienvenida a Gasti</h2>
 <p>Hola, te habilitamos como proveedor en <b>Gasti</b>, el sistema de compras y pagos del grupo.</p>
 <p>Desde tu <b>Área Proveedores</b> vas a poder:</p>
@@ -7,5 +8,12 @@
   <li>Seguir el estado de tus facturas y pagos.</li>
 </ul>
 <p><a href="{{ .ConfirmationURL }}" style="background:#004225;color:#fff;padding:12px 20px;border-radius:10px;text-decoration:none;font-weight:bold">Entrar al Área Proveedores</a></p>
+{{ else }}
+<h2>Hola {{ .Data.nombre }}, te damos la bienvenida a Gasti</h2>
+<p>Te habilitamos en <b>Gasti</b>, el sistema de gastos y administración del grupo, como <b>{{ .Data.rol_texto }}</b>{{ if .Data.empresa }} en <b>{{ .Data.empresa }}</b>{{ end }}.</p>
+<p>{{ .Data.tareas }}</p>
+<p><a href="{{ .ConfirmationURL }}" style="background:#1f5fd6;color:#fff;padding:12px 20px;border-radius:10px;text-decoration:none;font-weight:bold">Entrar a Gasti</a></p>
+<p>Tip: en el celular, abrilo con Chrome (Android, menú ⋮ → "Instalar app") o Safari (iPhone, Compartir → "Agregar a inicio") y te queda como una app.</p>
+{{ end }}
 <p>La primera vez te va a pedir que crees una contraseña.</p>
 <p style="color:#666;font-size:13px">Si no esperabas este mail, ignoralo.</p>

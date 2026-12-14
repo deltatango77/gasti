@@ -264,6 +264,39 @@ Deno.serve(async (req) => {
       }
       return json({ ok: true, nuevo: !existe });
     }
+    if (b.modo === "invitar_persona") {
+      // Manda (o reenvía) el mail de invitación a alguien que el admin ya habilitó en Empleados y empresas.
+      const no = yo.rol !== "admin" ? json({ error: "Solo el administrador puede invitar personas" }, 403) : null; if (no) return no;
+      const email = String(b.email || "").trim().toLowerCase();
+      const { data: a } = await adm.from("autorizados").select("email, nombre, rol, empresa_id, empresas_ver, proveedor_id").eq("email", email).maybeSingle();
+      if (!a) return json({ error: "Ese mail no está habilitado. Agregalo primero en Empleados y empresas." }, 404);
+      const { data: emps } = await adm.from("empresas").select("id, nombre");
+      const nomEmp = (id: number) => emps?.find((e) => e.id === id)?.nombre || "";
+      const NIV: Record<string, [string, string]> = {
+        empleado: ["empleado", "Vas a poder sacarle foto a tus tickets (o dictarlos) y rendir tus gastos desde el celular."],
+        jefe: ["jefe de equipo", "Vas a poder rendir tus gastos y aprobar los de tu equipo."],
+        gerente: ["gerente", "Vas a poder ver y aprobar los gastos, compras y pagos de tus empresas."],
+        compras: ["responsable de compras", "Vas a poder cargar proveedores, órdenes de compra, facturas y stock."],
+        tesoreria: ["responsable de tesorería", "Vas a poder registrar pagos, cobranzas y movimientos de bancos y caja."],
+        ventas: ["responsable de ventas", "Vas a poder cargar clientes, facturas de venta y remitos de entrega."],
+        contadora: ["contadora", "Vas a poder ver los gastos, compras y ventas de las empresas, bajar los Excel y cargar asientos e IVA."],
+        admin: ["administrador", "Vas a tener acceso completo al sistema."],
+        proveedor: ["proveedor", "Desde tu Área Proveedores vas a poder subir tu documentación, remitos y facturas, y seguir tus pagos."],
+      };
+      const [rolTexto, tareas] = NIV[a.rol] || [a.rol, ""];
+      const empresa = a.rol === "proveedor" ? "" : a.rol === "admin" ? "todas las empresas del grupo" : nomEmp(a.empresa_id) || (a.empresas_ver || []).map(nomEmp).filter(Boolean).join(", ");
+      const sitio = (() => { try { const o = new URL(req.headers.get("origin") || ""); return o.origin + "/"; } catch { return "https://gasti-web.vercel.app/"; } })();
+      const datos = a.rol === "proveedor" ? { proveedor: a.nombre, nombre: a.nombre } : { nombre: a.nombre, rol_texto: rolTexto, tareas, empresa };
+      const { data: existe } = await adm.from("perfiles").select("id").eq("email", email).maybeSingle();
+      let env = existe ? null : await adm.auth.admin.inviteUserByEmail(email, { redirectTo: sitio, data: datos });
+      // Ya entró alguna vez, o ya estaba invitado: se le manda un link para entrar
+      if (existe || (env?.error && /already|registered|exists/i.test(env.error.message || ""))) env = await adm.auth.signInWithOtp({ email, options: { shouldCreateUser: false, emailRedirectTo: sitio } });
+      if (env?.error) {
+        const m = env.error.message || "";
+        return json({ error: /sending|smtp|email/i.test(m) ? "No se pudo mandar el mail: revisá el envío de mails (Gmail) en Supabase. (" + m + ")" : /rate|seconds/i.test(m) ? "Supabase frenó el envío por demasiados mails seguidos. Probá en un minuto." : "No se pudo mandar el mail: " + m }, 502);
+      }
+      return json({ ok: true, nuevo: !existe });
+    }
     if (b.modo === "consultar") {
       const cuit = soloDigitos(b.cuit);
       const pid = b.proveedor_id ? Number(b.proveedor_id) : null;
