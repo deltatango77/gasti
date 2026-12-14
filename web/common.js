@@ -146,36 +146,52 @@ function empresasVisibles(p, todas) {
   return l.length ? todas.filter((e) => l.includes(e.id)) : todas;
 }
 
-/* Detalle de productos y unidades de una factura (compras y ventas). El stock se mueve solo en la base. */
-function detalleItems(box, { productos, empresa, items = [], moneda = () => "ARS", usarTotal = null, bloqueado = false }) {
-  const filas = items.map((i) => ({ producto_id: i.producto_id || "", descripcion: i.descripcion || "", cantidad: i.cantidad, precio_unit: i.precio_unit }));
+/* Detalle de productos y unidades de una factura (compras y ventas). El stock se mueve solo en la base.
+   nuevos: permite "➕ Producto nuevo" (lo crea la base al guardar). Las líneas con buscar:true (leídas por la IA) se emparejan solas con los productos de la empresa. */
+function detalleItems(box, { productos, empresa, items = [], moneda = () => "ARS", usarTotal = null, bloqueado = false, nuevos = false }) {
+  const filas = items.map((i) => ({ producto_id: i.producto_id || "", descripcion: i.descripcion || "", codigo: i.codigo || "", unidad: i.unidad || "", cantidad: i.cantidad, precio_unit: i.precio_unit, buscar: !!i.buscar }));
   const num = (v) => { let t = String(v ?? "").trim(); if (t.includes(",")) t = t.replace(/\./g, "").replace(",", "."); return Number(t) || 0; };
-  const norm = () => filas.map((f) => ({ producto_id: f.producto_id ? Number(f.producto_id) : null, descripcion: f.producto_id ? null : String(f.descripcion || "").trim(), cantidad: num(f.cantidad), precio_unit: num(f.precio_unit) }));
-  const orig = JSON.stringify(norm());
+  const norm = () => filas.map((f) => f.producto_id === "nuevo"
+    ? { producto_id: null, descripcion: String(f.descripcion || "").trim(), cantidad: num(f.cantidad), precio_unit: num(f.precio_unit), nuevo: true, codigo: f.codigo || null, unidad: f.unidad || null }
+    : { producto_id: f.producto_id ? Number(f.producto_id) : null, descripcion: f.producto_id ? null : String(f.descripcion || "").trim(), cantidad: num(f.cantidad), precio_unit: num(f.precio_unit) });
   const dec = (v) => (v === "" || v == null ? "" : String(v).replace(".", ","));
-  const leerDom = () => box.querySelectorAll("tr[data-i]").forEach((tr) => { const f = filas[Number(tr.dataset.i)]; f.producto_id = tr.querySelector(".iP").value; f.descripcion = tr.querySelector(".iD").value; f.cantidad = tr.querySelector(".iC").value; f.precio_unit = tr.querySelector(".iU").value; });
+  const limpio = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+  const emparejar = () => {
+    const ps = productos.filter((p) => p.activo !== false && p.empresa_id === Number(empresa()));
+    filas.forEach((f) => {
+      if (!f.buscar) return;
+      const c = limpio(f.codigo), n = limpio(f.descripcion);
+      const p = (c && ps.find((x) => limpio(x.codigo) === c)) || ps.find((x) => limpio(x.nombre) === n) || (n.length > 3 && ps.find((x) => { const m = limpio(x.nombre); return m.length > 3 && (n.includes(m) || m.includes(n)); }));
+      f.producto_id = p ? String(p.id) : nuevos ? "nuevo" : "";
+    });
+  };
+  const leerDom = () => box.querySelectorAll("tr[data-i]").forEach((tr) => { const f = filas[Number(tr.dataset.i)]; const v = tr.querySelector(".iP").value; if (v !== f.producto_id) f.buscar = false; f.producto_id = v; f.descripcion = tr.querySelector(".iD").value; f.cantidad = tr.querySelector(".iC").value; f.precio_unit = tr.querySelector(".iU").value; });
   const total = () => filas.reduce((t, f) => t + num(f.cantidad) * num(f.precio_unit), 0);
   const pinta = () => {
     const ps = productos.filter((p) => p.activo !== false && p.empresa_id === Number(empresa()));
+    const nNuevos = filas.filter((f) => f.producto_id === "nuevo").length;
     box.innerHTML = `<details class="cot" style="margin-top:14px"${filas.length ? " open" : ""}><summary style="cursor:pointer;font-weight:600">📦 Detalle de productos y unidades${filas.length ? ` (${filas.length})` : " (opcional)"}</summary>
-     <p class="mut" style="font-size:13px;margin:6px 0">Cada producto que cargues acá mueve el stock solo. Para servicios elegí "Otro" y escribí el concepto.</p>
+     <p class="mut" style="font-size:13px;margin:6px 0">Cada producto de acá mueve el stock solo.${nuevos ? ' Si no existe, elegí "➕ Producto nuevo" y se crea al guardar.' : ""} Para servicios elegí "Otro" y escribí el concepto.</p>
+     ${nNuevos ? `<div class="aviso" style="margin:6px 0">Se van a crear ${nNuevos} producto${nNuevos > 1 ? "s" : ""} nuevo${nNuevos > 1 ? "s" : ""} en Stock. Revisá que no esté ya cargado con otro nombre.</div>` : ""}
      <div class="scroll"><table class="items"><thead><tr><th>Producto</th><th style="width:110px">Cantidad</th><th style="width:130px">Precio unit.</th><th class="num" style="width:120px">Subtotal</th><th></th></tr></thead><tbody>
-     ${filas.map((f, i) => `<tr data-i="${i}"><td><select class="iP" aria-label="Producto"${bloqueado ? " disabled" : ""}><option value="">Otro / servicio</option>${ps.map((p) => `<option value="${p.id}"${String(p.id) === String(f.producto_id) ? " selected" : ""}>${esc(p.nombre)}${p.codigo ? " · " + esc(p.codigo) : ""} (${esc(p.unidad || "unidad")})</option>`).join("")}</select><input class="iD${f.producto_id ? " hide" : ""}" placeholder="Concepto" value="${esc(f.descripcion)}" aria-label="Concepto" style="margin-top:4px"${bloqueado ? " disabled" : ""}></td>
+     ${filas.map((f, i) => `<tr data-i="${i}"><td><select class="iP" aria-label="Producto"${bloqueado ? " disabled" : ""}><option value="">Otro / servicio</option>${nuevos ? `<option value="nuevo"${f.producto_id === "nuevo" ? " selected" : ""}>➕ Producto nuevo</option>` : ""}${ps.map((p) => `<option value="${p.id}"${String(p.id) === String(f.producto_id) ? " selected" : ""}>${esc(p.nombre)}${p.codigo ? " · " + esc(p.codigo) : ""} (${esc(p.unidad || "unidad")})</option>`).join("")}</select><input class="iD${f.producto_id && f.producto_id !== "nuevo" ? " hide" : ""}" placeholder="${f.producto_id === "nuevo" ? "Nombre del producto nuevo" : "Concepto"}" value="${esc(f.descripcion)}" aria-label="Concepto" style="margin-top:4px"${bloqueado ? " disabled" : ""}></td>
        <td><input class="iC" inputmode="decimal" value="${esc(dec(f.cantidad))}" aria-label="Cantidad"${bloqueado ? " disabled" : ""}></td><td><input class="iU" inputmode="decimal" value="${esc(dec(f.precio_unit))}" aria-label="Precio unitario"${bloqueado ? " disabled" : ""}></td>
        <td class="num iS">${esc(fmt(num(f.cantidad) * num(f.precio_unit), moneda()))}</td><td>${bloqueado ? "" : `<button class="btn sm" data-q="${i}" type="button" aria-label="Quitar línea">✕</button>`}</td></tr>`).join("")}
      </tbody></table></div>
-     ${bloqueado ? '<p class="mut">Esta factura ya no admite cambios en el detalle.</p>' : `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px"><button class="btn sm" data-add type="button">➕ Agregar línea</button>${ps.length ? "" : '<span class="mut" style="font-size:13px">Esta empresa todavía no tiene productos cargados en 📦 Stock.</span>'}<span style="flex:1"></span>${filas.length ? `<b class="iT">Total del detalle: ${esc(fmt(total(), moneda()))}</b>${usarTotal ? ' <button class="btn sm" data-usar type="button">Usar como total</button>' : ""}` : ""}</div>`}</details>`;
+     ${bloqueado ? '<p class="mut">Esta factura ya no admite cambios en el detalle.</p>' : `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px"><button class="btn sm" data-add type="button">➕ Agregar línea</button>${ps.length || nuevos ? "" : '<span class="mut" style="font-size:13px">Esta empresa todavía no tiene productos cargados en 📦 Stock.</span>'}<span style="flex:1"></span>${filas.length ? `<b class="iT">Total del detalle: ${esc(fmt(total(), moneda()))}</b>${usarTotal ? ' <button class="btn sm" data-usar type="button">Usar como total</button>' : ""}` : ""}</div>`}</details>`;
   };
   box.oninput = () => { leerDom(); box.querySelectorAll("tr[data-i]").forEach((tr) => { const f = filas[Number(tr.dataset.i)]; tr.querySelector(".iS").textContent = fmt(num(f.cantidad) * num(f.precio_unit), moneda()); }); const t = box.querySelector(".iT"); if (t) t.textContent = "Total del detalle: " + fmt(total(), moneda()); };
   box.onchange = (e) => { if (e.target.classList.contains("iP")) { leerDom(); const p = productos.find((x) => String(x.id) === e.target.value); const f = filas[Number(e.target.closest("tr").dataset.i)]; if (p && !num(f.precio_unit)) f.precio_unit = p.precio || p.costo || ""; pinta(); } };
   box.onclick = (e) => {
-    if (e.target.closest("[data-add]")) { leerDom(); filas.push({ producto_id: "", descripcion: "", cantidad: 1, precio_unit: "" }); pinta(); box.querySelector("details").open = true; }
+    if (e.target.closest("[data-add]")) { leerDom(); filas.push({ producto_id: "", descripcion: "", codigo: "", unidad: "", cantidad: 1, precio_unit: "" }); pinta(); box.querySelector("details").open = true; }
     const q = e.target.closest("[data-q]"); if (q) { leerDom(); filas.splice(Number(q.dataset.q), 1); pinta(); }
     if (e.target.closest("[data-usar]")) { leerDom(); usarTotal(Math.round(total() * 100) / 100); }
   };
+  emparejar();
+  const orig = JSON.stringify(items.some((i) => i.buscar) ? [] : norm());
   pinta();
   return {
-    refrescar: () => { leerDom(); pinta(); },
+    refrescar: () => { leerDom(); emparejar(); pinta(); },
     leer: () => {
       leerDom();
       const l = norm();

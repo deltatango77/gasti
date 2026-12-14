@@ -137,7 +137,7 @@ function vistaRemitos() {
   const T = $("tab");
   const pend = ocs.filter((o) => o.remito_path && misEmpresas().some((e) => e.id === o.empresa_id) && (!F.empresa || String(o.empresa_id) === F.empresa) && !movs.some((m) => m.oc_id === o.id));
   T.innerHTML = `<div class="filt card" style="grid-template-columns:minmax(0,1fr)">${selEmp()}</div>
-   <p class="mut">Órdenes de compra con remito firmado que todavía no se ingresaron al stock. Elegí a qué producto corresponde cada ítem y tocá Ingresar.</p>
+   <p class="mut">Los remitos de las órdenes de compra entran solos al stock. Acá aparecen solo los que no se pudieron ingresar solos: elegí a qué producto corresponde cada ítem y tocá Ingresar.</p>
    ${pend.length ? pend.map((o) => { const pc = puedeCargar(o.empresa_id), ps = prods.filter((p) => p.empresa_id === o.empresa_id && p.activo);
      const match = (d) => { const n = String(d || "").toLowerCase(); return ps.find((p) => n && (n.includes(p.nombre.toLowerCase()) || p.nombre.toLowerCase().includes(n) || (p.codigo && n.includes(p.codigo.toLowerCase())))); };
      return `<div class="card" style="margin-bottom:12px" data-oc="${o.id}"><b>${esc(o.numero)}</b> · ${esc(provs.find((p) => p.id === o.proveedor_id)?.nombre || "")} · ${esc(nomEmp(o.empresa_id))} <span class="mut">· remito ${esc(fechaLinda(o.remito_fecha || o.fecha))}</span>

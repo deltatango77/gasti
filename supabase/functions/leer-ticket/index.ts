@@ -242,7 +242,7 @@ async function serie(b: { casa?: string }) {
 /* ---------------- Factura de proveedor ---------------- */
 const esquemaFactura = {
   type: "object", additionalProperties: false,
-  required: ["proveedor", "cuit", "condicion_iva", "tipo", "numero", "fecha", "vencimiento", "moneda", "monto", "iva", "concepto", "empresa", "cbu", "observaciones"],
+  required: ["proveedor", "cuit", "condicion_iva", "tipo", "numero", "fecha", "vencimiento", "moneda", "monto", "iva", "concepto", "empresa", "cbu", "observaciones", "items"],
   properties: {
     proveedor: { type: "string", description: "Razón social del EMISOR de la factura" },
     cuit: { type: "string", description: "CUIT del emisor, formato 30-12345678-9, o vacío" },
@@ -258,6 +258,20 @@ const esquemaFactura = {
     empresa: { type: "string", description: "Empresa del grupo a la que está dirigida la factura (el CLIENTE), exactamente uno de los nombres dados, o vacío" },
     cbu: { type: "string", description: "CBU o alias para pagar si figura, o vacío" },
     observaciones: { type: "string", description: "Aviso breve si algo no se leyó bien, o vacío" },
+    items: {
+      type: "array", description: "Renglones del detalle de la factura (productos o servicios), en el orden en que aparecen. Vacío si la factura no tiene detalle.",
+      items: {
+        type: "object", additionalProperties: false,
+        required: ["descripcion", "codigo", "cantidad", "unidad", "precio_unit"],
+        properties: {
+          descripcion: { type: "string", description: "Descripción del producto o servicio, tal como figura" },
+          codigo: { type: "string", description: "Código o SKU del producto si figura, o vacío" },
+          cantidad: { type: "number", description: "Cantidad facturada" },
+          unidad: { type: "string", description: "Unidad de medida (unidad, kg, litro, caja, m, etc.); 'unidad' si no figura" },
+          precio_unit: { type: "number", description: "Precio unitario SIN IVA (neto); 0 si no figura" },
+        },
+      },
+    },
   },
 };
 async function facturaProv(b: { imagen?: string; tipo?: string; empresas?: string[] }) {
@@ -266,13 +280,14 @@ async function facturaProv(b: { imagen?: string; tipo?: string; empresas?: strin
   const tipo = ["image/jpeg", "image/png", "image/webp"].includes(b.tipo ?? "") ? b.tipo! : "image/jpeg";
   const empresas = (Array.isArray(b.empresas) ? b.empresas : []).map((x) => String(x).slice(0, 80)).slice(0, 20);
   const r: any = await cliente().messages.create({
-    model: modelo(), max_tokens: 4000,
+    model: modelo(), max_tokens: 8000,
     output_config: { effort: "low", format: { type: "json_schema", schema: esquemaFactura } },
     messages: [{ role: "user", content: [
       { type: "image", source: { type: "base64", media_type: tipo, data: imagen } },
       { type: "text", text: "Es una factura argentina de un PROVEEDOR a una empresa del grupo. Extraé los datos del EMISOR (proveedor), no del cliente. " +
         (empresas.length ? `Empresas del grupo (posibles clientes): ${empresas.join(", ")}. ` : "") +
-        "Fechas en AAAA-MM-DD. Si algo no se lee, dejalo vacío y avisalo en observaciones." },
+        "Fechas en AAAA-MM-DD. En items copiá cada renglón del detalle con su cantidad y precio unitario neto (sin IVA). " +
+        "Si algo no se lee, dejalo vacío y avisalo en observaciones." },
     ] }],
   } as any);
   if (r.stop_reason === "refusal") return json({ error: "No se pudo leer la factura" }, 422);

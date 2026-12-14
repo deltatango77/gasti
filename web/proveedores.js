@@ -260,6 +260,7 @@ async function nuevaFactura(file) {
     const cuit = (x.cuit || "").replace(/\D/g, ""), pr = provs.find((p) => cuit && (p.cuit || "").replace(/\D/g, "") === cuit) || provs.find((p) => x.proveedor && p.nombre.toLowerCase() === x.proveedor.toLowerCase());
     const n = (x.empresa || "").toLowerCase(), em = n && empresas.find((e) => e.nombre.toLowerCase() === n || e.nombre.toLowerCase().includes(n) || n.includes(e.nombre.toLowerCase().split(" ").pop()));
     d = { proveedor_id: pr?.id, _nuevo: pr ? null : { nombre: x.proveedor, cuit: x.cuit, condicion_iva: x.condicion_iva, cbu: x.cbu }, empresa_id: em?.id, tipo: x.tipo, numero: x.numero, fecha: x.fecha, vencimiento: x.vencimiento, moneda: x.moneda || "ARS", monto: x.monto, iva: x.iva, concepto: x.concepto };
+    d._items = (Array.isArray(x.items) ? x.items : []).filter((r) => Number(r.cantidad) > 0 && (r.descripcion || r.codigo)).map((r) => ({ descripcion: r.descripcion || r.codigo, codigo: r.codigo || "", unidad: r.unidad || "", cantidad: r.cantidad, precio_unit: r.precio_unit || "", buscar: true }));
   } catch (e) {
     let det = ""; try { det = (await e.context.json()).error; } catch {}
     aviso = "No pude leer la factura automáticamente" + (det ? " (" + det + ")" : "") + ". Completala a mano.";
@@ -287,7 +288,7 @@ function formFactura(d, aviso = "", url = "") {
   $("fProv").onchange = () => $("nvBox").classList.toggle("hide", $("fProv").value !== "nuevo");
   $("fNo").onclick = () => { foto = null; vistaFacturas(); };
   let det = null;
-  const armarDet = (items) => { if (!itemsOk || !$("fItems")) return; det = detalleItems($("fItems"), { productos, empresa: () => $("fEmp").value, items, moneda: () => $("fMon").value, bloqueado: ed?.estado === "pagada", usarTotal: (t) => ($("fMonto").value = String(t).replace(".", ",")) }); };
+  const armarDet = (items) => { if (!itemsOk || !$("fItems")) return; det = detalleItems($("fItems"), { productos, empresa: () => $("fEmp").value, items, moneda: () => $("fMon").value, bloqueado: ed?.estado === "pagada", nuevos: true, usarTotal: (t) => ($("fMonto").value = String(t).replace(".", ",")) }); };
   if (ed && itemsOk) sb.from("factura_items").select("*").eq("factura_prov_id", ed.id).order("id").then(({ data }) => armarDet(data || [])); else armarDet(d._items || []);
   $("fEmp").onchange = () => det?.refrescar();
   $("fMon").onchange = () => det?.refrescar();
