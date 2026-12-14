@@ -2,7 +2,7 @@
 {
 $("gs").innerHTML = GASTI_SVG;
 const main = $("main");
-let ctasTes = [];
+let ctasTes = [], productos = [], itemsOk = false;
 let ses = null, yo = null, empresas = [], clis = [], fvs = [], cobs = [], tab = new URLSearchParams(location.search).get("tab") || "facturas";
 const F = { empresa: "", estado: "abiertas", cli: "", desde: hoy().slice(0, 8) + "01", hasta: hoy() };
 const TIPOS = ["Factura A", "Factura B", "Factura C", "Factura E", "Nota de crédito A", "Nota de crédito B", "Nota de crédito C", "Nota de débito A", "Nota de débito B", "Nota de débito C"];
@@ -37,6 +37,8 @@ async function cargar() {
   if (c.error || f.error || k.error) { main.innerHTML = '<div class="card"><h2>Falta un paso</h2><p>Para usar Ventas hay que correr <b>supabase/ventas.sql</b> en Supabase.</p></div>'; throw new Error("sin tablas"); }
   clis = c.data || []; fvs = f.data || []; cobs = k.data || [];
   const ct = await sb.from("cuentas_tes").select("*").eq("activa", true).order("nombre"); ctasTes = ct.error ? [] : ct.data || [];
+  const [pr, fi] = await Promise.all([sb.from("productos").select("id,empresa_id,nombre,codigo,unidad,costo,precio,activo").order("nombre"), sb.from("factura_items").select("id").limit(1)]);
+  productos = pr.error ? [] : pr.data || []; itemsOk = !fi.error;
 }
 function render() {
   const b = (t, n) => `<button data-t="${t}" class="${tab === t ? "on" : ""}">${n}</button>`;
@@ -139,6 +141,7 @@ function formFactura(d) {
    <div><label for="fNeto">Neto gravado</label><input id="fNeto" inputmode="decimal" value="${esc(dec(d.neto))}"></div><div><label for="fAli">Alícuota de IVA</label><select id="fAli">${["21", "10,5", "27", "0"].map((x) => `<option>${x}</option>`).join("")}</select></div>
    <div><label for="fIva">IVA</label><input id="fIva" inputmode="decimal" value="${esc(dec(d.iva))}"></div><div><label for="fOtros">Otros (percepciones, no gravado)</label><input id="fOtros" inputmode="decimal" value="${esc(dec(d.otros))}"></div>
    <div><label for="fTot">Total</label><input id="fTot" inputmode="decimal" value="${esc(dec(d.total))}" readonly style="font-weight:700"></div><div><label for="fCon">Concepto</label><input id="fCon" value="${esc(d.concepto || "")}" placeholder="Ej: venta de mercadería"></div></div>
+   <div id="fItems"></div>
    <div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap"><button class="btn pri" id="fOk" type="button" style="flex:1">Guardar factura</button><button class="btn" id="fArca" type="button" disabled title="Se activa cuando la empresa esté conectada con ARCA">⚡ Emitir con ARCA (pronto)</button><button class="btn" id="fNo" type="button">Cancelar</button></div><p class="err" id="fErr"></p></div>`;
   const tot = () => { $("fTot").value = dec(Math.round((numero($("fNeto").value) + numero($("fIva").value) + numero($("fOtros").value)) * 100) / 100) || ""; };
   const calcIva = () => { $("fIva").value = dec(Math.round(numero($("fNeto").value) * numero($("fAli").value) * 100) / 10000) || ""; tot(); };
@@ -148,11 +151,17 @@ function formFactura(d) {
   $("fMon").onchange = () => $("cotBox").classList.toggle("hide", $("fMon").value === "ARS");
   $("fCli").onchange = () => { $("nvBox").classList.toggle("hide", $("fCli").value !== "nuevo"); const c = cli($("fCli").value); if (!ed && c.condicion_iva) $("fTipo").value = /inscripto/i.test(c.condicion_iva) ? "Factura A" : "Factura B"; sugerir(); };
   sugerir();
+  let det = null;
+  const armarDet = (items) => { if (!itemsOk || !$("fItems")) return; det = detalleItems($("fItems"), { productos, empresa: () => $("fEmp").value, items, moneda: () => $("fMon").value, bloqueado: !!(ed && (ed.cae || ed.estado === "anulada")), usarTotal: (t) => { $("fNeto").value = dec(t); calcIva(); } }); };
+  if (ed && itemsOk) sb.from("factura_items").select("*").eq("factura_venta_id", ed.id).order("id").then(({ data }) => armarDet(data || [])); else armarDet([]);
+  $("fEmp").addEventListener("change", () => det?.refrescar());
+  $("fMon").addEventListener("change", () => det?.refrescar());
   $("fNo").onclick = () => vistaFacturas();
   $("fOk").onclick = async () => {
     const err = (t) => { $("fErr").textContent = t; $("fOk").disabled = false; };
     const neto = numero($("fNeto").value), iva = numero($("fIva").value), otros = numero($("fOtros").value), total = Math.round((neto + iva + otros) * 100) / 100;
     if (total <= 0) return err("Poné el neto (y el IVA).");
+    const it = det ? det.leer() : { items: [], cambio: false }; if (it.error) return err(it.error);
     const moneda = $("fMon").value, cotizacion = moneda === "ARS" ? null : numero($("fCot").value) || null;
     if (moneda !== "ARS" && !cotizacion) return err("Poné la cotización del día de la factura.");
     $("fOk").disabled = true;
@@ -165,9 +174,11 @@ function formFactura(d) {
     }
     if (!cliente_id) return err("Elegí el cliente.");
     const fila = { empresa_id: Number($("fEmp").value), cliente_id, tipo: $("fTipo").value, punto_venta: Number($("fPV").value) || null, numero: Number($("fNum").value) || null, fecha: $("fFecha").value || hoy(), vencimiento: $("fVto").value || null, moneda, cotizacion, neto, iva, otros, total, concepto: $("fCon").value.trim() || null };
-    const r = ed ? await sb.from("facturas_venta").update(fila).eq("id", ed.id) : await sb.from("facturas_venta").insert(fila);
+    const r = ed ? await sb.from("facturas_venta").update(fila).eq("id", ed.id).select().single() : await sb.from("facturas_venta").insert(fila).select().single();
     if (r.error) return err(/duplicate|unique/i.test(r.error.message) ? "Ya hay una factura con ese tipo, punto de venta y número en esa empresa." : "No se pudo guardar: " + r.error.message.replace(/^.*?: /, ""));
-    toast(ed ? "Factura actualizada." : "Factura cargada."); F.cli = String(cliente_id); await cargar(); vistaFacturas();
+    let aviso = "";
+    if (det && (it.cambio || (!ed && it.items.length))) { const e2 = await guardarItems("factura_venta_id", r.data?.id || ed.id, it.items); if (e2) aviso = " ⚠️ El detalle de productos no se guardó: " + e2.message.replace(/^.*?: /, ""); }
+    toast((ed ? "Factura actualizada." : "Factura cargada.") + aviso, aviso ? 8000 : 3000); F.cli = String(cliente_id); await cargar(); vistaFacturas();
   };
 }
 

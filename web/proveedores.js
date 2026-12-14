@@ -2,7 +2,7 @@
 {
 $("gs").innerHTML = GASTI_SVG;
 const main = $("main");
-let ctasTes = [];
+let ctasTes = [], productos = [], itemsOk = false;
 let ses = null, yo = null, empresas = [], provs = [], facts = [], ocs = [], ocsFalta = false, reqs = [], docs = [], docsFalta = false, urls = {}, tab = new URLSearchParams(location.search).get("tab") || "facturas";
 const F = { empresa: "", estado: "abiertas", prov: "" };
 const ESTF = { pendiente: "Pendiente", aprobada: "Aprobada", rechazada: "Rechazada", pagada: "Pagada" };
@@ -45,6 +45,8 @@ async function cargar() {
   const [rq, dc] = await Promise.all([sb.from("docs_requeridos").select("*").order("orden"), sb.from("docs_proveedor").select("*").order("id", { ascending: false }).limit(5000)]);
   docsFalta = !!(rq.error || dc.error); reqs = rq.data || []; docs = dc.data || [];
   const ct = await sb.from("cuentas_tes").select("*").eq("activa", true).order("nombre"); ctasTes = ct.error ? [] : ct.data || [];
+  const [pr, fi] = await Promise.all([sb.from("productos").select("id,empresa_id,nombre,codigo,unidad,costo,precio,activo").order("nombre"), sb.from("factura_items").select("id").limit(1)]);
+  productos = pr.error ? [] : pr.data || []; itemsOk = !fi.error;
   const paths = [...facts.map((x) => x.foto_path), ...ocs.map((x) => x.remito_path), ...provs.map((x) => x.constancia_path), ...docs.map((x) => x.path)].filter((x) => x && !urls[x]);
   for (let i = 0; i < paths.length; i += 100) { const { data: s } = await sb.storage.from("tickets").createSignedUrls(paths.slice(i, i + 100), 7200); (s || []).forEach((x) => x.signedUrl && (urls[x.path] = x.signedUrl)); }
 }
@@ -280,11 +282,18 @@ function formFactura(d, aviso = "", url = "") {
    <div><label for="fFecha">Fecha de la factura</label><input id="fFecha" type="date" value="${esc(/^\d{4}-\d{2}-\d{2}$/.test(d.fecha || "") ? d.fecha : hoy())}"></div><div><label for="fVto">Vencimiento</label><input id="fVto" type="date" value="${esc(/^\d{4}-\d{2}-\d{2}$/.test(d.vencimiento || "") ? d.vencimiento : masDias(/^\d{4}-\d{2}-\d{2}$/.test(d.fecha || "") ? d.fecha : hoy(), 30))}"></div>
    <div><label for="fMonto">Total</label><input id="fMonto" inputmode="decimal" value="${d.monto ? esc(String(d.monto).replace(".", ",")) : ""}"></div><div><label for="fMon">Moneda</label><select id="fMon">${["ARS", "USD", "EUR"].map((m) => `<option${m === (d.moneda || "ARS") ? " selected" : ""}>${m}</option>`).join("")}</select></div>
    <div><label for="fIva">IVA</label><input id="fIva" inputmode="decimal" value="${d.iva ? esc(String(d.iva).replace(".", ",")) : ""}"></div><div><label for="fCon">Concepto</label><input id="fCon" value="${esc(d.concepto || "")}" placeholder="Ej: mantenimiento noviembre"></div></div>
+   <div id="fItems"></div>
    <div style="display:flex;gap:8px;margin-top:16px"><button class="btn pri" id="fOk" style="flex:1">Guardar factura</button><button class="btn" id="fNo">Cancelar</button></div><p class="err" id="fErr"></p></div>`;
   $("fProv").onchange = () => $("nvBox").classList.toggle("hide", $("fProv").value !== "nuevo");
   $("fNo").onclick = () => { foto = null; vistaFacturas(); };
+  let det = null;
+  const armarDet = (items) => { if (!itemsOk || !$("fItems")) return; det = detalleItems($("fItems"), { productos, empresa: () => $("fEmp").value, items, moneda: () => $("fMon").value, bloqueado: ed?.estado === "pagada", usarTotal: (t) => ($("fMonto").value = String(t).replace(".", ",")) }); };
+  if (ed && itemsOk) sb.from("factura_items").select("*").eq("factura_prov_id", ed.id).order("id").then(({ data }) => armarDet(data || [])); else armarDet(d._items || []);
+  $("fEmp").onchange = () => det?.refrescar();
+  $("fMon").onchange = () => det?.refrescar();
   $("fOk").onclick = async () => {
     const monto = numero($("fMonto").value); if (monto <= 0) return ($("fErr").textContent = "Poné el total.");
+    const it = det ? det.leer() : { items: [], cambio: false }; if (it.error) return ($("fErr").textContent = it.error);
     let proveedor_id = Number($("fProv").value) || null;
     if ($("fProv").value === "nuevo") {
       const nombre = $("nvNom").value.trim(); if (!nombre) return ($("fErr").textContent = "Poné la razón social del proveedor.");
@@ -300,9 +309,11 @@ function formFactura(d, aviso = "", url = "") {
     if (foto) { foto_path = ses.user.id + "/prov-" + crypto.randomUUID() + ".jpg"; const { error } = await sb.storage.from("tickets").upload(foto_path, foto, { contentType: "image/jpeg" }); if (error) { $("fOk").disabled = false; return ($("fErr").textContent = "No se pudo subir la imagen."); } }
     const datos = { proveedor_id, empresa_id: Number($("fEmp").value), tipo: $("fTipo").value.trim() || null, numero: $("fNum").value.trim() || null, fecha: $("fFecha").value || hoy(), vencimiento: $("fVto").value || null, monto, moneda: $("fMon").value, iva: numero($("fIva").value) || null, concepto: $("fCon").value.trim() || null, foto_path };
     if (!ed) { const dup = facts.find((f) => f.proveedor_id === proveedor_id && datos.numero && f.numero === datos.numero); if (dup && !$("fOk").dataset.ok) { $("fOk").dataset.ok = "1"; $("fOk").disabled = false; $("fOk").textContent = "Guardar igual"; return ($("fErr").textContent = "⚠️ Ya hay una factura de este proveedor con ese número. ¿Es la misma?"); } }
-    const { error } = ed ? await sb.from("facturas_prov").update(datos).eq("id", ed.id) : await sb.from("facturas_prov").insert(datos);
+    const { data: guardada, error } = ed ? await sb.from("facturas_prov").update(datos).eq("id", ed.id).select().single() : await sb.from("facturas_prov").insert(datos).select().single();
     if (error) { $("fOk").disabled = false; return ($("fErr").textContent = "No se pudo guardar: " + error.message); }
-    foto = null; toast(ed ? "Factura actualizada." : "Factura cargada. Queda pendiente de aprobar."); await cargar(); vistaFacturas();
+    let aviso = "";
+    if (det && (it.cambio || (!ed && it.items.length))) { const e2 = await guardarItems("factura_prov_id", guardada?.id || ed.id, it.items); if (e2) aviso = " ⚠️ El detalle de productos no se guardó: " + e2.message.replace(/^.*?: /, ""); }
+    foto = null; toast((ed ? "Factura actualizada." : "Factura cargada. Queda pendiente de aprobar.") + aviso, aviso ? 8000 : 3000); await cargar(); vistaFacturas();
   };
 }
 

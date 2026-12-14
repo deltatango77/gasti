@@ -37,9 +37,9 @@ async function cargar() {
 }
 function render() {
   const b = (t, n) => `<button data-t="${t}" class="${tab === t ? "on" : ""}">${n}</button>`;
-  main.innerHTML = `<div class="tabs">${b("productos", "Productos y stock")}${b("movs", "Movimientos")}${b("remitos", "🚚 Ingresar remitos")}${b("inventario", "📋 Inventario")}</div><div id="tab"></div>`;
+  main.innerHTML = `<div class="tabs">${b("productos", "Productos y stock")}${b("movs", "Movimientos")}${b("remitos", "🚚 Ingresar remitos")}${b("inventario", "📋 Inventario")}${b("reporte", "📊 Unidades del período")}</div><div id="tab"></div>`;
   main.querySelector(".tabs").onclick = (e) => { const t = e.target.dataset.t; if (t) { tab = t; render(); } };
-  ({ productos: vistaProductos, movs: vistaMovs, remitos: vistaRemitos, inventario: vistaInventario }[tab] || vistaProductos)();
+  ({ productos: vistaProductos, movs: vistaMovs, remitos: vistaRemitos, inventario: vistaInventario, reporte: vistaReporte }[tab] || vistaProductos)();
 }
 const selEmp = (todas = true) => `<div><label for="qEmp">Empresa</label><select id="qEmp">${todas ? '<option value="">Todas</option>' : ""}${misEmpresas().map((e) => `<option value="${e.id}"${String(e.id) === F.empresa ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div>`;
 const onEmp = (fn) => { $("qEmp").onchange = () => { F.empresa = $("qEmp").value; F.prod = ""; fn(); }; };
@@ -184,6 +184,46 @@ function vistaInventario() {
       n++;
     }
     toast(n ? n + " ajustes guardados." : "No había diferencias."); await cargar(); vistaInventario();
+  };
+}
+
+/* ------------------------------ REPORTE DE UNIDADES ------------------------------ */
+function filasReporte() {
+  const sgn = (m) => (m.tipo === "salida" ? -1 : 1) * Number(m.cantidad);
+  return prodVis().map((p) => {
+    const ms = movs.filter((m) => m.producto_id === p.id);
+    const ini = ms.filter((m) => m.fecha < F.desde).reduce((t, m) => t + sgn(m), 0);
+    const per = ms.filter((m) => m.fecha >= F.desde && m.fecha <= F.hasta);
+    const ent = per.filter((m) => m.tipo === "entrada").reduce((t, m) => t + Number(m.cantidad), 0);
+    const sal = per.filter((m) => m.tipo === "salida").reduce((t, m) => t + Number(m.cantidad), 0);
+    const aj = per.filter((m) => m.tipo === "ajuste").reduce((t, m) => t + Number(m.cantidad), 0);
+    const fin = ini + ent - sal + aj;
+    return { p, ini, ent, sal, aj, fin, valor: Math.max(0, fin) * Number(p.costo || 0) };
+  }).filter((x) => x.p.activo || x.ini || x.ent || x.sal || x.aj || x.fin);
+}
+function vistaReporte() {
+  const T = $("tab"), l = filasReporte();
+  const tot = (k) => l.reduce((t, x) => t + x[k], 0), valor = {};
+  l.forEach((x) => (valor[x.p.moneda] = (valor[x.p.moneda] || 0) + x.valor));
+  T.innerHTML = `<div class="filt card" style="grid-template-columns:repeat(3,minmax(0,1fr)) auto">${selEmp()}<div><label for="qD">Desde</label><input id="qD" type="date" value="${esc(F.desde)}"></div><div><label for="qH">Hasta</label><input id="qH" type="date" value="${esc(F.hasta)}"></div><button class="btn dark" id="xls" type="button">⬇️ Excel</button></div>
+   <div class="kpis"><div class="kpi main">Unidades que entraron<b>${esc(cant(tot("ent")))}</b></div><div class="kpi">Unidades que salieron<b>${esc(cant(tot("sal")))}</b></div><div class="kpi">Valor del stock al ${esc(fechaLinda(F.hasta))}<b>${Object.keys(valor).length ? Object.entries(valor).map(([m, v]) => esc(fmt(v, m))).join(" + ") : esc(fmt(0))}</b></div></div>
+   ${l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Producto</th><th>Empresa</th><th class="num">Al inicio</th><th class="num">Entradas</th><th class="num">Salidas</th><th class="num">Ajustes</th><th class="num">Al final</th><th class="num">Valor</th></tr></thead><tbody>
+   ${l.map((x) => `<tr><td><b>${esc(x.p.nombre)}</b><div class="mut">${esc([x.p.codigo, x.p.unidad].filter(Boolean).join(" · "))}</div></td><td>${esc(nomEmp(x.p.empresa_id))}</td><td class="num">${esc(cant(x.ini))}</td><td class="num" style="color:#137a3a">${x.ent ? "+" + esc(cant(x.ent)) : "—"}</td><td class="num" style="color:#c0260a">${x.sal ? "−" + esc(cant(x.sal)) : "—"}</td><td class="num">${x.aj ? (x.aj > 0 ? "+" : "") + esc(cant(x.aj)) : "—"}</td><td class="num"><b>${esc(cant(x.fin))}</b> <span class="mut">${esc(x.p.unidad || "")}</span></td><td class="num">${esc(fmt(x.valor, x.p.moneda))}</td></tr>`).join("")}
+   </tbody></table></div>` : '<p class="mut">No hay productos con estos filtros.</p>'}`;
+  onEmp(vistaReporte);
+  $("qD").onchange = () => { F.desde = $("qD").value || F.desde; vistaReporte(); };
+  $("qH").onchange = () => { F.hasta = $("qH").value || F.hasta; vistaReporte(); };
+  $("xls").onclick = async () => {
+    if (!window.ExcelJS) return toast("No se pudo cargar el generador de Excel.");
+    const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet("Unidades");
+    ws.columns = [30, 12, 22, 10, 12, 12, 12, 12, 12, 16].map((width) => ({ width }));
+    ws.addRow([`Stock en unidades · ${F.empresa ? nomEmp(F.empresa) : "todas las empresas"} · del ${fechaLinda(F.desde)} al ${fechaLinda(F.hasta)}`]).font = { bold: true, size: 14 };
+    const h = ws.addRow(["Producto", "Código", "Empresa", "Unidad", "Al inicio", "Entradas", "Salidas", "Ajustes", "Al final", "Valor (último costo)"]);
+    h.eachCell((c) => { c.font = { bold: true, color: { argb: "FFFFFFFF" } }; c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1F5FD6" } }; });
+    filasReporte().forEach((x) => { const r = ws.addRow([x.p.nombre, x.p.codigo || "", nomEmp(x.p.empresa_id), x.p.unidad || "", x.ini, x.ent, x.sal, x.aj, x.fin, x.valor]); [5, 6, 7, 8, 9].forEach((i) => (r.getCell(i).numFmt = "#,##0.###")); r.getCell(10).numFmt = "#,##0.00"; });
+    const buf = await wb.xlsx.writeBuffer(), a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+    a.download = `stock-unidades-${F.desde}-al-${F.hasta}.xlsx`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   };
 }
 

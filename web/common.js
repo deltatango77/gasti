@@ -145,3 +145,50 @@ function empresasVisibles(p, todas) {
   const l = empresasDeRol(p);
   return l.length ? todas.filter((e) => l.includes(e.id)) : todas;
 }
+
+/* Detalle de productos y unidades de una factura (compras y ventas). El stock se mueve solo en la base. */
+function detalleItems(box, { productos, empresa, items = [], moneda = () => "ARS", usarTotal = null, bloqueado = false }) {
+  const filas = items.map((i) => ({ producto_id: i.producto_id || "", descripcion: i.descripcion || "", cantidad: i.cantidad, precio_unit: i.precio_unit }));
+  const num = (v) => { let t = String(v ?? "").trim(); if (t.includes(",")) t = t.replace(/\./g, "").replace(",", "."); return Number(t) || 0; };
+  const norm = () => filas.map((f) => ({ producto_id: f.producto_id ? Number(f.producto_id) : null, descripcion: f.producto_id ? null : String(f.descripcion || "").trim(), cantidad: num(f.cantidad), precio_unit: num(f.precio_unit) }));
+  const orig = JSON.stringify(norm());
+  const dec = (v) => (v === "" || v == null ? "" : String(v).replace(".", ","));
+  const leerDom = () => box.querySelectorAll("tr[data-i]").forEach((tr) => { const f = filas[Number(tr.dataset.i)]; f.producto_id = tr.querySelector(".iP").value; f.descripcion = tr.querySelector(".iD").value; f.cantidad = tr.querySelector(".iC").value; f.precio_unit = tr.querySelector(".iU").value; });
+  const total = () => filas.reduce((t, f) => t + num(f.cantidad) * num(f.precio_unit), 0);
+  const pinta = () => {
+    const ps = productos.filter((p) => p.activo !== false && p.empresa_id === Number(empresa()));
+    box.innerHTML = `<details class="cot" style="margin-top:14px"${filas.length ? " open" : ""}><summary style="cursor:pointer;font-weight:600">📦 Detalle de productos y unidades${filas.length ? ` (${filas.length})` : " (opcional)"}</summary>
+     <p class="mut" style="font-size:13px;margin:6px 0">Cada producto que cargues acá mueve el stock solo. Para servicios elegí "Otro" y escribí el concepto.</p>
+     <div class="scroll"><table class="items"><thead><tr><th>Producto</th><th style="width:110px">Cantidad</th><th style="width:130px">Precio unit.</th><th class="num" style="width:120px">Subtotal</th><th></th></tr></thead><tbody>
+     ${filas.map((f, i) => `<tr data-i="${i}"><td><select class="iP" aria-label="Producto"${bloqueado ? " disabled" : ""}><option value="">Otro / servicio</option>${ps.map((p) => `<option value="${p.id}"${String(p.id) === String(f.producto_id) ? " selected" : ""}>${esc(p.nombre)}${p.codigo ? " · " + esc(p.codigo) : ""} (${esc(p.unidad || "unidad")})</option>`).join("")}</select><input class="iD${f.producto_id ? " hide" : ""}" placeholder="Concepto" value="${esc(f.descripcion)}" aria-label="Concepto" style="margin-top:4px"${bloqueado ? " disabled" : ""}></td>
+       <td><input class="iC" inputmode="decimal" value="${esc(dec(f.cantidad))}" aria-label="Cantidad"${bloqueado ? " disabled" : ""}></td><td><input class="iU" inputmode="decimal" value="${esc(dec(f.precio_unit))}" aria-label="Precio unitario"${bloqueado ? " disabled" : ""}></td>
+       <td class="num iS">${esc(fmt(num(f.cantidad) * num(f.precio_unit), moneda()))}</td><td>${bloqueado ? "" : `<button class="btn sm" data-q="${i}" type="button" aria-label="Quitar línea">✕</button>`}</td></tr>`).join("")}
+     </tbody></table></div>
+     ${bloqueado ? '<p class="mut">Esta factura ya no admite cambios en el detalle.</p>' : `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px"><button class="btn sm" data-add type="button">➕ Agregar línea</button>${ps.length ? "" : '<span class="mut" style="font-size:13px">Esta empresa todavía no tiene productos cargados en 📦 Stock.</span>'}<span style="flex:1"></span>${filas.length ? `<b class="iT">Total del detalle: ${esc(fmt(total(), moneda()))}</b>${usarTotal ? ' <button class="btn sm" data-usar type="button">Usar como total</button>' : ""}` : ""}</div>`}</details>`;
+  };
+  box.oninput = () => { leerDom(); box.querySelectorAll("tr[data-i]").forEach((tr) => { const f = filas[Number(tr.dataset.i)]; tr.querySelector(".iS").textContent = fmt(num(f.cantidad) * num(f.precio_unit), moneda()); }); const t = box.querySelector(".iT"); if (t) t.textContent = "Total del detalle: " + fmt(total(), moneda()); };
+  box.onchange = (e) => { if (e.target.classList.contains("iP")) { leerDom(); const p = productos.find((x) => String(x.id) === e.target.value); const f = filas[Number(e.target.closest("tr").dataset.i)]; if (p && !num(f.precio_unit)) f.precio_unit = p.precio || p.costo || ""; pinta(); } };
+  box.onclick = (e) => {
+    if (e.target.closest("[data-add]")) { leerDom(); filas.push({ producto_id: "", descripcion: "", cantidad: 1, precio_unit: "" }); pinta(); box.querySelector("details").open = true; }
+    const q = e.target.closest("[data-q]"); if (q) { leerDom(); filas.splice(Number(q.dataset.q), 1); pinta(); }
+    if (e.target.closest("[data-usar]")) { leerDom(); usarTotal(Math.round(total() * 100) / 100); }
+  };
+  pinta();
+  return {
+    refrescar: () => { leerDom(); pinta(); },
+    leer: () => {
+      leerDom();
+      const l = norm();
+      const mal = l.findIndex((f) => f.cantidad <= 0 || (!f.producto_id && !f.descripcion));
+      if (mal >= 0) return { error: `Revisá la línea ${mal + 1} del detalle: falta la cantidad o el producto/concepto.` };
+      return { items: l, cambio: JSON.stringify(l) !== orig };
+    },
+  };
+}
+// Reemplaza el detalle de una factura (borra y vuelve a cargar). campo: "factura_prov_id" o "factura_venta_id"
+async function guardarItems(campo, id, items) {
+  const b = await sb.from("factura_items").delete().eq(campo, id); if (b.error) return b.error;
+  if (!items.length) return null;
+  const { error } = await sb.from("factura_items").insert(items.map((i) => ({ ...i, [campo]: id })));
+  return error;
+}

@@ -9,7 +9,7 @@ createdb g && P="psql -d g -q"
 $P -f supabase/pruebas/stub.sql
 sed 's/create extension if not exists pg_cron;//' supabase/mejoras-2026-12.sql > /tmp/m.sql
 for f in schema permisos identidad; do $P -f supabase/$f.sql; done
-$P -f /tmp/m.sql; for f in todo-junto compras arca seguridad documentos permisos-servicio oc-automatica iva seguridad-2 ventas tesoreria stock contabilidad roles; do $P -f supabase/$f.sql; done
+$P -f /tmp/m.sql; for f in todo-junto compras arca seguridad documentos permisos-servicio oc-automatica iva seguridad-2 ventas tesoreria stock contabilidad roles stock-facturas; do $P -f supabase/$f.sql; done
 $P -f supabase/pruebas/seed.sql
 $P -f supabase/pruebas/ataques.sql   2>&1 | grep -E "OK|FALLA"   # todo tiene que dar OK
 $P -f supabase/pruebas/ataques2.sql  2>&1 | grep -E "OK|FALLA"   # lo agregado el 13/12
@@ -18,10 +18,12 @@ $P -f supabase/pruebas/ataques4.sql  2>&1 | grep -E "OK|FALLA"   # tesorería (1
 $P -f supabase/pruebas/ataques5.sql  2>&1 | grep -E "OK|FALLA"   # stock (14/12)
 $P -f supabase/pruebas/ataques6.sql  2>&1 | grep -E "OK|FALLA"   # contabilidad (14/12)
 $P -f supabase/pruebas/ataques7.sql  2>&1 | grep -E "OK|FALLA"   # roles compras, tesorería y ventas (14/12)
+$P -f supabase/pruebas/ataques8.sql  2>&1 | grep -E "OK|FALLA"   # detalle de productos en facturas (14/12)
 $P -f supabase/pruebas/normales.sql  2>&1 | grep -E "OK|FALLA"   # lo que sí tiene que funcionar
 $P -f supabase/pruebas/normales2.sql 2>&1 | grep -E "OK|FALLA"   # ventas que sí tienen que funcionar
 $P -f supabase/pruebas/normales3.sql 2>&1 | grep -E "OK|FALLA"   # tesorería que sí tiene que funcionar
 $P -f supabase/pruebas/normales4.sql 2>&1 | grep -E "OK|FALLA"   # stock que sí tiene que funcionar
 $P -f supabase/pruebas/normales5.sql 2>&1 | grep -E "OK|FALLA"   # contabilidad que sí tiene que funcionar
 $P -f supabase/pruebas/normales6.sql 2>&1 | grep -E "OK|FALLA"   # roles que sí tienen que funcionar (después de ataques7)
+$P -f supabase/pruebas/normales7.sql 2>&1 | grep -E "OK|FALLA"   # detalle de productos que sí tiene que funcionar
 ```
