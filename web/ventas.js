@@ -2,6 +2,7 @@
 {
 $("gs").innerHTML = GASTI_SVG;
 const main = $("main");
+let ctasTes = [];
 let ses = null, yo = null, empresas = [], clis = [], fvs = [], cobs = [], tab = new URLSearchParams(location.search).get("tab") || "facturas";
 const F = { empresa: "", estado: "abiertas", cli: "", desde: hoy().slice(0, 8) + "01", hasta: hoy() };
 const TIPOS = ["Factura A", "Factura B", "Factura C", "Factura E", "Nota de crédito A", "Nota de crédito B", "Nota de crédito C", "Nota de débito A", "Nota de débito B", "Nota de débito C"];
@@ -34,6 +35,7 @@ async function cargar() {
   const [c, f, k] = await Promise.all([sb.from("clientes").select("*").order("nombre"), sb.from("facturas_venta").select("*").order("fecha", { ascending: false }).limit(10000), sb.from("cobranzas").select("*").order("fecha", { ascending: false }).limit(20000)]);
   if (c.error || f.error || k.error) { main.innerHTML = '<div class="card"><h2>Falta un paso</h2><p>Para usar Ventas hay que correr <b>supabase/ventas.sql</b> en Supabase.</p></div>'; throw new Error("sin tablas"); }
   clis = c.data || []; fvs = f.data || []; cobs = k.data || [];
+  const ct = await sb.from("cuentas_tes").select("*").eq("activa", true).order("nombre"); ctasTes = ct.error ? [] : ct.data || [];
 }
 function render() {
   const b = (t, n) => `<button data-t="${t}" class="${tab === t ? "on" : ""}">${n}</button>`;
@@ -96,11 +98,11 @@ async function accionFactura(e) {
   if (a === "cobrar") {
     tr.querySelector(".rech")?.remove();
     const d = document.createElement("div"); d.className = "rech"; d.style.flexWrap = "wrap";
-    d.innerHTML = `<input class="cM" inputmode="decimal" value="${esc(dec(saldo(f)))}" aria-label="Monto cobrado" style="max-width:130px"><select class="cMed" aria-label="Medio" style="max-width:150px;min-height:36px"><option>Transferencia</option><option>Cheque</option><option>E-cheq</option><option>Efectivo</option><option>Tarjeta</option><option>Retención</option></select><input class="cF" type="date" value="${hoy()}" aria-label="Fecha" style="max-width:150px"><input class="cR" placeholder="Nº de operación (opcional)" aria-label="Referencia" style="max-width:200px"><button class="btn sm pri" type="button">Guardar cobranza</button>`;
+    d.innerHTML = `<input class="cM" inputmode="decimal" value="${esc(dec(saldo(f)))}" aria-label="Monto cobrado" style="max-width:130px"><select class="cMed" aria-label="Medio" style="max-width:150px;min-height:36px"><option>Transferencia</option><option>Cheque</option><option>E-cheq</option><option>Efectivo</option><option>Tarjeta</option><option>Retención</option></select><input class="cF" type="date" value="${hoy()}" aria-label="Fecha" style="max-width:150px"><input class="cR" placeholder="Nº de operación (opcional)" aria-label="Referencia" style="max-width:200px">${(() => { const l = ctasTes.filter((c) => c.empresa_id === f.empresa_id && c.moneda === f.moneda); return l.length ? `<select class="cCta" aria-label="Cuenta" style="max-width:220px;min-height:36px"><option value="">¿A qué cuenta entró?</option>${l.map((c) => `<option value="${c.id}">${c.tipo === "caja" ? "💵" : "🏦"} ${esc(c.nombre)}</option>`).join("")}</select>` : ""; })()}<button class="btn sm pri" type="button">Guardar cobranza</button>`;
     e.target.closest(".acc").after(d);
     d.querySelector("button").onclick = async () => {
       const monto = numero(d.querySelector(".cM").value); if (monto <= 0) return toast("Poné el monto.");
-      const { error } = await sb.from("cobranzas").insert({ factura_id: f.id, empresa_id: f.empresa_id, monto, medio: d.querySelector(".cMed").value, fecha: d.querySelector(".cF").value || hoy(), referencia: d.querySelector(".cR").value.trim() || null });
+      const { error } = await sb.from("cobranzas").insert({ factura_id: f.id, empresa_id: f.empresa_id, monto, medio: d.querySelector(".cMed").value, fecha: d.querySelector(".cF").value || hoy(), referencia: d.querySelector(".cR").value.trim() || null, ...(Number(d.querySelector(".cCta")?.value) ? { cuenta_id: Number(d.querySelector(".cCta").value) } : {}) });
       if (error) return toast(error.message.replace(/^.*?: /, ""), 5000);
       toast("Cobranza registrada."); await cargar(); vistaFacturas();
     };

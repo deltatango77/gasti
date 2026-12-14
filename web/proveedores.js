@@ -2,6 +2,7 @@
 {
 $("gs").innerHTML = GASTI_SVG;
 const main = $("main");
+let ctasTes = [];
 let ses = null, yo = null, empresas = [], provs = [], facts = [], ocs = [], ocsFalta = false, reqs = [], docs = [], docsFalta = false, urls = {}, tab = new URLSearchParams(location.search).get("tab") || "facturas";
 const F = { empresa: "", estado: "abiertas", prov: "" };
 const ESTF = { pendiente: "Pendiente", aprobada: "Aprobada", rechazada: "Rechazada", pagada: "Pagada" };
@@ -40,6 +41,7 @@ async function cargar() {
   ocsFalta = !!o.error; ocs = o.data || [];
   const [rq, dc] = await Promise.all([sb.from("docs_requeridos").select("*").order("orden"), sb.from("docs_proveedor").select("*").order("id", { ascending: false }).limit(5000)]);
   docsFalta = !!(rq.error || dc.error); reqs = rq.data || []; docs = dc.data || [];
+  const ct = await sb.from("cuentas_tes").select("*").eq("activa", true).order("nombre"); ctasTes = ct.error ? [] : ct.data || [];
   const paths = [...facts.map((x) => x.foto_path), ...ocs.map((x) => x.remito_path), ...provs.map((x) => x.constancia_path), ...docs.map((x) => x.path)].filter((x) => x && !urls[x]);
   for (let i = 0; i < paths.length; i += 100) { const { data: s } = await sb.storage.from("tickets").createSignedUrls(paths.slice(i, i + 100), 7200); (s || []).forEach((x) => x.signedUrl && (urls[x.path] = x.signedUrl)); }
 }
@@ -50,6 +52,7 @@ function render() {
   tab === "facturas" ? vistaFacturas() : tab === "iva" ? vistaIva() : tab === "compras" ? vistaCompras() : tab === "arca" ? vistaArca() : vistaProveedores();
 }
 
+const selCuenta = (emp, mon, cls, id) => { const l = ctasTes.filter((c) => c.empresa_id === emp && c.moneda === mon); return l.length ? `<select ${id ? `id="${id}"` : `class="${cls}"`} aria-label="Cuenta" style="max-width:220px;min-height:36px"><option value="">¿De qué cuenta sale?</option>${l.map((c) => `<option value="${c.id}">${c.tipo === "caja" ? "💵" : "🏦"} ${esc(c.nombre)}</option>`).join("")}</select>` : ""; };
 /* ------------------------------ CONTROL DE IVA ------------------------------ */
 const IV = { emp: "", anio: hoy().slice(0, 4) };
 let serieOf = null;
@@ -193,11 +196,11 @@ function vistaFacturas() {
       d.querySelector("button").onclick = () => estado(f, "rechazada", inp.value.trim());
     } else if (a === "pagar") {
       d.style.flexWrap = "wrap";
-      d.innerHTML = `<input class="pM" inputmode="decimal" value="${esc(String(saldo(f)).replace(".", ","))}" aria-label="Monto pagado" style="max-width:130px"><select class="pMed" aria-label="Medio" style="max-width:150px;min-height:36px"><option>Transferencia</option><option>Cheque</option><option>E-cheq</option><option>Efectivo</option><option>Tarjeta</option></select><input class="pF" type="date" value="${hoy()}" aria-label="Fecha" style="max-width:150px"><input class="pR" placeholder="Nº de operación o cheque" aria-label="Referencia"><button class="btn sm pri">Guardar pago</button>`;
+      d.innerHTML = `<input class="pM" inputmode="decimal" value="${esc(String(saldo(f)).replace(".", ","))}" aria-label="Monto pagado" style="max-width:130px"><select class="pMed" aria-label="Medio" style="max-width:150px;min-height:36px"><option>Transferencia</option><option>Cheque</option><option>E-cheq</option><option>Efectivo</option><option>Tarjeta</option></select><input class="pF" type="date" value="${hoy()}" aria-label="Fecha" style="max-width:150px"><input class="pR" placeholder="Nº de operación o cheque" aria-label="Referencia">${selCuenta(f.empresa_id, f.moneda, "pCta")}<button class="btn sm pri">Guardar pago</button>`;
       e.target.closest(".acc").after(d);
       d.querySelector("button").onclick = async () => {
         const monto = numero(d.querySelector(".pM").value); if (monto <= 0) return toast("Poné el monto.");
-        const { error } = await sb.from("pagos_prov").insert({ factura_id: f.id, empresa_id: f.empresa_id, monto, medio: d.querySelector(".pMed").value, fecha: d.querySelector(".pF").value || hoy(), referencia: d.querySelector(".pR").value.trim() || null });
+        const { error } = await sb.from("pagos_prov").insert({ factura_id: f.id, empresa_id: f.empresa_id, monto, medio: d.querySelector(".pMed").value, fecha: d.querySelector(".pF").value || hoy(), referencia: d.querySelector(".pR").value.trim() || null, ...(Number(d.querySelector(".pCta")?.value) ? { cuenta_id: Number(d.querySelector(".pCta").value) } : {}) });
         if (error) return toast("No se pudo guardar: " + error.message);
         toast(monto >= saldo(f) ? "Pago registrado. Factura pagada." : "Pago parcial registrado."); await cargar(); vistaFacturas();
       };
@@ -720,7 +723,7 @@ function detalleOC(oc) {
      : '<div class="mut">La emite el administrador o el gerente de la empresa.</div>', !!oc.op_numero)}
    ${paso(5, "Pago", oc.estado === "pagada" ? `<div class="mut">Pagada${fac ? " · " + esc(fmt(fac.pagado, fac.moneda)) : ""}</div>`
      : oc.op_numero && !oc.op_aprobada ? '<div class="mut">Primero hay que aprobar la orden de pago.</div>'
-     : oc.op_numero && fac && pp ? `<div class="rech"><input id="dPago" inputmode="decimal" value="${esc(String(saldo(fac)).replace(".", ","))}"><input id="dRef" placeholder="Referencia / N° de transferencia"><button class="btn pri sm" data-pag type="button">Registrar pago</button></div>${Number(fac.pagado) ? `<div class="mut">Ya pagado ${esc(fmt(fac.pagado, fac.moneda))}, saldo ${esc(fmt(saldo(fac), fac.moneda))}</div>` : ""}`
+     : oc.op_numero && fac && pp ? `<div class="rech"><input id="dPago" inputmode="decimal" value="${esc(String(saldo(fac)).replace(".", ","))}"><input id="dRef" placeholder="Referencia / N° de transferencia">${selCuenta(fac.empresa_id, fac.moneda, "", "dCta")}<button class="btn pri sm" data-pag type="button">Registrar pago</button></div>${Number(fac.pagado) ? `<div class="mut">Ya pagado ${esc(fmt(fac.pagado, fac.moneda))}, saldo ${esc(fmt(saldo(fac), fac.moneda))}</div>` : ""}`
      : '<div class="mut">Después de la orden de pago.</div>', oc.estado === "pagada")}
    ${bloqueado(oc.proveedor_id) && !oc.op_numero ? `<div class="aviso mal" style="margin-top:12px">⛔ Este proveedor tiene problemas en ARCA (${esc(provDe(oc.proveedor_id).arca_motivo || "")}). No se le puede emitir la orden de pago hasta resolverlo o que el admin autorice una excepción.</div>` : ""}
    ${pp && ["emitida", "remito"].includes(oc.estado) ? '<div style="margin-top:14px;text-align:right"><button class="btn sm" data-anu type="button">Anular orden</button></div>' : ""}
@@ -768,7 +771,7 @@ function detalleOC(oc) {
     if (pg) {
       const monto = numero(ov.querySelector("#dPago").value); if (monto <= 0) return err("Poné el monto pagado.");
       pg.disabled = true;
-      const { error } = await sb.from("pagos_prov").insert({ factura_id: fac.id, empresa_id: fac.empresa_id, monto, fecha: hoy(), medio: oc.op_medio, referencia: ov.querySelector("#dRef").value.trim() || oc.op_numero });
+      const { error } = await sb.from("pagos_prov").insert({ factura_id: fac.id, empresa_id: fac.empresa_id, monto, fecha: hoy(), medio: oc.op_medio, referencia: ov.querySelector("#dRef").value.trim() || oc.op_numero, ...(Number(ov.querySelector("#dCta")?.value) ? { cuenta_id: Number(ov.querySelector("#dCta").value) } : {}) });
       if (error) { pg.disabled = false; return err("No se pudo registrar: " + error.message); }
       return listo(monto >= saldo(fac) - 0.01 ? "¡Pagada! El file quedó cerrado." : "Pago parcial registrado.");
     }
