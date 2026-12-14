@@ -3,7 +3,7 @@
 $("gs").innerHTML = GASTI_SVG;
 const main = $("main");
 let ses = null, yo = null, empresas = [], provs = [], facts = [], ocs = [], ocsFalta = false, reqs = [], docs = [], docsFalta = false, urls = {}, tab = new URLSearchParams(location.search).get("tab") || "facturas";
-const F = { empresa: "", estado: "abiertas" };
+const F = { empresa: "", estado: "abiertas", prov: "" };
 const ESTF = { pendiente: "Pendiente", aprobada: "Aprobada", rechazada: "Rechazada", pagada: "Pagada" };
 const BADGE = { pendiente: "b-pendiente", aprobada: "b-observado", rechazada: "b-rechazado", pagada: "b-aprobado" };
 const bdg = (e) => `<span class="badge ${BADGE[e]}">${esc(ESTF[e] || e)}</span>`;
@@ -52,7 +52,17 @@ function render() {
 
 /* ------------------------------ FACTURAS ------------------------------ */
 function filtradas() {
-  return facts.filter((f) => (!F.empresa || String(f.empresa_id) === F.empresa) && (F.estado === "todas" || (F.estado === "abiertas" ? ["pendiente", "aprobada"].includes(f.estado) : f.estado === F.estado)));
+  return facts.filter((f) => (!F.prov || String(f.proveedor_id) === F.prov) && (!F.empresa || String(f.empresa_id) === F.empresa) && (F.estado === "todas" || (F.estado === "abiertas" ? ["pendiente", "aprobada"].includes(f.estado) : f.estado === F.estado)));
+}
+function listaProvFact() {
+  const est = (f) => F.estado === "todas" || (F.estado === "abiertas" ? ["pendiente", "aprobada"].includes(f.estado) : f.estado === F.estado);
+  const l = provs.map((p) => { const fs = facts.filter((f) => f.proveedor_id === p.id && (!F.empresa || String(f.empresa_id) === F.empresa)), ab = fs.filter((f) => ["pendiente", "aprobada"].includes(f.estado)); return { p, n: fs.filter(est).length, ab, venc: ab.filter((f) => f.vencimiento && diasA(f.vencimiento) < 0), pend: fs.filter((f) => f.estado === "pendiente").length }; })
+    .filter((x) => x.n).sort((a, b) => b.venc.length - a.venc.length || b.ab.length - a.ab.length || a.p.nombre.localeCompare(b.p.nombre));
+  return `<h2 style="font-size:22px;margin:16px 0 6px">Buscá el proveedor para ver sus facturas</h2>
+   <input id="qBus" placeholder="Nombre o CUIT del proveedor" aria-label="Buscar proveedor" style="margin-bottom:8px">
+   ${l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Proveedor</th><th class="num">Facturas</th><th>Por aprobar</th><th class="num">A pagar</th><th class="num">Vencido</th><th></th></tr></thead><tbody id="provF">
+   ${l.map(({ p, n, ab, venc, pend }) => `<tr data-p="${p.id}" data-n="${esc(p.nombre.toLowerCase())}" data-c="${esc((p.cuit || "").replace(/\D/g, ""))}" style="cursor:pointer"><td><b>${esc(p.nombre)}</b><div class="mut">${esc(p.cuit || "")}</div></td><td class="num">${n}</td><td>${pend ? `<span class="badge b-pendiente">${pend} para aprobar</span>` : ""}</td><td class="num"><b>${esc(sumaPorMon(ab, saldo))}</b></td><td class="num"${venc.length ? ' style="color:#c0260a"' : ""}>${venc.length ? esc(sumaPorMon(venc, saldo)) : "—"}</td><td><button class="btn sm" type="button">Ver facturas</button></td></tr>`).join("")}
+   </tbody></table></div>` : '<p class="mut">No hay facturas con estos filtros.</p>'}`;
 }
 function vistaFacturas() {
   const T = $("tab"), cargar = misEmpresas().some((e) => puedePagar(e.id));
@@ -65,8 +75,8 @@ function vistaFacturas() {
     <div><label for="qEmp">Empresa</label><select id="qEmp"><option value="">Todas</option>${misEmpresas().map((e) => `<option value="${e.id}"${String(e.id) === F.empresa ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div>
     <div><label for="qEst">Mostrar</label><select id="qEst">${Object.entries({ abiertas: "A pagar (pendientes y aprobadas)", pendiente: "Pendientes de aprobar", aprobada: "Aprobadas", pagada: "Pagadas", rechazada: "Rechazadas", todas: "Todas" }).map(([k, v]) => `<option value="${k}"${k === F.estado ? " selected" : ""}>${v}</option>`).join("")}</select></div>
     <button class="btn dark" id="xls" type="button">Excel para la contadora</button></div>
-   <h2 style="font-size:22px;margin:16px 0 6px">Facturas (${l.length})</h2>
-   ${l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Factura</th><th>Vence</th><th>Proveedor</th><th>Empresa</th><th>Comprobante</th><th class="num">Total</th><th class="num">Saldo</th><th>Estado</th><th></th></tr></thead><tbody>
+   ${F.prov ? `<div style="display:flex;gap:10px;flex-wrap:wrap;margin:16px 0 6px;align-items:center"><button class="btn sm" id="qVol" type="button">← Todos los proveedores</button><h2 style="font-size:22px;margin:0;flex:1">${esc(nomProv(F.prov))} · facturas (${l.length})</h2><button class="btn sm" id="qFicha" type="button">📂 Ficha</button></div>` : listaProvFact()}
+   ${!F.prov ? "" : l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Factura</th><th>Vence</th><th>Proveedor</th><th>Empresa</th><th>Comprobante</th><th class="num">Total</th><th class="num">Saldo</th><th>Estado</th><th></th></tr></thead><tbody>
    ${l.map((f) => { const d = f.vencimiento ? diasA(f.vencimiento) : null, abierta = ["pendiente", "aprobada"].includes(f.estado), pp = puedePagar(f.empresa_id);
      return `<tr data-id="${esc(f.id)}"><td>${f.foto_path && urls[f.foto_path] ? `<img class="thumb" src="${esc(urls[f.foto_path])}" data-z="${esc(urls[f.foto_path])}" alt="Factura">` : '<span class="mut">Sin foto</span>'}</td>
       <td>${f.vencimiento ? esc(fechaLinda(f.vencimiento)) : "—"}${abierta && d !== null ? `<div class="${d < 0 ? "venc" : d <= 7 ? "dup" : "mut"}">${d < 0 ? "Vencida hace " + -d + " días" : d === 0 ? "Vence hoy" : "En " + d + " días"}</div>` : ""}</td>
@@ -75,6 +85,10 @@ function vistaFacturas() {
       <td class="num">${esc(fmt(f.monto, f.moneda))}</td><td class="num"><b>${esc(fmt(saldo(f), f.moneda))}</b></td><td>${bdg(f.estado)}${f.motivo ? `<div class="mut">${esc(f.motivo)}</div>` : ""}</td>
       <td class="wide">${pp ? `<div class="acc">${f.estado === "pendiente" ? '<button class="btn sm" data-a="aprobar">Aprobar</button><button class="btn sm" data-a="rechazar">Rechazar</button>' : ""}${abierta ? '<button class="btn sm pri" data-a="pagar">Registrar pago</button>' : ""}${f.estado === "rechazada" ? '<button class="btn sm" data-a="reabrir">Volver a pendiente</button>' : ""}<button class="btn sm" data-a="pagos">Pagos</button><button class="btn sm" data-a="editar">Editar</button></div>` : '<button class="btn sm" data-a="pagos">Pagos</button>'}</td></tr>`; }).join("")}
    </tbody></table></div>` : '<p class="mut">No hay facturas con estos filtros.</p>'}`;
+  if (!F.prov) {
+    $("qBus").oninput = () => { const q = $("qBus").value.trim().toLowerCase(), qd = q.replace(/\D/g, ""); T.querySelectorAll("#provF tr").forEach((tr) => tr.classList.toggle("hide", !!q && !(tr.dataset.n.includes(q) || (qd && tr.dataset.c.includes(qd))))); };
+    $("provF")?.addEventListener("click", (e) => { const tr = e.target.closest("tr[data-p]"); if (tr) { F.prov = tr.dataset.p; vistaFacturas(); } });
+  } else { $("qVol").onclick = () => { F.prov = ""; vistaFacturas(); }; $("qFicha").onclick = () => fichaProv(provs.find((x) => String(x.id) === F.prov)); }
   $("qEmp").onchange = () => { F.empresa = $("qEmp").value; vistaFacturas(); };
   $("qEst").onchange = () => { F.estado = $("qEst").value; vistaFacturas(); };
   $("xls").onclick = excel;
@@ -340,7 +354,7 @@ function fichaProv(p) {
      <div class="acc" style="justify-content:flex-start">${d && urls[d.path] ? `<a class="btn sm" href="${esc(urls[d.path])}" target="_blank" rel="noopener">Ver</a>` : ""}
      ${d && esAdmin() && d.estado !== "aprobado" ? '<button class="btn sm pri" data-ap type="button">Aprobar</button>' : ""}${d && esAdmin() && d.estado === "pendiente" ? '<button class="btn sm" data-re type="button">Rechazar</button>' : ""}
      ${edita && r ? '<button class="btn sm" data-sub type="button">Subir yo</button>' : ""}</div></div></div>`;
-  ov.innerHTML = `<div class="prevbox" style="max-width:760px"><div class="prevtop"><div style="flex:1"><h2 style="margin:0">${esc(p.nombre)}</h2><div class="mut">${esc([p.cuit && "CUIT " + p.cuit, p.condicion_iva, p.domicilio].filter(Boolean).join(" · "))}</div></div><button class="btn" data-x type="button">Cerrar</button></div>
+  ov.innerHTML = `<div class="prevbox" style="max-width:760px"><div class="prevtop"><div style="flex:1"><h2 style="margin:0">${esc(p.nombre)}</h2><div class="mut">${esc([p.cuit && "CUIT " + p.cuit, p.condicion_iva, p.domicilio].filter(Boolean).join(" · "))}</div></div><button class="btn sm" data-vfac type="button">🧾 Ver facturas</button><button class="btn" data-x type="button">Cerrar</button></div>
    <div style="overflow:auto">
    <div class="card" style="margin-bottom:10px">${chipArca(p)} ${linkConst(p, "Constancia de inscripción")}
      ${edita ? `<div class="acc" style="justify-content:flex-start;margin-top:6px"><button class="btn sm" data-cweb type="button">🌐 Abrir constancia en ARCA</button><button class="btn sm" data-csub type="button">📤 Subir constancia (PDF)</button></div><div class="mut" style="font-size:13px">Sin conexión con ARCA: abrí la página, resolvé el captcha, bajá el PDF y subilo. Queda guardado con la fecha.</div>` : ""}
@@ -365,6 +379,7 @@ function fichaProv(p) {
       if (ft.dataset.ft === "cc") cuentaCorriente(p, o); else if (ft.dataset.ft === "hist") historialProv(p, o);
       return;
     }
+    if (ev.target.closest("[data-vfac]")) { ov.remove(); F.prov = String(p.id); tab = "facturas"; return render(); }
     if (ev.target.closest("[data-cweb]")) return abrirConstancia(p.cuit);
     if (ev.target.closest("[data-csub]")) { const inp = document.createElement("input"); inp.type = "file"; inp.accept = "application/pdf,image/*"; inp.onchange = async () => { if (await subirDoc(p, null, inp.files[0], CONST_NOM)) re("📄 Constancia guardada con fecha de hoy."); }; return inp.click(); }
     if (ev.target.closest("[data-inv]")) {
