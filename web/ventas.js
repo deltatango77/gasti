@@ -483,30 +483,29 @@ function vistaRemitos() {
 }
 // Foto o PDF de un remito subido en Ventas: si es nuestro va a Remitos de entrega; si lo hizo un proveedor es mercadería que RECIBIMOS (va a Proveedores)
 async function subirRemitoFoto(f) {
-  toast("Gasti está leyendo el remito…", 4000);
-  let jpg, x;
-  try { jpg = await gxImagenJpeg(f, f.name); x = await gxLeerFactura(jpg, empresas); } catch { toast("No pude leer el remito: cargalo a mano.", 5000); return formRemito(); }
-  const nu = facturaEsNuestra(x, empresas) || (x.emitida_por_grupo ? facturaEsNuestra({ ...x, emitida_por_grupo: true }, empresas) : null);
-  if (nu) { guardarRemitoEscaneado(x, nu); return abrirRemitoEscaneado(jpg); }
-  const ov = document.createElement("div"); ov.className = "prevx";
-  ov.innerHTML = `<div class="prevbox" style="max-width:560px"><h2 style="font-size:22px;margin-top:0">🚚 Este remito es de un proveedor</h2>
-   <p>Lo hizo <b>${esc(x.proveedor || "otra empresa")}</b>${x.cuit ? " (CUIT " + esc(x.cuit) + ")" : ""}, no una de nuestras empresas: es <b>mercadería que recibimos</b>. Se carga en 🏭 Proveedores (se adjunta a la orden de compra y entra al stock).</p>
-   <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn pri" data-p type="button">🏭 Llevarlo a Proveedores</button><button class="btn" data-n type="button">No, es nuestro</button><button class="btn" data-c type="button">Cancelar</button></div></div>`;
-  document.body.appendChild(ov);
+  const ov = document.createElement("div"); ov.className = "prevx"; document.body.appendChild(ov);
+  ov.innerHTML = '<div class="prevbox" style="max-width:600px"><div class="leyendo"><span class="spin"></span>Gasti está leyendo el remito completo…</div></div>';
+  let jpg, r;
+  try { jpg = await gxImagenJpeg(f, f.name); r = await gxLeerRemito(jpg, empresas); } catch { ov.remove(); toast("No pude leer el remito: cargalo a mano.", 5000); return formRemito(); }
+  const salida = () => { ov.remove(); const em = r.nuestra && r.sentido === "salida" ? r.nuestra : misEmpresas().find((m) => puedeCargar(m.id) && String(m.id) === F.empresa) || misEmpresas().find((m) => puedeCargar(m.id)); guardarRemitoEscaneado(remitoAX(r), em); abrirRemitoEscaneado(jpg, { ...r, sentido: "salida", nuestra: em }); };
+  if (r.sentido === "salida" && r.nuestra) return salida();
+  ov.innerHTML = `<div class="prevbox" style="max-width:720px"><div style="overflow:auto"><img src="${URL.createObjectURL(jpg)}" alt="Remito" style="max-height:200px;object-fit:contain;border-radius:8px;border:1px solid var(--line);margin-bottom:8px">${htmlRemitoLeido(r)}</div>
+   <p>${r.sentido === "entrada" ? "Es <b>mercadería que recibimos</b>: se carga en 🏭 Proveedores (se adjunta a la orden de compra y entra al stock)." : "Elegí qué es:"}</p>
+   <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn pri" data-p type="button">📥 Es de ENTRADA: llevarlo a Proveedores</button><button class="btn" data-n type="button">📤 Es de SALIDA (entregamos nosotros)</button><button class="btn" data-c type="button">Cancelar</button></div></div>`;
   ov.onclick = (e) => {
-    if (e.target.closest("[data-p]")) return pasarArchivo(jpg, "remito.jpg", "proveedores.html");
-    if (e.target.closest("[data-n]")) { ov.remove(); const em = misEmpresas().find((m) => puedeCargar(m.id) && String(m.id) === F.empresa) || misEmpresas().find((m) => puedeCargar(m.id)); guardarRemitoEscaneado({ ...x, receptor: x.receptor || x.proveedor, receptor_cuit: x.receptor_cuit }, em); return abrirRemitoEscaneado(jpg); }
+    if (e.target.closest("[data-p]")) { sessionStorage.setItem("gasti-remito-leido", JSON.stringify({ ...r, sentido: "entrada" })); return pasarArchivo(jpg, "remito.jpg", "proveedores.html?remito=1"); }
+    if (e.target.closest("[data-n]")) return salida();
     if (e.target.closest("[data-c]") || e.target === ov) ov.remove();
   };
 }
 // Remito de entrega escaneado: si ya existe en Gasti se le adjunta la copia firmada; si no, se carga (baja stock)
-function abrirRemitoEscaneado(jpg) {
+function abrirRemitoEscaneado(jpg, leido = null) {
   let d; try { d = JSON.parse(sessionStorage.getItem("gasti-remito-escaneado") || "null"); } catch {} sessionStorage.removeItem("gasti-remito-escaneado");
   if (!d) return;
   const cuit = soloDig(d.cliente?.cuit), c = (cuit && clis.find((k) => soloDig(k.cuit) === cuit)) || clis.find((k) => d.cliente?.nombre && k.nombre.toLowerCase() === d.cliente.nombre.toLowerCase());
   const nro = soloDig(String(d.numero || "").split("-").pop());
   const ya = remitos.filter((r) => r.empresa_id === d.empresa_id && r.estado === "emitido" && !r.firmado_path && ((nro && (Number(nro) === r.numero || soloDig(r.nro_papel) === nro)) || (c && r.cliente_id === c.id && (!d.fecha || r.fecha === d.fecha))));
-  const nuevo = () => formRemito({ ...d, cliente_id: c?.id || null, jpg });
+  const nuevo = () => formRemito({ ...d, cliente_id: c?.id || null, jpg, leido });
   if (!ya.length) return nuevo();
   const ov = document.createElement("div"); ov.className = "prevx";
   ov.innerHTML = `<div class="prevbox" style="max-width:600px"><h2 style="font-size:22px;margin-top:0">¿Es la copia firmada de un remito que ya está en Gasti?</h2>
@@ -537,6 +536,7 @@ function formRemito(pre = null) {
    <div><label for="rFecha">Fecha</label><input id="rFecha" type="date" value="${esc(pre?.fecha || hoy())}"></div><div><label for="rFac">Factura (opcional)</label><select id="rFac"><option value="">Todavía sin factura</option></select></div>
    <div><label for="rDir">Lugar de entrega</label><input id="rDir" placeholder="Dirección"></div><div><label for="rTra">Transporte</label><input id="rTra" placeholder="Ej: camioneta propia, Andreani…"></div></div>
    <label for="rNota">Observaciones</label><input id="rNota" value="${esc(pre?.numero ? "Remito en papel Nº " + pre.numero : "")}">
+   ${pre?.leido ? `<details style="margin-top:10px"><summary style="cursor:pointer;font-weight:600">📤 Remito de SALIDA: lo que leyó Gasti</summary>${htmlRemitoLeido(pre.leido, "salida")}</details>` : ""}
    ${pre?.jpg ? `<p class="mut">📷 La foto del remito queda guardada como copia firmada.</p>` : ""}
    <div id="rItems"></div>
    ${clis.length ? "" : '<p class="mut">Primero cargá el cliente en la pestaña Clientes.</p>'}

@@ -35,7 +35,8 @@ async function iniciar() {
   await cargar();
   barraEmpresa(misEmpresas(), (v) => { F.empresa = FO.empresa = v; render(); });
   const comp = await tomarCompartido();
-  if (comp && misEmpresas().some((e) => puedeCompras(e.id))) { tab = "facturas"; render(); return nuevaFactura(comp); }
+  const esRem = new URLSearchParams(location.search).has("remito");
+  if (comp && misEmpresas().some((e) => puedeCompras(e.id))) { tab = "facturas"; render(); if (esRem) { let l = null; try { l = JSON.parse(sessionStorage.getItem("gasti-remito-leido") || "null"); } catch {} sessionStorage.removeItem("gasti-remito-leido"); if (l && l.nuestra) l.nuestra = empresas.find((e) => e.id === l.nuestra.id) || null; return remitoArchivo(comp, l); } return nuevaFactura(comp); }
   render();
 }
 async function cargar() {
@@ -186,7 +187,7 @@ function vistaFacturas() {
   $("qEmp").onchange = () => { F.empresa = $("qEmp").value; vistaFacturas(); };
   $("qEst").onchange = () => { F.estado = $("qEst").value; vistaFacturas(); };
   $("xls").onclick = excel;
-  if (cargar) { $("bCam").onclick = () => $("pCam").click(); $("bGal").onclick = () => $("pGal").click(); $("bMan").onclick = () => formFactura({}); $("bRem").onclick = () => $("pGal").click(); }
+  if (cargar) { $("bCam").onclick = () => $("pCam").click(); $("bGal").onclick = () => $("pGal").click(); $("bMan").onclick = () => formFactura({}); $("bRem").onclick = () => { const i = document.createElement("input"); i.type = "file"; i.accept = "image/*,application/pdf"; i.onchange = () => i.files[0] && remitoArchivo(i.files[0]); i.click(); }; }
   const tb = T.querySelector("tbody"); if (!tb) return;
   tb.onclick = async (e) => {
     const z = e.target.closest("[data-z]"); if (z) return zoom(z.dataset.z);
@@ -260,7 +261,7 @@ async function nuevaFactura(file) {
     if (error || !data?.datos) throw error || new Error("sin datos");
     const x = data.datos; aviso = x.observaciones || "";
     const nuestra = facturaEsNuestra(x, empresas) || (x.clase === "venta_nuestra" ? facturaEsNuestra({ ...x, emitida_por_grupo: true }, empresas) : null);
-    if (x.clase === "remito") return nuestra ? remitoNuestro(nuestra, x, foto) : remitoEscaneado(x, foto);
+    if (x.clase === "remito") return despacharRemito(foto);
     if (nuestra && !(await esCompraIgual(nuestra, x))) return;
     if (x.clase === "gasto_personal" && !(await esCompraNoGasto(x, foto))) return;
     const cuit = (x.cuit || "").replace(/\D/g, ""), pr = provs.find((p) => cuit && (p.cuit || "").replace(/\D/g, "") === cuit) || provs.find((p) => x.proveedor && p.nombre.toLowerCase() === x.proveedor.toLowerCase());
@@ -296,36 +297,56 @@ function esCompraNoGasto(x, img) {
     $("gxN").onclick = () => { vistaFacturas(); ok(false); };
   });
 }
+// Remito subido (foto o PDF): Gasti lo lee completo y decide si es de ENTRADA (proveedor → OC → entra al stock) o de SALIDA (nuestro → Ventas)
+async function remitoArchivo(file, leido = null) {
+  $("tab").innerHTML = '<div class="leyendo"><span class="spin"></span>Preparando el remito…</div>';
+  try { foto = await aJpeg(/pdf$/i.test(file.type) || /\.pdf$/i.test(file.name) ? await pdfPagina(file) : await cargarImg(file)); } catch { toast("No pude abrir ese archivo."); return vistaFacturas(); }
+  despacharRemito(foto, leido);
+}
+async function despacharRemito(img, leido = null) {
+  $("tab").innerHTML = `<img class="prev" src="${URL.createObjectURL(img)}" alt="Remito"><div class="leyendo"><span class="spin"></span>Gasti está leyendo el remito completo…</div>`;
+  let r = leido;
+  if (!r) try { r = await gxLeerRemito(img, empresas); } catch { toast("No pude leer el remito: completalo a mano.", 5000); r = { sentido: "no_se", items: [], por: "" }; }
+  if (r.sentido === "salida" && r.nuestra) return remitoNuestro(r.nuestra, remitoAX(r), img, r);
+  if (r.sentido === "entrada" || r.nuestra) return remitoEscaneado(remitoAX(r), img, r);
+  // No se sabe: que elija
+  $("tab").innerHTML = `<div class="card" style="max-width:760px"><img class="prev" src="${URL.createObjectURL(img)}" alt="Remito" style="max-height:260px">${htmlRemitoLeido(r, "no_se")}
+   <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px"><button class="btn pri" id="rsE" type="button" style="flex:1">📥 Es de ENTRADA (nos entrega un proveedor)</button><button class="btn pri" id="rsS" type="button" style="flex:1;background:#c0260a;border-color:#c0260a">📤 Es de SALIDA (entregamos nosotros)</button><button class="btn" id="rsN" type="button">Cancelar</button></div></div>`;
+  $("rsE").onclick = () => remitoEscaneado(remitoAX(r), img, { ...r, sentido: "entrada" });
+  $("rsS").onclick = () => { const e = misEmpresas().find((m) => String(m.id) === F.empresa) || misEmpresas()[0]; remitoNuestro(e, remitoAX(r), img, { ...r, sentido: "salida", nuestra: e, por: "" }); };
+  $("rsN").onclick = () => vistaFacturas();
+}
 // Remito EMITIDO por una de nuestras empresas: es una ENTREGA a un cliente (sale mercadería). Va a Ventas > Remitos de entrega.
-function remitoNuestro(emp, x, img) {
+function remitoNuestro(emp, x, img, r = null) {
   $("tab").innerHTML = `<div class="card" style="max-width:640px"><h2 style="font-size:22px">🚚 Remito de entrega de ${esc(emp.nombre)}</h2>
    <img class="prev" src="${URL.createObjectURL(img)}" alt="Remito" style="max-height:260px">
-   <p>Este remito lo hizo <b>${esc(emp.nombre)}</b>, una de nuestras empresas${x.receptor ? `, para el cliente <b>${esc(x.receptor)}</b>` : ""}. O sea que es una <b>entrega de mercadería a un cliente</b> (sale del stock), no mercadería que recibimos de un proveedor.</p>
+   ${r ? htmlRemitoLeido({ ...r, nuestra: emp }, "salida") : `<p>Este remito lo hizo <b>${esc(emp.nombre)}</b>, una de nuestras empresas${x.receptor ? `, para el cliente <b>${esc(x.receptor)}</b>` : ""}. O sea que es una <b>entrega de mercadería a un cliente</b> (sale del stock), no mercadería que recibimos de un proveedor.</p>`}
    <p class="mut">Se carga en 💰 Ventas › Remitos de entrega: si ya estaba hecho en Gasti se le adjunta esta copia firmada; si no, se carga con sus productos y baja el stock.</p>
-   <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px"><button class="btn pri" id="rnV" type="button" style="flex:1">🚚 Llevarlo a Remitos de entrega</button><button class="btn" id="rnP" type="button">No, es de un proveedor</button><button class="btn" id="rnN" type="button">Cancelar</button></div></div>`;
+   <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px"><button class="btn pri" id="rnV" type="button" style="flex:1">🚚 Llevarlo a Remitos de entrega</button><button class="btn" id="rnP" type="button">No, es de ENTRADA (de un proveedor)</button><button class="btn" id="rnN" type="button">Cancelar</button></div></div>`;
   $("rnV").onclick = () => { guardarRemitoEscaneado(x, emp); pasarArchivo(img, "remito.jpg", "ventas.html?tab=remitos&remito=1"); };
-  $("rnP").onclick = () => remitoEscaneado(x, img);
+  $("rnP").onclick = () => remitoEscaneado(x, img, r ? { ...r, sentido: "entrada", por: "" } : null);
   $("rnN").onclick = () => vistaFacturas();
 }
 // Remito de un proveedor: se adjunta a su orden de compra (o se crea una) y la mercadería entra al stock
-function remitoEscaneado(x, img) {
+function remitoEscaneado(x, img, r = null) {
   const emps = misEmpresas().filter((e) => puedeCompras(e.id));
   if (!emps.length) { toast("No tenés permiso para cargar remitos."); return vistaFacturas(); }
   const cuit = soloDig(x.cuit), pr = provs.find((p) => cuit && soloDig(p.cuit) === cuit) || provs.find((p) => x.proveedor && p.nombre.toLowerCase() === String(x.proveedor).toLowerCase());
-  const n = String(x.empresa || x.receptor || "").toLowerCase(), em = emps.find((e) => n && (e.nombre.toLowerCase() === n || e.nombre.toLowerCase().includes(n) || n.includes(e.nombre.toLowerCase().split(" ").pop())));
+  const n = String(x.empresa || x.receptor || "").toLowerCase(), em = (r && r.nuestra && emps.find((e) => e.id === r.nuestra.id)) || emps.find((e) => n && (e.nombre.toLowerCase() === n || e.nombre.toLowerCase().includes(n) || n.includes(e.nombre.toLowerCase().split(" ").pop())));
   const items = (Array.isArray(x.items) ? x.items : []).filter((r) => Number(r.cantidad) > 0 && (r.descripcion || r.codigo));
   const abiertas = () => ocs.filter((o) => ["emitida", "facturada"].includes(o.estado) && !o.remito_path && emps.some((e) => e.id === o.empresa_id) && (!$("rxProv") || !$("rxProv").value || String(o.proveedor_id) === $("rxProv").value));
   const nomP = (id) => provs.find((p) => p.id === id)?.nombre || "";
   $("tab").innerHTML = `<div class="card" style="max-width:760px"><h2 style="font-size:22px">🚚 Remito de ${esc(x.proveedor || "un proveedor")}</h2>
    <img class="prev" src="${URL.createObjectURL(img)}" alt="Remito" style="max-height:260px">
-   <p class="mut">Es un remito (entrega de mercadería), no una factura. Se adjunta a la orden de compra y la mercadería entra sola al stock.</p>
-   ${items.length ? `<div class="scroll"><table class="items"><thead><tr><th>Producto</th><th>Código</th><th>Cantidad</th></tr></thead><tbody>${items.map((r) => `<tr><td>${esc(r.descripcion || "")}</td><td>${esc(r.codigo || "")}</td><td>${esc(String(r.cantidad).replace(".", ","))} ${esc(r.unidad || "")}</td></tr>`).join("")}</tbody></table></div>` : '<p class="mut">No pude leer los productos del remito.</p>'}
+   ${r ? htmlRemitoLeido(r, "entrada") : `<p class="mut">Es un remito (entrega de mercadería), no una factura. Se adjunta a la orden de compra y la mercadería entra sola al stock.</p>
+   ${items.length ? `<div class="scroll"><table class="items"><thead><tr><th>Producto</th><th>Código</th><th>Cantidad</th></tr></thead><tbody>${items.map((r) => `<tr><td>${esc(r.descripcion || "")}</td><td>${esc(r.codigo || "")}</td><td>${esc(String(r.cantidad).replace(".", ","))} ${esc(r.unidad || "")}</td></tr>`).join("")}</tbody></table></div>` : '<p class="mut">No pude leer los productos del remito.</p>'}`}
    <div class="grid2"><div><label for="rxProv">Proveedor</label><select id="rxProv"><option value="">Elegí…</option>${provs.map((p) => `<option value="${p.id}"${pr && pr.id === p.id ? " selected" : ""}>${esc(p.nombre)}</option>`).join("")}</select></div>
    <div><label for="rxNro">N° de remito</label><input id="rxNro" value="${esc(x.numero || "")}"></div>
    <div><label for="rxOc">¿De qué orden de compra es?</label><select id="rxOc"></select></div>
    <div id="rxEmpBox"><label for="rxEmp">Empresa que recibe</label><select id="rxEmp">${emps.map((e) => `<option value="${e.id}"${em && em.id === e.id ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div></div>
    ${pr ? "" : '<p class="mut">Si el proveedor no está en la lista, dalo de alta primero (botón Nuevo proveedor).</p>'}
-   <div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap"><button class="btn pri" id="rxOk" type="button" style="flex:1">Subir remito (entra al stock)</button><button class="btn" id="rxNo" type="button">Cancelar</button></div><p class="err" id="rxErr"></p></div>`;
+   <div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap"><button class="btn pri" id="rxOk" type="button" style="flex:1">Subir remito (entra al stock)</button><button class="btn" id="rxSal" type="button">No, es de SALIDA (lo hicimos nosotros)</button><button class="btn" id="rxNo" type="button">Cancelar</button></div><p class="err" id="rxErr"></p></div>`;
+  $("rxSal").onclick = () => { const e = (r && r.nuestra) || misEmpresas().find((m) => String(m.id) === F.empresa) || misEmpresas()[0]; remitoNuestro(e, x, img, r ? { ...r, sentido: "salida", nuestra: e, por: "" } : null); };
   const opts = () => { const l = abiertas(); $("rxOc").innerHTML = l.map((o) => `<option value="${o.id}">${esc(o.numero)} · ${esc(nomP(o.proveedor_id))} · ${esc(nomEmp(o.empresa_id))}</option>`).join("") + `<option value="nueva"${l.length ? "" : " selected"}>➕ No tiene orden de compra: crearla con este remito</option>`; $("rxEmpBox").classList.toggle("hide", $("rxOc").value !== "nueva"); };
   opts(); $("rxProv").onchange = opts; $("rxOc").onchange = () => $("rxEmpBox").classList.toggle("hide", $("rxOc").value !== "nueva");
   $("rxNo").onclick = () => vistaFacturas();

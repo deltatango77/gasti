@@ -260,6 +260,39 @@ function facturaEsNuestra(x, empresas) {
   }
   return e || null;
 }
+/* ---------- Remitos: se leen completos y se distingue ENTRADA (nos entrega un proveedor) de SALIDA (entregamos nosotros) ---------- */
+const EMP_ALIAS = { picta: ["hindistri", "indistri"], craso: ["craso"], cibus: ["cibus"], domus: ["domus"], viatana: ["viatana"] };
+function empresaPorNombre(n, empresas) {
+  n = String(n || "").toLowerCase(); if (!n) return null;
+  return empresas.find((e) => { const k = e.nombre.toLowerCase(), clave = Object.keys(EMP_ALIAS).find((x) => k.includes(x)); return (clave && EMP_ALIAS[clave].some((w) => n.includes(w))) || n.includes(k); }) || null;
+}
+async function gxLeerRemito(jpg, empresas) {
+  const { data, error } = await sb.functions.invoke("leer-ticket", { body: { modo: "remito", imagen: await gxB64(jpg), tipo: "image/jpeg", empresas: empresas.map((e) => e.nombre), cuits: empresas.map((e) => e.cuit).filter(Boolean) } });
+  if (error || !data?.datos) throw error || new Error("sin datos");
+  const r = data.datos, porCuit = (c) => { const d = soloDig(c); return d ? empresas.find((e) => soloDig(e.cuit) === d) || null : null; };
+  let em = porCuit(r.emisor_cuit), de = porCuit(r.destinatario_cuit), por = "CUIT";
+  if (!em && !de) { em = empresaPorNombre(r.emisor, empresas); de = empresaPorNombre(r.destinatario, empresas); por = "nombre"; }
+  if (em && de && em.id !== de.id) { r.sentido = "salida"; r.nuestra = em; r.otra = de; r.por = por; r.entreEmpresas = true; }
+  else if (em) { r.sentido = "salida"; r.nuestra = em; r.por = por; }
+  else if (de) { r.sentido = "entrada"; r.nuestra = de; r.por = por; }
+  else { r.por = "lectura"; r.nuestra = null; if (!["salida", "entrada"].includes(r.sentido)) r.sentido = "no_se"; }
+  r.items = (Array.isArray(r.items) ? r.items : []).filter((i) => Number(i.cantidad) > 0 && (i.descripcion || i.codigo));
+  return r;
+}
+// Pasa el remito leído al formato que usan las pantallas de Proveedores y Ventas
+const remitoAX = (r) => ({ clase: "remito", proveedor: r.emisor, cuit: r.emisor_cuit, receptor: r.destinatario, receptor_cuit: r.destinatario_cuit, empresa: r.destinatario, numero: r.numero, fecha: r.fecha, items: r.items, observaciones: r.observaciones });
+// Lo que Gasti leyó del remito, con el cartel de ENTRADA o SALIDA bien visible
+function htmlRemitoLeido(r, sentido) {
+  const s = sentido || r.sentido, sal = s === "salida";
+  const cartel = s === "no_se" ? `<div style="background:#fff4e0;border:2px solid #b7791f;border-radius:12px;padding:10px 14px;font-weight:700">❓ No pude saber si es de entrada o de salida: elegí abajo.</div>`
+    : `<div style="background:${sal ? "#fde5df" : "#e3f5ea"};border:2px solid ${sal ? "#c0260a" : "#1f8a4c"};border-radius:12px;padding:10px 14px"><div style="font:800 22px 'Sofia Sans Condensed',sans-serif;color:${sal ? "#c0260a" : "#1f8a4c"}">${sal ? "📤 REMITO DE SALIDA" : "📥 REMITO DE ENTRADA"}</div>
+       <div style="font-size:14px">${sal ? `Lo hizo <b>${esc(r.nuestra?.nombre || r.emisor || "")}</b> para entregar mercadería${r.destinatario ? ` a <b>${esc(r.destinatario)}</b>` : ""}: <b>sale del stock</b>.` : `Lo hizo <b>${esc(r.emisor || "un proveedor")}</b> y la mercadería la recibe <b>${esc(r.nuestra?.nombre || r.destinatario || "una de nuestras empresas")}</b>: <b>entra al stock</b>.`}
+       ${r.por ? `<span class="mut">(Gasti lo reconoció por ${r.por === "lectura" ? "la lectura del remito" : "el " + esc(r.por) + " de " + (sal ? "quien lo hizo" : "quien lo recibe")})</span>` : ""}${r.entreEmpresas ? `<div class="mut">Es entre dos empresas del grupo: para ${esc(r.otra.nombre)} es una entrada.</div>` : ""}</div></div>`;
+  const fila = (t, v) => v ? `<div><span class="mut">${t}:</span> ${esc(v)}</div>` : "";
+  return `${cartel}<div style="display:grid;grid-template-columns:1fr 1fr;gap:2px 14px;font-size:14px;margin:8px 0">${fila("Hizo el remito", [r.emisor, r.emisor_cuit && "CUIT " + r.emisor_cuit].filter(Boolean).join(" · "))}${fila("Recibe", [r.destinatario, r.destinatario_cuit && "CUIT " + r.destinatario_cuit].filter(Boolean).join(" · "))}${fila("Número", r.numero)}${fila("Fecha", fechaLinda(r.fecha))}${fila("Entrega en", r.direccion_entrega)}${fila("Transporte", r.transporte)}${fila("Firmado por quien recibió", r.firmado ? "Sí ✍️" : r.firmado === false ? "No se ve firma" : "")}</div>
+   ${r.items?.length ? `<div class="scroll"><table class="items"><thead><tr><th>Producto</th><th>Código</th><th class="num">Cantidad</th></tr></thead><tbody>${r.items.map((i) => `<tr><td>${esc(i.descripcion || "")}</td><td>${esc(i.codigo || "")}</td><td class="num">${esc(String(i.cantidad).replace(".", ","))} ${esc(i.unidad || "")}</td></tr>`).join("")}</tbody></table></div>` : '<p class="mut">No pude leer los productos del remito.</p>'}
+   ${r.observaciones ? `<p class="mut" style="margin:4px 0">Gasti: ${esc(r.observaciones)}</p>` : ""}`;
+}
 let gxPdf = null;
 async function gxImagenJpeg(blob, nombre = "") {
   let src;

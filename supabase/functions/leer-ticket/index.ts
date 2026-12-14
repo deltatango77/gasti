@@ -56,6 +56,7 @@ Deno.serve(async (req) => {
   if (body.modo === "serie") return serie(body);
   if (body.modo === "factura") return conClaude(() => facturaProv(body));
   if (body.modo === "cobro") return conClaude(() => cobro(body));
+  if (body.modo === "remito") return conClaude(() => remito(body));
   if (body.modo === "resumen") return conClaude(() => resumen(body));
   if (body.modo === "pregunta") return conClaude(() => pregunta(body, sb));
   const imagen = body.imagen ?? "";
@@ -282,6 +283,48 @@ const esquemaFactura = {
     },
   },
 };
+/* ---------------- Remito: entrada (de un proveedor) o salida (entrega nuestra a un cliente) ---------------- */
+const esquemaRemito = {
+  type: "object", additionalProperties: false,
+  required: ["es_remito", "emisor", "emisor_cuit", "destinatario", "destinatario_cuit", "numero", "fecha", "direccion_entrega", "transporte", "firmado", "sentido", "items", "observaciones"],
+  properties: {
+    es_remito: { type: "boolean", description: "true si el documento es un remito / guía de entrega de mercadería" },
+    emisor: { type: "string", description: "Razón social de quien HIZO el remito (membrete, arriba)" },
+    emisor_cuit: { type: "string" },
+    destinatario: { type: "string", description: "Señor/es, cliente o destinatario de la mercadería" },
+    destinatario_cuit: { type: "string" },
+    numero: { type: "string", description: "Número del remito, ej. 0001-00001234" },
+    fecha: { type: "string", description: "AAAA-MM-DD" },
+    direccion_entrega: { type: "string" },
+    transporte: { type: "string" },
+    firmado: { type: "boolean", description: "true si tiene firma o aclaración de quien recibió" },
+    sentido: { type: "string", enum: ["salida", "entrada", "no_se"], description: "salida = lo hizo una empresa del grupo para entregar a un cliente; entrada = lo hizo un proveedor y la mercadería la recibe una empresa del grupo" },
+    items: { type: "array", items: { type: "object", additionalProperties: false, required: ["descripcion", "codigo", "cantidad", "unidad"], properties: {
+      descripcion: { type: "string" }, codigo: { type: "string" }, cantidad: { type: "number" }, unidad: { type: "string" } } } },
+    observaciones: { type: "string" },
+  },
+};
+async function remito(b: { imagen?: string; tipo?: string; empresas?: string[]; cuits?: string[] }) {
+  const imagen = b.imagen ?? "";
+  if (!imagen || imagen.length > 8_000_000) return json({ error: "Falta la imagen o es muy grande" }, 400);
+  const tipo = ["image/jpeg", "image/png", "image/webp"].includes(b.tipo ?? "") ? b.tipo! : "image/jpeg";
+  const empresas = (Array.isArray(b.empresas) ? b.empresas : []).map((x) => String(x).slice(0, 80)).slice(0, 20);
+  const cuits = (Array.isArray(b.cuits) ? b.cuits : []).map((c) => String(c).replace(/[^\d-]/g, "")).filter(Boolean).slice(0, 20);
+  const r: any = await cliente().messages.create({
+    model: modelo(), max_tokens: 8000,
+    output_config: { effort: "medium", format: { type: "json_schema", schema: esquemaRemito } },
+    messages: [{ role: "user", content: [
+      { type: "image", source: { type: "base64", media_type: tipo, data: imagen } },
+      { type: "text", text: "Leé este remito argentino completo. El EMISOR es quien lo hizo (membrete arriba, con su CUIT); el DESTINATARIO es el 'Señor/es' o cliente que recibe la mercadería. " +
+        (empresas.length ? `Empresas del grupo: ${empresas.join(", ")}. ` : "") + (cuits.length ? `CUIT de las empresas del grupo: ${cuits.join(", ")}. ` : "") +
+        "sentido: 'salida' si el emisor es una empresa del grupo (entregamos a un cliente); 'entrada' si el emisor es otra empresa y el destinatario es del grupo (nos entregan); 'no_se' si no se puede saber. " +
+        "Copiá TODOS los renglones de mercadería con su cantidad y unidad (no inventes precios). Fechas en AAAA-MM-DD. Si algo no se lee, dejalo vacío y avisalo en observaciones." },
+    ] }],
+  } as any);
+  if (r.stop_reason === "refusal") return json({ error: "No se pudo leer el remito" }, 422);
+  return json({ datos: JSON.parse(textoDe(r)) });
+}
+
 /* ---------------- Comprobante de cobro: cheque, e-cheq o transferencia ---------------- */
 const esquemaCobro = {
   type: "object", additionalProperties: false,
