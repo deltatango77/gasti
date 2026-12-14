@@ -79,6 +79,7 @@ const carPer = (id) => perfiles.find((x) => x.id === id)?.cargo || "";
 const NIVELES = { empleado: "Empleado (ve solo lo suyo)", jefe: "Jefe (ve y aprueba a su equipo)", gerente: "Gerente (ve y aprueba sus empresas)", compras: "Compras (proveedores, órdenes de compra y stock)", tesoreria: "Tesorería (pagos, cobranzas y bancos)", ventas: "Ventas (clientes y facturas de venta)", contadora: "Contadora (ve todo, Excel, asientos e IVA)", proveedor: "Proveedor (carga sus facturas)", admin: "Administrador (todo)" };
 const modulos = () => {
   const r = yo.rol, todos = ["admin", "gerente", "contadora"].includes(r), L = [];
+  if (ROLES_ERP.includes(r)) L.push('<a class="tablink" href="empresa.html">🏢 Todo de una empresa</a>');
   if (todos || r === "compras") L.push('<a class="tablink" href="proveedores.html?tab=compras">🛒 Órdenes de compra</a>');
   if (todos || r === "ventas" || r === "tesoreria") L.push('<a class="tablink" href="ventas.html">💰 Ventas</a>');
   if (todos || r === "tesoreria") L.push('<a class="tablink" href="tesoreria.html">🏦 Tesorería</a>');
@@ -103,6 +104,7 @@ async function iniciar() {
   if (!yo || !yo.activo || !yo.rol || yo.rol === "empleado" || yo.rol === "proveedor") { if (yo && yo.rol === "proveedor") { location.href = "./"; return; } main.innerHTML = `<div class="card"><h2>Sin permiso</h2><p>Tu usuario (${esc(ses.user.email)}) no tiene permiso para ver la Central. Pedile al administrador que te asigne un nivel (jefe, compras, tesorería, ventas, gerente o contadora).</p></div>`; return; }
   if (esAdmin()) $("chats").classList.remove("hide");
   else tab = "gastos";
+  { const qt = new URLSearchParams(location.search).get("tab"); if (["gastos", "tablero", "cuentas", "tarjeta"].includes(qt) || (esAdmin() && ["empleados", "ajustes"].includes(qt))) tab = qt; }
   await cargarBase(); await cargarAjustes();
   if (MON === "USD" && !(await cargarDolar())) MON = "ARS";
   F.empresa = empresaGuardada(misEmpresas());

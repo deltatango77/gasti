@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gasti · Empresa</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;600&family=Sofia+Sans+Condensed:wght@800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="app.css">
+<style>
+.top{display:flex;gap:12px;align-items:end;flex-wrap:wrap;margin-bottom:14px}.top h2{flex:1;font-size:30px}
+.top label{margin:0 0 4px}.top input{min-height:42px;width:auto}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:0}
+.kpi{background:#fff;border-radius:12px;padding:12px 14px;border:1px solid var(--line)}
+.kpi b{display:block;font:800 clamp(19px,2.3vw,26px)/1.15 "Sofia Sans Condensed",sans-serif;word-break:break-word}
+.kpi .s{font-size:12px;color:var(--mut)}
+.kpi.main{background:#111;color:#fff;border-color:#111}.kpi.main .s{color:#ccc}
+a.kpi{text-decoration:none;color:inherit;display:block}a.kpi:hover{border-color:#111}
+.sec{margin-bottom:16px}.sec h3{font:800 20px "Sofia Sans Condensed",sans-serif;margin:0 0 10px}
+.mods{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
+.mod{background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+.mod h4{margin:0 0 6px;font-size:15px}
+.mod a{display:flex;justify-content:space-between;gap:8px;padding:7px 8px;border-radius:8px;text-decoration:none;color:var(--ink);font-size:14px;min-height:36px;align-items:center}
+.mod a:hover{background:var(--card)}.mod a span{color:var(--mut);font-size:12px;text-align:right}
+.mod a span.al{color:#c0260a;font-weight:700}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
+.chip{display:inline-block;font-size:12px;font-weight:600;padding:2px 9px;border-radius:99px;color:#fff;white-space:nowrap}
+.pend li{margin:4px 0}.pend a{color:var(--ink)}
+@media(max-width:860px){.cols{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="bar"><span id="gs"></span><div class="sp"><h1 style="font-size:28px" id="tit">Gasti · Empresa</h1><div style="font-size:13px;opacity:.9">Todo de la empresa en una pantalla</div></div><a href="admin.html" style="color:#fff;font-weight:600;border:1px solid rgba(255,255,255,.6);border-radius:10px;padding:7px 12px;text-decoration:none;font-size:14px;white-space:nowrap">← Central</a><button id="salir" class="hide" type="button">Salir</button></div>
+<div class="wrap" id="main"><p class="mut">Cargando…</p></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script src="empresa.js"></script>
+</body>
+</html>

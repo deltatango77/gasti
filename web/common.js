@@ -310,6 +310,7 @@ function barraEmpresa(visibles, alCambiar) {
   const pinta = () => {
     const v = empresaGuardada(visibles);
     bar.innerHTML = "<b>🏢 Empresa:</b>" + [{ id: "", nombre: "Todas" }, ...visibles].map((e) => { const on = String(e.id) === v, t = e.id ? tonoEmp(e) : "#111"; return `<button type="button" data-emp="${e.id}" aria-pressed="${on}" style="${on ? `background:${t};color:#fff;border-color:${t}` : `border-color:${t};color:${t}`}">${esc(e.nombre)}</button>`; }).join("");
+    if (!/empresa\.html/.test(location.pathname)) { const e = visibles.find((x) => String(x.id) === v); bar.innerHTML += `<a href="empresa.html" style="margin-left:auto;font-weight:700;font-size:14px;color:#111;border:2px solid #111;border-radius:999px;padding:6px 14px;text-decoration:none;min-height:38px;display:inline-flex;align-items:center">📋 ${e ? "Todo de " + esc(e.nombre) : "Todo junto"} en una pantalla</a>`; }
   };
   pinta();
   bar.onclick = (ev) => { const b = ev.target.closest("[data-emp]"); if (!b) return; localStorage.setItem("gasti-empresa", b.dataset.emp); pinta(); alCambiar(b.dataset.emp); };
