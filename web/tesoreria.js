@@ -24,7 +24,8 @@ async function iniciar() {
   const { data: p } = await sb.from("perfiles").select("*").eq("id", ses.user.id).maybeSingle(); yo = p;
   if (!yo || !ROLES_ERP.includes(yo.rol)) { main.innerHTML = '<div class="card"><h2>Sin permiso</h2><p>Tesorería la ven el administrador, los gerentes, la contadora y los niveles Compras, Tesorería y Ventas.</p></div>'; return; }
   const e = await sb.from("empresas").select("*").order("id"); empresas = e.data || [];
-  await cargar(); render();
+  F.empresa = empresaGuardada(misEmpresas()); await cargar(); render();
+  barraEmpresa(misEmpresas(), (v) => { F.empresa = v; render(); });
 }
 async function cargar() {
   const [c, m, x] = await Promise.all([sb.from("cuentas_tes").select("*").order("empresa_id").order("nombre"), sb.from("mov_tes").select("*").order("fecha").order("id").limit(50000), sb.from("extracto_tes").select("*").order("fecha").limit(50000)]);

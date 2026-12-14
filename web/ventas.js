@@ -30,7 +30,8 @@ async function iniciar() {
   const { data: p } = await sb.from("perfiles").select("*").eq("id", ses.user.id).maybeSingle(); yo = p;
   if (!yo || !ROLES_ERP.includes(yo.rol)) { main.innerHTML = '<div class="card"><h2>Sin permiso</h2><p>Ventas lo ven el administrador, los gerentes, la contadora y los niveles Compras, Tesorería y Ventas.</p></div>'; return; }
   const e = await sb.from("empresas").select("*").order("id"); empresas = e.data || [];
-  await cargar(); render();
+  F.empresa = empresaGuardada(misEmpresas()); await cargar(); render();
+  barraEmpresa(misEmpresas(), (v) => { F.empresa = v; render(); });
   if (new URLSearchParams(location.search).get("escaneada")) { history.replaceState(null, "", "ventas.html"); abrirEscaneada(); }
 }
 async function cargar() {

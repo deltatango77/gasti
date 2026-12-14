@@ -297,3 +297,21 @@ async function pasarArchivo(blob, nombre, destino) {
     location.href = destino + (destino.includes("?") ? "&" : "?") + "compartido=1"; return true;
   } catch { toast("No pude pasar el archivo: abrí " + destino.replace(/\.html.*/, "") + " y subilo ahí.", 6000); return false; }
 }
+
+/* ---------- Empresa elegida: se elige una vez arriba y todas las pantallas muestran esa empresa ---------- */
+const EMP_TONO = { cibus: "#1e8e3e", domus: "#1f5fd6", craso: "#e8710a", picta: "#7b3fbf", viatana: "#0f9d9a" };
+const tonoEmp = (e) => { const n = String(e?.nombre || "").toLowerCase(), k = Object.keys(EMP_TONO).find((x) => n.includes(x)); return k ? EMP_TONO[k] : "#444"; };
+function empresaGuardada(visibles) { const v = localStorage.getItem("gasti-empresa") || ""; return visibles.some((e) => String(e.id) === v) ? v : ""; }
+function barraEmpresa(visibles, alCambiar) {
+  if (!visibles || visibles.length < 2) return;
+  if (!document.getElementById("barEmpCss")) { const st = document.createElement("style"); st.id = "barEmpCss"; st.textContent = "#barEmp{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:10px 16px;background:#fff;border-bottom:1px solid #e3e3e3;position:sticky;top:0;z-index:5}#barEmp b{font-size:14px;margin-right:4px}#barEmp button{border:2px solid;border-radius:999px;padding:6px 14px;font:600 14px inherit;font-family:inherit;background:#fff;cursor:pointer;min-height:38px}"; document.head.appendChild(st); }
+  let bar = document.getElementById("barEmp");
+  if (!bar) { bar = document.createElement("div"); bar.id = "barEmp"; bar.setAttribute("role", "toolbar"); bar.setAttribute("aria-label", "Empresa"); (document.querySelector(".bar") || document.body.firstElementChild).after(bar); }
+  const pinta = () => {
+    const v = empresaGuardada(visibles);
+    bar.innerHTML = "<b>🏢 Empresa:</b>" + [{ id: "", nombre: "Todas" }, ...visibles].map((e) => { const on = String(e.id) === v, t = e.id ? tonoEmp(e) : "#111"; return `<button type="button" data-emp="${e.id}" aria-pressed="${on}" style="${on ? `background:${t};color:#fff;border-color:${t}` : `border-color:${t};color:${t}`}">${esc(e.nombre)}</button>`; }).join("");
+  };
+  pinta();
+  bar.onclick = (ev) => { const b = ev.target.closest("[data-emp]"); if (!b) return; localStorage.setItem("gasti-empresa", b.dataset.emp); pinta(); alCambiar(b.dataset.emp); };
+  if (!window.__barEmpSync) { window.__barEmpSync = true; document.addEventListener("change", (ev) => { if (ev.target.id === "qEmp") { localStorage.setItem("gasti-empresa", ev.target.value); pinta(); } }); }
+}

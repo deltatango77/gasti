@@ -27,7 +27,8 @@ async function iniciar() {
   const pc = await sb.from("plan_cuentas").select("*").order("codigo");
   if (pc.error) { main.innerHTML = '<div class="card"><h2>Falta un paso</h2><p>Para usar Contabilidad hay que correr <b>supabase/contabilidad.sql</b> en Supabase.</p></div>'; return; }
   plan = pc.data || [];
-  await cargar(); render();
+  F.empresa = empresaGuardada(misEmpresas()); await cargar(); render();
+  barraEmpresa(misEmpresas(), async (v) => { F.empresa = v; await cargar(); render(); });
 }
 async function cargar() {
   const a = await sb.from("asientos").select("*").eq("empresa_id", Number(F.empresa)).order("fecha").order("numero").limit(50000);

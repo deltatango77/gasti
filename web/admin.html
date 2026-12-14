@@ -105,7 +105,9 @@ async function iniciar() {
   else tab = "gastos";
   await cargarBase(); await cargarAjustes();
   if (MON === "USD" && !(await cargarDolar())) MON = "ARS";
+  F.empresa = empresaGuardada(misEmpresas());
   render();
+  barraEmpresa(misEmpresas(), (v) => { F.empresa = v; render(); });
 }
 async function cargarBase() {
   const [e, p] = await Promise.all([sb.from("empresas").select("*").order("nombre"), sb.from("perfiles").select("*").order("nombre")]);

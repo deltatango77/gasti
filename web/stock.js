@@ -26,7 +26,9 @@ async function iniciar() {
   if (!yo || !ROLES_ERP.includes(yo.rol)) { main.innerHTML = '<div class="card"><h2>Sin permiso</h2><p>Stock lo ven el administrador, los gerentes, la contadora y los niveles Compras, Tesorería y Ventas.</p></div>'; return; }
   const e = await sb.from("empresas").select("*").order("id"); empresas = e.data || [];
   if (!F.empresa && misEmpresas().length > 1) { const c = misEmpresas().find((x) => /craso/i.test(x.nombre)); if (c) F.empresa = String(c.id); }
+  if (localStorage.getItem("gasti-empresa") !== null) F.empresa = empresaGuardada(misEmpresas());
   await cargar(); render();
+  barraEmpresa(misEmpresas(), (v) => { F.empresa = v; F.prod = ""; render(); });
   if (tab !== "viejas") autoViejas().catch(() => localStorage.removeItem("gasti-viejas-lock"));
 }
 async function cargar() {
