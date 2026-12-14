@@ -163,7 +163,7 @@ function vistaFacturas() {
   const abiertas = facts.filter((f) => ["pendiente", "aprobada"].includes(f.estado) && (!F.empresa || String(f.empresa_id) === F.empresa));
   const vencidas = abiertas.filter((f) => f.vencimiento && diasA(f.vencimiento) < 0), semana = abiertas.filter((f) => f.vencimiento && diasA(f.vencimiento) >= 0 && diasA(f.vencimiento) <= 7);
   const l = filtradas();
-  T.innerHTML = `${cargar ? `<div class="hero" style="margin-bottom:12px"><button class="btn pri" id="bCam" type="button">📷 Escanear factura</button><button class="btn" id="bGal" type="button">Subir PDF o foto</button></div><div style="margin-bottom:14px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" id="bMan" type="button">Cargar factura a mano</button><button class="btn sm" id="bRem" type="button">🚚 Subir remito de un proveedor</button></div>` : ""}
+  T.innerHTML = `${cargar ? `<div class="hero" style="margin-bottom:12px"><button class="btn pri" id="bCam" type="button">📷 Escanear factura</button><button class="btn" id="bGal" type="button">Subir PDF o foto</button></div><div style="margin-bottom:14px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" id="bMan" type="button">Cargar factura a mano</button><button class="btn sm" id="bRem" type="button">🚚 Subir remito (de un proveedor o nuestro)</button></div>` : ""}
    <div class="kpis"><div class="kpi main">A pagar<b>${esc(sumaPorMon(abiertas, saldo))}</b></div><div class="kpi">Vencido<b style="color:${vencidas.length ? "#c0260a" : "inherit"}">${esc(sumaPorMon(vencidas, saldo))}</b></div><div class="kpi">Vence en 7 días<b>${esc(sumaPorMon(semana, saldo))}</b></div></div>
    <div class="filt card" style="grid-template-columns:repeat(2,minmax(0,1fr)) auto">
     <div><label for="qEmp">Empresa</label><select id="qEmp"><option value="">Todas</option>${misEmpresas().map((e) => `<option value="${e.id}"${String(e.id) === F.empresa ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div>
@@ -260,8 +260,8 @@ async function nuevaFactura(file) {
     if (error || !data?.datos) throw error || new Error("sin datos");
     const x = data.datos; aviso = x.observaciones || "";
     const nuestra = facturaEsNuestra(x, empresas) || (x.clase === "venta_nuestra" ? facturaEsNuestra({ ...x, emitida_por_grupo: true }, empresas) : null);
+    if (x.clase === "remito") return nuestra ? remitoNuestro(nuestra, x, foto) : remitoEscaneado(x, foto);
     if (nuestra && !(await esCompraIgual(nuestra, x))) return;
-    if (x.clase === "remito") return remitoEscaneado(x, foto);
     if (x.clase === "gasto_personal" && !(await esCompraNoGasto(x, foto))) return;
     const cuit = (x.cuit || "").replace(/\D/g, ""), pr = provs.find((p) => cuit && (p.cuit || "").replace(/\D/g, "") === cuit) || provs.find((p) => x.proveedor && p.nombre.toLowerCase() === x.proveedor.toLowerCase());
     const n = (x.empresa || "").toLowerCase(), em = n && empresas.find((e) => e.nombre.toLowerCase() === n || e.nombre.toLowerCase().includes(n) || n.includes(e.nombre.toLowerCase().split(" ").pop()));
@@ -295,6 +295,17 @@ function esCompraNoGasto(x, img) {
     $("gxP").onclick = () => ok(true);
     $("gxN").onclick = () => { vistaFacturas(); ok(false); };
   });
+}
+// Remito EMITIDO por una de nuestras empresas: es una ENTREGA a un cliente (sale mercadería). Va a Ventas > Remitos de entrega.
+function remitoNuestro(emp, x, img) {
+  $("tab").innerHTML = `<div class="card" style="max-width:640px"><h2 style="font-size:22px">🚚 Remito de entrega de ${esc(emp.nombre)}</h2>
+   <img class="prev" src="${URL.createObjectURL(img)}" alt="Remito" style="max-height:260px">
+   <p>Este remito lo hizo <b>${esc(emp.nombre)}</b>, una de nuestras empresas${x.receptor ? `, para el cliente <b>${esc(x.receptor)}</b>` : ""}. O sea que es una <b>entrega de mercadería a un cliente</b> (sale del stock), no mercadería que recibimos de un proveedor.</p>
+   <p class="mut">Se carga en 💰 Ventas › Remitos de entrega: si ya estaba hecho en Gasti se le adjunta esta copia firmada; si no, se carga con sus productos y baja el stock.</p>
+   <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px"><button class="btn pri" id="rnV" type="button" style="flex:1">🚚 Llevarlo a Remitos de entrega</button><button class="btn" id="rnP" type="button">No, es de un proveedor</button><button class="btn" id="rnN" type="button">Cancelar</button></div></div>`;
+  $("rnV").onclick = () => { guardarRemitoEscaneado(x, emp); pasarArchivo(img, "remito.jpg", "ventas.html?tab=remitos&remito=1"); };
+  $("rnP").onclick = () => remitoEscaneado(x, img);
+  $("rnN").onclick = () => vistaFacturas();
 }
 // Remito de un proveedor: se adjunta a su orden de compra (o se crea una) y la mercadería entra al stock
 function remitoEscaneado(x, img) {

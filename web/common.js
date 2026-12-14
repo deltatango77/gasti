@@ -289,6 +289,12 @@ function guardarVentaEscaneada(x, empresa) {
     cliente: { nombre: x.receptor || "", cuit: x.receptor_cuit || "", condicion_iva: x.receptor_condicion_iva || "" },
     items: (Array.isArray(x.items) ? x.items : []).filter((r) => Number(r.cantidad) > 0 && (r.descripcion || r.codigo)).map((r) => ({ descripcion: r.descripcion || r.codigo, codigo: r.codigo || "", unidad: r.unidad || "", cantidad: r.cantidad, precio_unit: r.precio_unit || "", buscar: true })) }));
 }
+// Pasa los datos leídos de un remito de ENTREGA (emitido por una de nuestras empresas) a Ventas > Remitos de entrega
+function guardarRemitoEscaneado(x, empresa) {
+  sessionStorage.setItem("gasti-remito-escaneado", JSON.stringify({ empresa_id: empresa.id, numero: x.numero || "", fecha: x.fecha || "",
+    cliente: { nombre: x.receptor || "", cuit: x.receptor_cuit || "", condicion_iva: x.receptor_condicion_iva || "" },
+    items: (Array.isArray(x.items) ? x.items : []).filter((r) => Number(r.cantidad) > 0 && (r.descripcion || r.codigo)).map((r) => ({ descripcion: r.descripcion || r.codigo, codigo: r.codigo || "", unidad: r.unidad || "", cantidad: r.cantidad, buscar: true })) }));
+}
 // Lleva una foto o PDF a otra pantalla de Gasti (la recibe con tomarCompartido)
 async function pasarArchivo(blob, nombre, destino) {
   try {

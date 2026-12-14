@@ -33,6 +33,7 @@ async function iniciar() {
   F.empresa = empresaGuardada(misEmpresas()); await cargar(); render();
   barraEmpresa(misEmpresas(), (v) => { F.empresa = v; render(); });
   if (new URLSearchParams(location.search).get("escaneada")) { history.replaceState(null, "", "ventas.html"); abrirEscaneada(); }
+  if (new URLSearchParams(location.search).get("remito")) { const f = await tomarCompartido(); history.replaceState(null, "", "ventas.html?tab=remitos"); tab = "remitos"; render(); abrirRemitoEscaneado(f ? await gxImagenJpeg(f, f.name) : null); }
 }
 async function cargar() {
   const [c, f, k] = await Promise.all([sb.from("clientes").select("*").order("nombre"), sb.from("facturas_venta").select("*").order("fecha", { ascending: false }).limit(10000), sb.from("cobranzas").select("*").order("fecha", { ascending: false }).limit(20000)]);
@@ -457,20 +458,22 @@ async function imprimirRem(r) {
 function vistaRemitos() {
   const T = $("tab"), emps = misEmpresas().filter((e) => puedeCargar(e.id));
   const l = remitos.filter((r) => misEmpresas().some((e) => e.id === r.empresa_id));
-  T.innerHTML = `${emps.length ? '<div style="margin-bottom:12px"><button class="btn pri" id="rNuevo" type="button">🚚 Nuevo remito de entrega</button></div>' : ""}
+  T.innerHTML = `${emps.length ? '<div style="margin-bottom:12px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn pri" id="rNuevo" type="button">🚚 Nuevo remito de entrega</button><label class="btn" for="rFoto" style="cursor:pointer">📷 Subir remito (foto o PDF)</label><input id="rFoto" type="file" accept="image/*,application/pdf" class="hide"></div>' : ""}
    <p class="mut">Al emitir un remito, la mercadería sale del stock. Si después hacés la factura de esa venta y la vinculás al remito, no se descuenta dos veces.</p>
    <input id="rBus" placeholder="Buscar por cliente o número" aria-label="Buscar remito" style="margin:8px 0">
    ${l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Remito</th><th>Cliente</th><th>Empresa</th><th>Factura</th><th>Estado</th><th></th></tr></thead><tbody id="rT">
    ${l.map((r) => { const f = r.factura_id ? fvs.find((x) => x.id === r.factura_id) : null, pc = puedeCargar(r.empresa_id);
-     return `<tr data-r="${r.id}" data-n="${esc((nroRem(r) + " " + (cli(r.cliente_id).nombre || "")).toLowerCase())}"${r.estado === "anulado" ? ' style="opacity:.55"' : ""}><td><b>${esc(nroRem(r))}</b><div class="mut">${esc(fechaLinda(r.fecha))}</div></td><td>${esc(cli(r.cliente_id).nombre || "")}</td><td>${esc(nomEmp(r.empresa_id))}</td><td>${f ? esc(f.tipo + " " + nroFact(f)) : '<span class="mut">Sin facturar</span>'}</td>
+     return `<tr data-r="${r.id}" data-n="${esc((nroRem(r) + " " + (cli(r.cliente_id).nombre || "")).toLowerCase())}"${r.estado === "anulado" ? ' style="opacity:.55"' : ""}><td><b>${esc(nroRem(r))}</b><div class="mut">${esc(fechaLinda(r.fecha))}${r.nro_papel ? " · papel Nº " + esc(r.nro_papel) : ""}${r.firmado_path ? " · ✍️ firmado" : ""}</div></td><td>${esc(cli(r.cliente_id).nombre || "")}</td><td>${esc(nomEmp(r.empresa_id))}</td><td>${f ? esc(f.tipo + " " + nroFact(f)) : '<span class="mut">Sin facturar</span>'}</td>
       <td>${r.estado === "anulado" ? '<span class="badge b-rechazado">Anulado</span>' : '<span class="badge b-aprobado">Entregado</span>'}</td>
-      <td class="wide"><div class="acc"><button class="btn sm" data-imp type="button">📄 Imprimir</button>${pc && r.estado !== "anulado" ? '<button class="btn sm" data-anu type="button">Anular</button>' : ""}</div></td></tr>`; }).join("")}</tbody></table></div>` : '<p class="mut">Todavía no hay remitos de entrega.</p>'}
+      <td class="wide"><div class="acc">${r.firmado_path ? '<button class="btn sm" data-firm type="button">✍️ Ver copia firmada</button>' : ""}<button class="btn sm" data-imp type="button">📄 Imprimir</button>${pc && r.estado !== "anulado" ? '<button class="btn sm" data-anu type="button">Anular</button>' : ""}</div></td></tr>`; }).join("")}</tbody></table></div>` : '<p class="mut">Todavía no hay remitos de entrega.</p>'}
    <div id="rForm"></div>`;
   $("rBus").oninput = () => { const q = $("rBus").value.trim().toLowerCase(); T.querySelectorAll("#rT tr").forEach((tr) => tr.classList.toggle("hide", !!q && !tr.dataset.n.includes(q))); };
   if ($("rNuevo")) $("rNuevo").onclick = () => formRemito();
+  if ($("rFoto")) $("rFoto").onchange = (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) subirRemitoFoto(f); };
   T.querySelector("#rT")?.addEventListener("click", async (e) => {
     const tr = e.target.closest("tr[data-r]"); if (!tr) return; const r = remitos.find((x) => x.id === tr.dataset.r);
     if (e.target.closest("[data-imp]")) return imprimirRem(r);
+    if (e.target.closest("[data-firm]")) { const { data, error } = await sb.storage.from("tickets").createSignedUrl(r.firmado_path, 600); return error ? toast("No se pudo abrir la copia firmada.") : zoom(data.signedUrl); }
     const b = e.target.closest("[data-anu]"); if (!b) return;
     if (b.dataset.ok !== "1") { b.dataset.ok = "1"; b.textContent = "¿Anular? La mercadería vuelve al stock"; return; }
     const { error } = await sb.from("remitos_venta").update({ estado: "anulado" }).eq("id", r.id);
@@ -478,19 +481,69 @@ function vistaRemitos() {
     toast("Remito anulado. La mercadería volvió al stock."); await cargar(); vistaRemitos();
   });
 }
-function formRemito() {
+// Foto o PDF de un remito subido en Ventas: si es nuestro va a Remitos de entrega; si lo hizo un proveedor es mercadería que RECIBIMOS (va a Proveedores)
+async function subirRemitoFoto(f) {
+  toast("Gasti está leyendo el remito…", 4000);
+  let jpg, x;
+  try { jpg = await gxImagenJpeg(f, f.name); x = await gxLeerFactura(jpg, empresas); } catch { toast("No pude leer el remito: cargalo a mano.", 5000); return formRemito(); }
+  const nu = facturaEsNuestra(x, empresas) || (x.emitida_por_grupo ? facturaEsNuestra({ ...x, emitida_por_grupo: true }, empresas) : null);
+  if (nu) { guardarRemitoEscaneado(x, nu); return abrirRemitoEscaneado(jpg); }
+  const ov = document.createElement("div"); ov.className = "prevx";
+  ov.innerHTML = `<div class="prevbox" style="max-width:560px"><h2 style="font-size:22px;margin-top:0">🚚 Este remito es de un proveedor</h2>
+   <p>Lo hizo <b>${esc(x.proveedor || "otra empresa")}</b>${x.cuit ? " (CUIT " + esc(x.cuit) + ")" : ""}, no una de nuestras empresas: es <b>mercadería que recibimos</b>. Se carga en 🏭 Proveedores (se adjunta a la orden de compra y entra al stock).</p>
+   <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn pri" data-p type="button">🏭 Llevarlo a Proveedores</button><button class="btn" data-n type="button">No, es nuestro</button><button class="btn" data-c type="button">Cancelar</button></div></div>`;
+  document.body.appendChild(ov);
+  ov.onclick = (e) => {
+    if (e.target.closest("[data-p]")) return pasarArchivo(jpg, "remito.jpg", "proveedores.html");
+    if (e.target.closest("[data-n]")) { ov.remove(); const em = misEmpresas().find((m) => puedeCargar(m.id) && String(m.id) === F.empresa) || misEmpresas().find((m) => puedeCargar(m.id)); guardarRemitoEscaneado({ ...x, receptor: x.receptor || x.proveedor, receptor_cuit: x.receptor_cuit }, em); return abrirRemitoEscaneado(jpg); }
+    if (e.target.closest("[data-c]") || e.target === ov) ov.remove();
+  };
+}
+// Remito de entrega escaneado: si ya existe en Gasti se le adjunta la copia firmada; si no, se carga (baja stock)
+function abrirRemitoEscaneado(jpg) {
+  let d; try { d = JSON.parse(sessionStorage.getItem("gasti-remito-escaneado") || "null"); } catch {} sessionStorage.removeItem("gasti-remito-escaneado");
+  if (!d) return;
+  const cuit = soloDig(d.cliente?.cuit), c = (cuit && clis.find((k) => soloDig(k.cuit) === cuit)) || clis.find((k) => d.cliente?.nombre && k.nombre.toLowerCase() === d.cliente.nombre.toLowerCase());
+  const nro = soloDig(String(d.numero || "").split("-").pop());
+  const ya = remitos.filter((r) => r.empresa_id === d.empresa_id && r.estado === "emitido" && !r.firmado_path && ((nro && (Number(nro) === r.numero || soloDig(r.nro_papel) === nro)) || (c && r.cliente_id === c.id && (!d.fecha || r.fecha === d.fecha))));
+  const nuevo = () => formRemito({ ...d, cliente_id: c?.id || null, jpg });
+  if (!ya.length) return nuevo();
+  const ov = document.createElement("div"); ov.className = "prevx";
+  ov.innerHTML = `<div class="prevbox" style="max-width:600px"><h2 style="font-size:22px;margin-top:0">¿Es la copia firmada de un remito que ya está en Gasti?</h2>
+   ${jpg ? `<img src="${URL.createObjectURL(jpg)}" alt="Remito" style="max-height:220px;object-fit:contain;border-radius:8px;border:1px solid var(--line)">` : ""}
+   <div style="display:flex;flex-direction:column;gap:8px">${ya.map((r) => `<button class="btn" data-r="${r.id}" type="button" style="justify-content:flex-start">✍️ Sí, es ${esc(nroRem(r))} · ${esc(cli(r.cliente_id).nombre || "")} · ${esc(fechaLinda(r.fecha))}</button>`).join("")}
+   <button class="btn pri" data-nuevo type="button">No, es un remito nuevo: cargarlo (baja el stock)</button><button class="btn" data-c type="button">Cancelar</button></div></div>`;
+  document.body.appendChild(ov);
+  ov.onclick = async (e) => {
+    if (e.target.closest("[data-nuevo]")) { ov.remove(); return nuevo(); }
+    if (e.target.closest("[data-c]") || e.target === ov) return ov.remove();
+    const b = e.target.closest("[data-r]"); if (!b) return; b.disabled = true;
+    const ok = await adjuntarFirmado(b.dataset.r, jpg, d.numero); ov.remove();
+    toast(ok ? "✍️ Copia firmada adjuntada al remito." : "No se pudo adjuntar la copia firmada (¿falta correr remitos-firmados.sql?).", 5000); await cargar(); vistaRemitos();
+  };
+}
+async function adjuntarFirmado(id, jpg, nroPapel) {
+  if (!jpg) return false;
+  const path = ses.user.id + "/remito-firmado-" + crypto.randomUUID() + ".jpg";
+  const up = await sb.storage.from("tickets").upload(path, jpg, { contentType: "image/jpeg" }); if (up.error) return false;
+  const { error } = await sb.from("remitos_venta").update({ firmado_path: path, ...(nroPapel ? { nro_papel: String(nroPapel) } : {}) }).eq("id", id);
+  return !error;
+}
+function formRemito(pre = null) {
   const emps = misEmpresas().filter((e) => puedeCargar(e.id)), B = $("rForm");
   B.innerHTML = `<div class="card" style="max-width:760px;margin-top:16px"><h2 style="font-size:22px">Nuevo remito de entrega</h2>
    <div class="grid2"><div><label for="rEmp">Empresa que entrega</label><select id="rEmp">${emps.map((e) => `<option value="${e.id}">${esc(e.nombre)}</option>`).join("")}</select></div>
-   <div><label for="rCli">Cliente</label><select id="rCli"><option value="">Elegí…</option>${clis.filter((c) => c.activo !== false).map((c) => `<option value="${c.id}">${esc(c.nombre)}${c.cuit ? " · " + esc(c.cuit) : ""}</option>`).join("")}</select></div>
-   <div><label for="rFecha">Fecha</label><input id="rFecha" type="date" value="${esc(hoy())}"></div><div><label for="rFac">Factura (opcional)</label><select id="rFac"><option value="">Todavía sin factura</option></select></div>
+   <div><label for="rCli">Cliente</label><select id="rCli"><option value="">Elegí…</option>${pre && !pre.cliente_id && pre.cliente?.nombre ? `<option value="nuevo" selected>➕ Nuevo cliente: ${esc(pre.cliente.nombre)}${pre.cliente.cuit ? " · " + esc(pre.cliente.cuit) : ""}</option>` : ""}${clis.filter((c) => c.activo !== false).map((c) => `<option value="${c.id}"${pre && pre.cliente_id === c.id ? " selected" : ""}>${esc(c.nombre)}${c.cuit ? " · " + esc(c.cuit) : ""}</option>`).join("")}</select></div>
+   <div><label for="rFecha">Fecha</label><input id="rFecha" type="date" value="${esc(pre?.fecha || hoy())}"></div><div><label for="rFac">Factura (opcional)</label><select id="rFac"><option value="">Todavía sin factura</option></select></div>
    <div><label for="rDir">Lugar de entrega</label><input id="rDir" placeholder="Dirección"></div><div><label for="rTra">Transporte</label><input id="rTra" placeholder="Ej: camioneta propia, Andreani…"></div></div>
-   <label for="rNota">Observaciones</label><input id="rNota">
+   <label for="rNota">Observaciones</label><input id="rNota" value="${esc(pre?.numero ? "Remito en papel Nº " + pre.numero : "")}">
+   ${pre?.jpg ? `<p class="mut">📷 La foto del remito queda guardada como copia firmada.</p>` : ""}
    <div id="rItems"></div>
    ${clis.length ? "" : '<p class="mut">Primero cargá el cliente en la pestaña Clientes.</p>'}
-   <div style="display:flex;gap:8px;margin-top:16px"><button class="btn pri" id="rOk" type="button" style="flex:1">Emitir remito (baja el stock)</button><button class="btn" id="rNo" type="button">Cancelar</button></div><p class="err" id="rErr"></p></div>`;
+   <div style="display:flex;gap:8px;margin-top:16px"><button class="btn pri" id="rOk" type="button" style="flex:1">${pre ? "Cargar remito (baja el stock)" : "Emitir remito (baja el stock)"}</button><button class="btn" id="rNo" type="button">Cancelar</button></div><p class="err" id="rErr"></p></div>`;
   B.scrollIntoView({ behavior: "smooth" });
-  const det = detalleItems($("rItems"), { productos, empresa: () => $("rEmp").value, items: [{ producto_id: "", cantidad: 1, precio_unit: "" }], soloProductos: true });
+  if (pre?.empresa_id && emps.some((e) => e.id === pre.empresa_id)) $("rEmp").value = String(pre.empresa_id);
+  const det = detalleItems($("rItems"), { productos, empresa: () => $("rEmp").value, items: pre?.items?.length ? pre.items.map((i) => ({ ...i, precio_unit: "" })) : [{ producto_id: "", cantidad: 1, precio_unit: "" }], soloProductos: true });
   const facOpts = () => { const emp = Number($("rEmp").value), c = Number($("rCli").value), ocup = new Set(remitos.filter((r) => r.estado === "emitido" && r.factura_id).map((r) => r.factura_id));
     $("rFac").innerHTML = '<option value="">Todavía sin factura</option>' + fvs.filter((f) => f.empresa_id === emp && f.cliente_id === c && f.estado === "emitida" && !esNC(f) && !ocup.has(f.id)).map((f) => `<option value="${f.id}">${esc(f.tipo + " " + nroFact(f))} · ${esc(fechaLinda(f.fecha))}</option>`).join(""); };
   $("rEmp").onchange = () => { det.refrescar(); facOpts(); };
@@ -499,13 +552,15 @@ function formRemito() {
   $("rOk").onclick = async () => {
     const err = (t) => { $("rErr").textContent = t; $("rOk").disabled = false; };
     if (!$("rCli").value) return err("Elegí el cliente.");
+    if ($("rCli").value === "nuevo") { const n = await sb.from("clientes").insert({ nombre: pre.cliente.nombre, cuit: pre.cliente.cuit || null, condicion_iva: pre.cliente.condicion_iva || null }).select().single(); if (n.error) return err("No se pudo crear el cliente: " + n.error.message); clis.push(n.data); const o = document.createElement("option"); o.value = n.data.id; o.selected = true; $("rCli").appendChild(o); }
     const it = det.leer(); if (it.error) return err(it.error); if (!it.items.length) return err("Agregá al menos un producto.");
     $("rOk").disabled = true;
     const { data: r, error } = await sb.from("remitos_venta").insert({ empresa_id: Number($("rEmp").value), cliente_id: Number($("rCli").value), fecha: $("rFecha").value || hoy(), factura_id: $("rFac").value || null, direccion: $("rDir").value.trim() || null, transporte: $("rTra").value.trim() || null, nota: $("rNota").value.trim() || null }).select().single();
     if (error) return err("No se pudo emitir: " + error.message.replace(/^.*?: /, ""));
     const e2 = await guardarItems("remito_venta_id", r.id, it.items);
     if (e2) { await sb.from("remitos_venta").delete().eq("id", r.id); return err("No se pudo emitir: " + e2.message.replace(/^.*?: /, "")); }
-    toast(`Remito ${nroRem(r)} emitido. La mercadería salió del stock.`, 4000); await cargar(); vistaRemitos(); imprimirRem(r);
+    if (pre?.jpg) await adjuntarFirmado(r.id, pre.jpg, pre.numero);
+    toast(`Remito ${nroRem(r)} cargado. La mercadería salió del stock.`, 4000); await cargar(); vistaRemitos(); if (!pre?.jpg) imprimirRem(r);
   };
 }
 
