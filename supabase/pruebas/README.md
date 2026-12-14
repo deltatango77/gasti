@@ -29,4 +29,5 @@ $P -f supabase/pruebas/normales6.sql 2>&1 | grep -E "OK|FALLA"   # roles que sí
 $P -f supabase/pruebas/normales7.sql 2>&1 | grep -E "OK|FALLA"   # detalle de productos que sí tiene que funcionar
 $P -f supabase/pruebas/normales8.sql 2>&1 | grep -E "OK|FALLA"   # stock automático al comprar (remito y factura)
 $P -f supabase/pruebas/normales9.sql 2>&1 | grep -E "OK|FALLA"   # remitos de entrega bajan stock sin duplicar con la factura
+$P -f supabase/pruebas/normales10.sql 2>&1 | grep -E "OK|FALLA"  # facturas viejas (pagadas) pasan al stock una sola vez
 ```

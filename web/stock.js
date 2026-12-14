@@ -37,9 +37,9 @@ async function cargar() {
 }
 function render() {
   const b = (t, n) => `<button data-t="${t}" class="${tab === t ? "on" : ""}">${n}</button>`;
-  main.innerHTML = `<div class="tabs">${b("productos", "Productos y stock")}${b("movs", "Movimientos")}${b("remitos", "🚚 Ingresar remitos")}${b("inventario", "📋 Inventario")}${b("reporte", "📊 Unidades del período")}</div><div id="tab"></div>`;
+  main.innerHTML = `<div class="tabs">${b("productos", "Productos y stock")}${b("movs", "Movimientos")}${b("remitos", "🚚 Ingresar remitos")}${b("inventario", "📋 Inventario")}${b("reporte", "📊 Unidades del período")}${b("viejas", "📥 Facturas ya cargadas")}</div><div id="tab"></div>`;
   main.querySelector(".tabs").onclick = (e) => { const t = e.target.dataset.t; if (t) { tab = t; render(); } };
-  ({ productos: vistaProductos, movs: vistaMovs, remitos: vistaRemitos, inventario: vistaInventario, reporte: vistaReporte }[tab] || vistaProductos)();
+  ({ productos: vistaProductos, movs: vistaMovs, remitos: vistaRemitos, inventario: vistaInventario, reporte: vistaReporte, viejas: vistaViejas }[tab] || vistaProductos)();
 }
 const selEmp = (todas = true) => `<div><label for="qEmp">Empresa</label><select id="qEmp">${todas ? '<option value="">Todas</option>' : ""}${misEmpresas().map((e) => `<option value="${e.id}"${String(e.id) === F.empresa ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div>`;
 const onEmp = (fn) => { $("qEmp").onchange = () => { F.empresa = $("qEmp").value; F.prod = ""; fn(); }; };
@@ -230,4 +230,59 @@ function vistaReporte() {
 $("salir").onclick = async () => { await sb.auth.signOut(); location.reload(); };
 alCambiarSesion(() => { if (!ses) iniciar(); });
 iniciar().catch(() => {});
+
+/* ------------------------------ FACTURAS YA CARGADAS → STOCK ------------------------------ */
+// Las facturas de proveedores cargadas antes del stock automático no tienen el detalle de productos.
+// Gasti vuelve a leer la foto de cada una, saca los productos y los pasa al stock (crea los productos que no existan).
+let fviejas = null;
+const vjJpeg = (src) => { const k = Math.min(1, 2000 / Math.max(src.width, src.height)), c = document.createElement("canvas"); c.width = Math.round(src.width * k); c.height = Math.round(src.height * k); const x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height); x.drawImage(src, 0, 0, c.width, c.height); return new Promise((r) => c.toBlob(r, "image/jpeg", 0.85)); };
+const vjImg = (b) => new Promise((ok, ko) => { const i = new Image(); i.onload = () => ok(i); i.onerror = ko; i.src = URL.createObjectURL(b); });
+const vjB64 = (b) => new Promise((r) => { const f = new FileReader(); f.onload = () => r(String(f.result).split(",")[1]); f.readAsDataURL(b); });
+let vjPdf = null;
+async function vjPdfPagina(b) {
+  if (!vjPdf) { const u = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/"; await new Promise((ok, ko) => { const s = document.createElement("script"); s.src = u + "pdf.min.js"; s.onload = ok; s.onerror = ko; document.head.appendChild(s); }); vjPdf = window.pdfjsLib; vjPdf.GlobalWorkerOptions.workerSrc = u + "pdf.worker.min.js"; }
+  const doc = await vjPdf.getDocument({ data: new Uint8Array(await b.arrayBuffer()), isEvalSupported: false }).promise;
+  const pg = await doc.getPage(1), v = pg.getViewport({ scale: 2.2 }), c = document.createElement("canvas"); c.width = v.width; c.height = v.height;
+  const x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height); await pg.render({ canvasContext: x, viewport: v }).promise; return c;
+}
+const sinProductos = () => { try { return JSON.parse(localStorage.getItem("gasti-fact-sin-prod") || "[]"); } catch { return []; } };
+async function cargarViejas() {
+  const [f, i] = await Promise.all([sb.from("facturas_prov").select("id,proveedor_id,empresa_id,tipo,numero,fecha,estado,foto_path,oc_id").neq("estado", "rechazada").order("fecha").limit(5000), sb.from("factura_items").select("factura_prov_id").not("factura_prov_id", "is", null).limit(100000)]);
+  if (f.error || i.error) return null;
+  const con = new Set((i.data || []).map((x) => x.factura_prov_id)), ocConStock = new Set(movs.filter((m) => m.oc_id).map((m) => m.oc_id)), sp = sinProductos();
+  return (f.data || []).filter((x) => !con.has(x.id) && !(x.oc_id && ocConStock.has(x.oc_id)) && !sp.includes(x.id) && misEmpresas().some((e) => e.id === x.empresa_id) && puedeCargar(x.empresa_id));
+}
+async function vistaViejas() {
+  const T = $("tab"); T.innerHTML = '<div class="leyendo"><span class="spin"></span>Buscando facturas…</div>';
+  fviejas = await cargarViejas();
+  if (!fviejas) { T.innerHTML = '<p class="mut">No pude leer las facturas.</p>'; return; }
+  const conFoto = fviejas.filter((f) => f.foto_path), sinFoto = fviejas.filter((f) => !f.foto_path);
+  const fila = (f) => `<tr data-f="${esc(f.id)}"><td>${esc(fechaLinda(f.fecha))}</td><td>${esc(provs.find((p) => p.id === f.proveedor_id)?.nombre || "")}</td><td>${esc((f.tipo || "") + " " + (f.numero || ""))}</td><td>${esc(nomEmp(f.empresa_id))}</td><td class="vjE">${f.foto_path ? '<span class="mut">Pendiente</span>' : '<span class="mut">Sin foto</span>'}</td></tr>`;
+  T.innerHTML = `<div class="card" style="margin-bottom:12px"><h2 style="font-size:20px;margin-top:0">Pasar al stock las facturas ya cargadas</h2>
+   <p>Desde ahora cada factura escaneada entra sola al stock. Las que se cargaron antes no tenían el detalle de productos: Gasti vuelve a leer la foto de cada una, saca los productos y cantidades, y las suma al stock con la fecha de la factura. Los productos que no existan se crean solos.</p>
+   ${conFoto.length ? `<button class="btn pri" id="vjTodo" type="button">📥 Pasar al stock ${conFoto.length === 1 ? "la factura" : "las " + conFoto.length + " facturas"}</button> <span class="mut" id="vjProg"></span>` : '<p class="mut" style="margin:0">✅ No quedan facturas con foto para pasar al stock.</p>'}
+   ${sinFoto.length ? `<p class="mut" style="margin-bottom:0">${sinFoto.length} sin foto: a esas cargales el detalle a mano en 🏭 Proveedores (editar la factura).</p>` : ""}</div>
+   ${fviejas.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Fecha</th><th>Proveedor</th><th>Factura</th><th>Empresa</th><th>Resultado</th></tr></thead><tbody>${fviejas.map(fila).join("")}</tbody></table></div>` : ""}`;
+  if ($("vjTodo")) $("vjTodo").onclick = async () => {
+    const b = $("vjTodo"); b.disabled = true; let ok = 0, n = 0, uds = 0;
+    for (const f of conFoto) {
+      n++; $("vjProg").textContent = `Leyendo ${n} de ${conFoto.length}…`;
+      const celda = T.querySelector(`tr[data-f="${f.id}"] .vjE`), pon = (t) => { if (celda) celda.innerHTML = t; };
+      try {
+        const d = await sb.storage.from("tickets").download(f.foto_path); if (d.error) throw new Error("no encontré la foto");
+        const blob = d.data, esPdf = /pdf/i.test(blob.type) || /\.pdf$/i.test(f.foto_path);
+        const jpg = await vjJpeg(esPdf ? await vjPdfPagina(blob) : await vjImg(blob));
+        const r = await sb.functions.invoke("leer-ticket", { body: { modo: "factura", imagen: await vjB64(jpg), tipo: "image/jpeg", empresas: empresas.map((e) => e.nombre) } });
+        if (r.error || !r.data?.datos) throw new Error("no se pudo leer");
+        const items = (Array.isArray(r.data.datos.items) ? r.data.datos.items : []).filter((x) => Number(x.cantidad) > 0 && (x.descripcion || x.codigo))
+          .map((x) => ({ factura_prov_id: f.id, producto_id: null, descripcion: String(x.descripcion || x.codigo).trim().slice(0, 200), codigo: x.codigo || null, unidad: x.unidad || null, cantidad: Number(x.cantidad), precio_unit: Number(x.precio_unit) || 0, nuevo: true }));
+        if (!items.length) { localStorage.setItem("gasti-fact-sin-prod", JSON.stringify([...sinProductos(), f.id])); pon('<span class="mut">Sin productos (servicio)</span>'); continue; }
+        const { error } = await sb.from("factura_items").insert(items); if (error) throw new Error(error.message.replace(/^.*?: /, ""));
+        ok++; uds += items.reduce((t, x) => t + x.cantidad, 0); pon(`<span class="badge b-aprobado">✓ ${items.length} producto${items.length === 1 ? "" : "s"}</span>`);
+      } catch (e) { pon(`<span class="badge b-rechazado">No se pudo</span> <span class="mut">${esc(e.message || "")}</span>`); }
+    }
+    $("vjProg").textContent = `Listo: ${ok} de ${conFoto.length} facturas pasadas al stock (${dec(uds)} unidades).`;
+    await cargar();
+  };
+}
 }

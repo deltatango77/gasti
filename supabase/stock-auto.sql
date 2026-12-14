@@ -138,13 +138,20 @@ begin
         raise exception 'La factura ya tiene CAE: no se puede cambiar su detalle.';
       end if;
       if old.remito_venta_id is not null then raise exception 'El detalle de un remito emitido no se cambia: anulalo y hacé uno nuevo.'; end if;
+      if old.factura_prov_id is not null and old.creado < now() and exists (select 1 from public.facturas_prov where id = old.factura_prov_id and estado = 'pagada') then
+        raise exception 'La factura ya está pagada: no se puede cambiar su detalle.';
+      end if;
     end if;
     return old;
   end if;
   if new.factura_prov_id is not null then
     select empresa_id, estado into emp, est from public.facturas_prov where id = new.factura_prov_id;
     if emp is null then raise exception 'No existe la factura.'; end if;
-    if est = 'pagada' and auth.uid() is not null then raise exception 'La factura ya está pagada: no se puede cambiar su detalle.'; end if;
+    new.creado := now();
+    -- Factura ya pagada: se le puede cargar el detalle una sola vez (facturas viejas, para pasarlas al stock); después ya no se cambia
+    if est = 'pagada' and auth.uid() is not null and exists (select 1 from public.factura_items x where x.factura_prov_id = new.factura_prov_id and x.creado < now()) then
+      raise exception 'La factura ya está pagada: no se puede cambiar su detalle.';
+    end if;
   elsif new.factura_venta_id is not null then
     select empresa_id, estado, f.cae into emp, est, vcae from public.facturas_venta f where id = new.factura_venta_id;
     if emp is null then raise exception 'No existe la factura.'; end if;
