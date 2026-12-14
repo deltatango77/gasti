@@ -33,6 +33,7 @@ async function iniciar() {
   F.empresa = empresaGuardada(misEmpresas()); await cargar(); render();
   barraEmpresa(misEmpresas(), (v) => { F.empresa = v; render(); });
   if (new URLSearchParams(location.search).get("escaneada")) { history.replaceState(null, "", "ventas.html"); abrirEscaneada(); }
+  if (new URLSearchParams(location.search).has("compartido") && !new URLSearchParams(location.search).get("remito")) { const f = await tomarCompartido(); if (f) { tab = "facturas"; render(); escanearVenta(f); } }
   if (new URLSearchParams(location.search).get("remito")) { const f = await tomarCompartido(); history.replaceState(null, "", "ventas.html?tab=remitos"); tab = "remitos"; render(); abrirRemitoEscaneado(f ? await gxImagenJpeg(f, f.name) : null); }
 }
 async function cargar() {

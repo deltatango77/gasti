@@ -187,6 +187,8 @@ async function nuevaFoto(f, esGasto = false) {
     const { data, error } = await sb.functions.invoke("leer-ticket", { body: { imagen: await aBase64(foto), tipo: "image/jpeg", empresas: misEmp().map((x) => x.nombre) } });
     if (error || !data?.datos) throw error || new Error("sin datos");
     datos = conEmpresa(data.datos);
+    const nuestra = (() => { const c = soloDig(data.datos.cuit); return (c && empresas.find((e) => soloDig(e.cuit) === c)) || empresaPorNombre(data.datos.comercio, empresas); })();
+    if (!editando && nuestra && !esGasto) return esVentaNuestra(nuestra, datos, foto);
     if (!esGasto && !editando && ["factura_proveedor", "remito"].includes(data.datos.clase) && !(await esGastoIgual(data.datos.clase, datos, foto))) return;
     if (!datos.es_comprobante) aviso = "Esto no parece un comprobante. Revisá la foto o completá los datos a mano.";
     else if (!datos.legible || datos.observaciones) aviso = datos.observaciones || "Algunos datos no se leyeron bien. Revisalos antes de guardar.";
@@ -197,6 +199,15 @@ async function nuevaFoto(f, esGasto = false) {
   }
   if (editando) { const base = { ...editando }; for (const k of ["fecha", "comercio", "cuit", "tipo_comprobante", "nro_comprobante", "iva", "categoria", "monto", "moneda", "empresa_id"]) if (datos[k]) base[k] = datos[k]; datos = base; }
   formulario(datos, aviso, url);
+}
+// La factura la emitió una de nuestras empresas: es una VENTA, nunca un gasto
+function esVentaNuestra(emp, d, img) {
+  const ventas = ["admin", "gerente", "ventas"].includes(perfil.rol);
+  main.innerHTML = `<div class="hola">${GASTI_SVG}<div class="globo">Ojo: esta factura la hizo <b>${esc(emp.nombre)}</b>, una de nuestras empresas. Es una <b>venta</b>, no un gasto para rendir.</div></div>
+   <p class="mut">${ventas ? "Las ventas van en 💰 Ventas: suman a cobrar y descuentan el stock." : "Las facturas que hacen nuestras empresas las carga Ventas, no se rinden como gasto."}</p>
+   <div class="hero">${ventas ? '<button class="btn pri" id="vnV" type="button">💰 Llevarla a Ventas</button>' : ""}<button class="btn${ventas ? "" : " pri"}" id="vnN" type="button">Volver</button></div>`;
+  if ($("vnV")) $("vnV").onclick = () => pasarArchivo(img, "factura.jpg", "ventas.html");
+  $("vnN").onclick = () => inicio();
 }
 // Gasti cree que no es un gasto para rendir sino una factura de proveedor o un remito
 function esGastoIgual(clase, d, img) {
