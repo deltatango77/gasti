@@ -7,8 +7,8 @@ const F = { empresa: "", desde: hoy().slice(0, 5) + "01-01", hasta: hoy() };
 const nomEmp = (id) => empresas.find((e) => e.id === Number(id))?.nombre || "";
 const cuenta = (id) => plan.find((c) => c.id === Number(id)) || {};
 const esAdmin = () => yo?.rol === "admin";
-const puedeCargar = (emp) => esAdmin() || (yo?.rol === "gerente" && (yo.empresas_ver || []).includes(Number(emp)));
-const misEmpresas = () => (yo?.rol === "gerente" || yo?.rol === "contadora") && (yo.empresas_ver || []).length ? empresas.filter((e) => yo.empresas_ver.includes(e.id)) : empresas;
+const puedeCargar = (emp) => puedeArea(yo, emp, "contable");
+const misEmpresas = () => empresasVisibles(yo, empresas);
 const numero = (v) => { let t = String(v || "").trim().replace(/[^\d.,]/g, ""); if (t.includes(",")) t = t.replace(/\./g, "").replace(",", "."); else if (/^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, ""); return Number(t) || 0; };
 const $$ = (v) => fmt(v, "ARS");
 const ORIG = { manual: "Manual", venta: "Venta", cobranza: "Cobranza", compra: "Compra", pago: "Pago", gasto: "Gasto", tesoreria: "Tesorería" };
@@ -143,7 +143,7 @@ function vistaBalance() {
 
 /* ------------------------------ PLAN DE CUENTAS ------------------------------ */
 function vistaPlan() {
-  const T = $("tab"), ad = esAdmin();
+  const T = $("tab"), ad = esAdmin() || yo.rol === "contadora";
   T.innerHTML = `<div class="scroll"><table class="cc"><thead><tr><th>Código</th><th>Cuenta</th><th>Tipo</th><th>Imputable</th><th></th></tr></thead><tbody id="pT">
    ${plan.map((c) => `<tr data-c="${c.id}"${c.activa ? "" : ' style="opacity:.5"'}><td>${c.imputable ? esc(c.codigo) : `<b>${esc(c.codigo)}</b>`}</td><td>${c.imputable ? esc(c.nombre) : `<b>${esc(c.nombre)}</b>`}</td><td>${esc(TIPOS[c.tipo])}</td><td>${c.imputable ? "Sí" : "—"}</td><td>${ad && c.imputable ? `<button class="btn sm" data-act type="button">${c.activa ? "Desactivar" : "Activar"}</button>` : ""}</td></tr>`).join("")}</tbody></table></div>
    ${ad ? `<div class="card" style="margin-top:12px"><b>Agregar cuenta</b><div class="grid2"><div><label for="nCod">Código</label><input id="nCod" placeholder="Ej: 5.1.05"></div><div><label for="nNom">Nombre</label><input id="nNom"></div><div><label for="nTipo">Tipo</label><select id="nTipo">${Object.entries(TIPOS).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select></div></div><button class="btn pri sm" id="nOk" type="button" style="margin-top:8px">Agregar</button><p class="err" id="nErr"></p></div>` : '<p class="mut">El plan de cuentas lo cambia el administrador.</p>'}`;

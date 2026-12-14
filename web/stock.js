@@ -7,8 +7,8 @@ const F = { empresa: "", desde: hoy().slice(0, 8) + "01", hasta: hoy(), prod: ""
 const nomEmp = (id) => empresas.find((e) => e.id === Number(id))?.nombre || "";
 const prod = (id) => prods.find((p) => p.id === Number(id)) || {};
 const esAdmin = () => yo?.rol === "admin";
-const puedeCargar = (emp) => esAdmin() || (yo?.rol === "gerente" && (yo.empresas_ver || []).includes(Number(emp)));
-const misEmpresas = () => (yo?.rol === "gerente" || yo?.rol === "contadora") && (yo.empresas_ver || []).length ? empresas.filter((e) => yo.empresas_ver.includes(e.id)) : empresas;
+const puedeCargar = (emp) => puedeArea(yo, emp, "compras");
+const misEmpresas = () => empresasVisibles(yo, empresas);
 const numero = (v) => { let t = String(v || "").trim(), neg = /^-/.test(t); t = t.replace(/[^\d.,]/g, ""); if (t.includes(",")) t = t.replace(/\./g, "").replace(",", "."); else if (/^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, ""); const n = Number(t) || 0; return neg ? -n : n; };
 const cant = (n) => Number(n).toLocaleString("es-AR", { maximumFractionDigits: 3 });
 const dec = (v) => (v ? String(v).replace(".", ",") : "");
@@ -23,7 +23,7 @@ async function iniciar() {
   $("salir").classList.remove("hide");
   if (necesitaClave(ses)) return crearClave(main, async () => { const r = await sb.auth.getSession(); ses = r.data.session; iniciar(); });
   const { data: p } = await sb.from("perfiles").select("*").eq("id", ses.user.id).maybeSingle(); yo = p;
-  if (!yo || !["admin", "gerente", "contadora"].includes(yo.rol)) { main.innerHTML = '<div class="card"><h2>Sin permiso</h2><p>Stock lo ven el administrador, los gerentes y la contadora.</p></div>'; return; }
+  if (!yo || !ROLES_ERP.includes(yo.rol)) { main.innerHTML = '<div class="card"><h2>Sin permiso</h2><p>Stock lo ven el administrador, los gerentes, la contadora y los niveles Compras, Tesorería y Ventas.</p></div>'; return; }
   const e = await sb.from("empresas").select("*").order("id"); empresas = e.data || [];
   if (!F.empresa && misEmpresas().length > 1) { const c = misEmpresas().find((x) => /craso/i.test(x.nombre)); if (c) F.empresa = String(c.id); }
   await cargar(); render();

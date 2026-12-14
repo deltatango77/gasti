@@ -9,8 +9,9 @@ const TIPOS = ["Factura A", "Factura B", "Factura C", "Factura E", "Nota de cré
 const nomEmp = (id) => empresas.find((e) => e.id === Number(id))?.nombre || "";
 const cli = (id) => clis.find((c) => c.id === Number(id)) || {};
 const esAdmin = () => yo?.rol === "admin";
-const puedeCargar = (emp) => esAdmin() || (yo?.rol === "gerente" && (yo.empresas_ver || []).includes(Number(emp)));
-const misEmpresas = () => (yo?.rol === "gerente" || yo?.rol === "contadora") && (yo.empresas_ver || []).length ? empresas.filter((e) => yo.empresas_ver.includes(e.id)) : empresas;
+const puedeCargar = (emp) => puedeArea(yo, emp, "ventas");
+const puedeCobrar = (emp) => puedeArea(yo, emp, "tesoreria");
+const misEmpresas = () => empresasVisibles(yo, empresas);
 const esNC = (f) => f.tipo.startsWith("Nota de crédito");
 const saldo = (f) => (f.estado !== "emitida" || esNC(f) ? 0 : Math.max(0, Number(f.total) - Number(f.cobrado || 0)));
 const numero = (v) => { let t = String(v || "").trim().replace(/[^\d.,-]/g, ""); if (t.includes(",")) t = t.replace(/\./g, "").replace(",", "."); else if (/^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, ""); return Number(t) || 0; };
@@ -27,7 +28,7 @@ async function iniciar() {
   $("salir").classList.remove("hide");
   if (necesitaClave(ses)) return crearClave(main, async () => { const r = await sb.auth.getSession(); ses = r.data.session; iniciar(); });
   const { data: p } = await sb.from("perfiles").select("*").eq("id", ses.user.id).maybeSingle(); yo = p;
-  if (!yo || !["admin", "gerente", "contadora"].includes(yo.rol)) { main.innerHTML = '<div class="card"><h2>Sin permiso</h2><p>Ventas lo ven el administrador, los gerentes y la contadora.</p></div>'; return; }
+  if (!yo || !ROLES_ERP.includes(yo.rol)) { main.innerHTML = '<div class="card"><h2>Sin permiso</h2><p>Ventas lo ven el administrador, los gerentes, la contadora y los niveles Compras, Tesorería y Ventas.</p></div>'; return; }
   const e = await sb.from("empresas").select("*").order("id"); empresas = e.data || [];
   await cargar(); render();
 }
@@ -71,11 +72,11 @@ function vistaFacturas() {
     const c = cli(F.cli), l = vivas.filter((f) => String(f.cliente_id) === F.cli && est(f));
     L.innerHTML = `<div style="display:flex;gap:10px;flex-wrap:wrap;margin:16px 0 6px;align-items:center"><button class="btn sm" id="qVol" type="button">← Todos los clientes</button><h2 style="font-size:22px;margin:0;flex:1">${esc(c.nombre)} · facturas (${l.length})</h2><button class="btn sm" id="qFicha" type="button">📂 Ficha</button></div>
      ${l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Comprobante</th><th>Empresa</th><th>Vence</th><th class="num">Total</th><th class="num">Saldo</th><th>Estado</th><th></th></tr></thead><tbody id="fvT">
-     ${l.map((f) => { const d = f.vencimiento ? diasA(f.vencimiento) : null, pc = puedeCargar(f.empresa_id);
+     ${l.map((f) => { const d = f.vencimiento ? diasA(f.vencimiento) : null, pc = puedeCargar(f.empresa_id), pk = puedeCobrar(f.empresa_id);
        return `<tr data-id="${esc(f.id)}"><td><b>${esc(f.tipo)}</b> ${esc(nroFact(f))}<div class="mut">${esc(fechaLinda(f.fecha))}${f.cae ? " · CAE " + esc(f.cae) : ""}${f.concepto ? " · " + esc(f.concepto) : ""}</div></td><td>${esc(nomEmp(f.empresa_id))}</td>
         <td>${f.vencimiento ? esc(fechaLinda(f.vencimiento)) : "—"}${saldo(f) > 0 && d !== null ? `<div class="${d < 0 ? "venc" : "mut"}">${d < 0 ? "Vencida hace " + -d + " días" : d === 0 ? "Vence hoy" : "En " + d + " días"}</div>` : ""}</td>
         <td class="num">${esc(fmt(f.total, f.moneda))}</td><td class="num"><b>${esc(fmt(saldo(f), f.moneda))}</b></td><td>${estadoF(f)}</td>
-        <td class="wide"><div class="acc">${pc && saldo(f) > 0 ? '<button class="btn sm pri" data-a="cobrar" type="button">Registrar cobranza</button>' : ""}<button class="btn sm" data-a="cobros" type="button">Cobranzas</button>${pc && !f.cae && f.estado !== "anulada" ? '<button class="btn sm" data-a="editar" type="button">Editar</button>' : ""}${pc && !f.cae && f.estado === "emitida" && !Number(f.cobrado) ? '<button class="btn sm" data-a="anular" type="button">Anular</button>' : ""}</div></td></tr>`; }).join("")}
+        <td class="wide"><div class="acc">${pk && saldo(f) > 0 ? '<button class="btn sm pri" data-a="cobrar" type="button">Registrar cobranza</button>' : ""}<button class="btn sm" data-a="cobros" type="button">Cobranzas</button>${pc && !f.cae && f.estado !== "anulada" ? '<button class="btn sm" data-a="editar" type="button">Editar</button>' : ""}${pc && !f.cae && f.estado === "emitida" && !Number(f.cobrado) ? '<button class="btn sm" data-a="anular" type="button">Anular</button>' : ""}</div></td></tr>`; }).join("")}
      </tbody></table></div>` : '<p class="mut">No hay facturas de este cliente con estos filtros.</p>'}`;
     $("qVol").onclick = () => { F.cli = ""; vistaFacturas(); };
     $("qFicha").onclick = () => fichaCliente(c);
@@ -109,7 +110,7 @@ async function accionFactura(e) {
   }
 }
 function verCobranzas(f) {
-  const l = cobs.filter((c) => c.factura_id === f.id), pc = puedeCargar(f.empresa_id);
+  const l = cobs.filter((c) => c.factura_id === f.id), pc = puedeCobrar(f.empresa_id);
   const ov = document.createElement("div"); ov.className = "prevx";
   ov.innerHTML = `<div class="prevbox" style="max-width:640px"><div class="prevtop"><h2 style="font-size:22px;flex:1">Cobranzas · ${esc(cli(f.cliente_id).nombre || "")} ${esc(f.tipo)} ${esc(nroFact(f))}</h2><button class="btn sm" data-x type="button">Cerrar</button></div>
    ${l.length ? `<table><thead><tr><th>Fecha</th><th>Medio</th><th class="num">Monto</th><th></th></tr></thead><tbody>${l.map((c) => `<tr><td>${esc(fechaLinda(c.fecha))}</td><td>${esc([c.medio, c.referencia].filter(Boolean).join(" · "))}</td><td class="num">${esc(fmt(c.monto, f.moneda))}</td><td>${pc ? `<button class="btn sm" data-del="${c.id}" type="button">Borrar</button>` : ""}</td></tr>`).join("")}</tbody></table>` : '<p class="mut">Todavía no hay cobranzas.</p>'}
@@ -185,7 +186,7 @@ function vistaCobranzas() {
 
 /* ------------------------------ CLIENTES ------------------------------ */
 function vistaClientes() {
-  const T = $("tab"), edita = esAdmin() || yo.rol === "gerente";
+  const T = $("tab"), edita = esAdmin() || ["gerente", "ventas"].includes(yo.rol);
   T.innerHTML = `${edita ? `<div class="card" style="margin-bottom:16px"><h2 style="font-size:20px">Agregar cliente</h2><div class="grid2">
     <div><label for="cNom">Razón social</label><input id="cNom"></div><div><label for="cCuit">CUIT</label><input id="cCuit" inputmode="numeric"></div>
     <div><label for="cIva">Condición IVA</label><select id="cIva"><option>Responsable Inscripto</option><option>Monotributo</option><option>Exento</option><option>Consumidor final</option></select></div><div><label for="cMail">Mail</label><input id="cMail" type="email"></div>
@@ -207,7 +208,7 @@ function vistaClientes() {
 function fichaCliente(c) {
   if (!c?.id) return;
   document.querySelector(".prevx")?.remove();
-  const edita = esAdmin() || yo.rol === "gerente";
+  const edita = esAdmin() || ["gerente", "ventas"].includes(yo.rol);
   const fs = fvs.filter((f) => f.cliente_id === c.id && enEmp(f) && f.estado === "emitida"), ks = cobs.filter((k) => fs.some((f) => f.id === k.factura_id));
   const mov = [...fs.map((f) => ({ fecha: f.fecha, moneda: f.moneda, det: f.tipo + " " + nroFact(f) + " · " + nomEmp(f.empresa_id), debe: esNC(f) ? 0 : Number(f.total), haber: esNC(f) ? Number(f.total) : 0 })),
     ...ks.map((k) => { const f = fs.find((x) => x.id === k.factura_id); return { fecha: k.fecha, moneda: f.moneda, det: "Cobranza " + [k.medio, k.referencia].filter(Boolean).join(" · ") + " · " + f.tipo + " " + nroFact(f), debe: 0, haber: Number(k.monto) }; })].sort((a, b) => a.fecha.localeCompare(b.fecha));

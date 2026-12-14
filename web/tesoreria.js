@@ -7,8 +7,8 @@ const F = { empresa: "", cuenta: "", desde: hoy().slice(0, 8) + "01", hasta: hoy
 const nomEmp = (id) => empresas.find((e) => e.id === Number(id))?.nombre || "";
 const cta = (id) => ctas.find((c) => c.id === Number(id)) || {};
 const esAdmin = () => yo?.rol === "admin";
-const puedeCargar = (emp) => esAdmin() || (yo?.rol === "gerente" && (yo.empresas_ver || []).includes(Number(emp)));
-const misEmpresas = () => (yo?.rol === "gerente" || yo?.rol === "contadora") && (yo.empresas_ver || []).length ? empresas.filter((e) => yo.empresas_ver.includes(e.id)) : empresas;
+const puedeCargar = (emp) => puedeArea(yo, emp, "tesoreria");
+const misEmpresas = () => empresasVisibles(yo, empresas);
 const numero = (v) => { if (typeof v === "number") return v; let t = String(v || "").trim(), neg = /^\(.*\)$/.test(t) || /^-/.test(t) || /-$/.test(t); t = t.replace(/[^\d.,]/g, ""); if (t.includes(",")) t = t.replace(/\./g, "").replace(",", "."); else if (/^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, ""); const n = Number(t) || 0; return neg ? -n : n; };
 const dec = (v) => (v ? String(v).replace(".", ",") : "");
 const ICON = { banco: "🏦", caja: "💵", billetera: "📱" };
@@ -22,7 +22,7 @@ async function iniciar() {
   $("salir").classList.remove("hide");
   if (necesitaClave(ses)) return crearClave(main, async () => { const r = await sb.auth.getSession(); ses = r.data.session; iniciar(); });
   const { data: p } = await sb.from("perfiles").select("*").eq("id", ses.user.id).maybeSingle(); yo = p;
-  if (!yo || !["admin", "gerente", "contadora"].includes(yo.rol)) { main.innerHTML = '<div class="card"><h2>Sin permiso</h2><p>Tesorería la ven el administrador, los gerentes y la contadora.</p></div>'; return; }
+  if (!yo || !ROLES_ERP.includes(yo.rol)) { main.innerHTML = '<div class="card"><h2>Sin permiso</h2><p>Tesorería la ven el administrador, los gerentes, la contadora y los niveles Compras, Tesorería y Ventas.</p></div>'; return; }
   const e = await sb.from("empresas").select("*").order("id"); empresas = e.data || [];
   await cargar(); render();
 }

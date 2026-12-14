@@ -67,7 +67,7 @@ async function iniciar() {
   $("quien").textContent = [perfil.nombre, perfil.cargo, emp && emp.nombre].filter(Boolean).join(" · ");
   const comp = await tomarCompartido(false);
   if (!comp) return inicio();
-  if (!["admin", "gerente"].includes(perfil.rol)) { await tomarCompartido(); return nuevaFoto(comp); }
+  if (!["admin", "gerente", "compras"].includes(perfil.rol)) { await tomarCompartido(); return nuevaFoto(comp); }
   main.innerHTML = `<div class="hola">${GASTI_SVG}<div class="globo">Me llegó <b>${esc(comp.name)}</b>. ¿Qué es?</div></div>
    <div class="hero"><button class="btn pri" id="cGas" type="button">🧾 Un gasto mío</button><button class="btn" id="cFac" type="button">🏭 Factura de un proveedor</button></div>
    <button class="btn sm" id="cNo" type="button" style="margin-top:10px">Cancelar</button>`;

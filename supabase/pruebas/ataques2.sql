@@ -39,7 +39,7 @@ rollback;
 -- Contadora (empresa 1)
 begin; set local role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-0000000000c1',true);
 do $$ begin perform pg_temp.r('Contadora no ve IVA de otra empresa', (select count(*) from iva_mensual where empresa_id=2)=0); end $$;
-do $$ begin insert into iva_mensual(empresa_id,mes,debito) values(1,'2026-10',1); perform pg_temp.r('Contadora no modifica IVA (solo lectura)', false); exception when others then perform pg_temp.r('Contadora no modifica IVA (solo lectura)', true); end $$;
+do $$ begin insert into iva_mensual(empresa_id,mes,debito) values(2,'2026-10',1); perform pg_temp.r('Contadora no modifica IVA de otra empresa', false); exception when others then perform pg_temp.r('Contadora no modifica IVA de otra empresa', true); end $$;
 do $$ declare n int; begin update docs_proveedor set estado='aprobado'; get diagnostics n=row_count; perform pg_temp.r('Contadora no aprueba documentos', n=0); end $$;
 rollback;
 

@@ -188,9 +188,11 @@ Deno.serve(async (req) => {
   if (!u?.user) return json({ error: "Tenés que iniciar sesión" }, 401);
   const adm = createClient(url, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
   // El perfil se lee con la sesión del usuario (siempre puede ver el suyo) y, si no, con la clave de servicio
-  let { data: yo } = await sb.from("perfiles").select("rol, activo, empresas_ver").eq("id", u.user.id).maybeSingle();
-  if (!yo) ({ data: yo } = await adm.from("perfiles").select("rol, activo, empresas_ver").eq("id", u.user.id).maybeSingle());
-  if (!yo || yo.activo === false || !["admin", "gerente"].includes(yo.rol)) return json({ error: "Solo el administrador o un gerente pueden consultar ARCA" + (yo ? " (tu nivel figura como " + yo.rol + ")" : " (no encontré tu perfil)") }, 403);
+  let { data: yo } = await sb.from("perfiles").select("rol, activo, empresas_ver, empresa_id").eq("id", u.user.id).maybeSingle();
+  if (!yo) ({ data: yo } = await adm.from("perfiles").select("rol, activo, empresas_ver, empresa_id").eq("id", u.user.id).maybeSingle());
+  // Compras trabaja en su empresa + las marcadas; el gerente en las marcadas
+  if (yo && yo.rol === "compras") yo.empresas_ver = [...new Set([...(yo.empresas_ver || []), yo.empresa_id].filter(Boolean))];
+  if (!yo || yo.activo === false || !["admin", "gerente", "compras"].includes(yo.rol)) return json({ error: "Solo el administrador, un gerente o compras pueden consultar ARCA" + (yo ? " (tu nivel figura como " + yo.rol + ")" : " (no encontré tu perfil)") }, 403);
   // Prueba de que la clave de servicio funciona (sin ella no se puede guardar nada)
   const prueba = await adm.from("arca_config").select("id").limit(1);
   if (prueba.error) return json({ error: "La función arca no puede usar la base con permisos de servicio: " + prueba.error.message }, 500);
@@ -239,12 +241,12 @@ Deno.serve(async (req) => {
       const { data: prov } = await adm.from("proveedores").select("id, nombre").eq("id", Number(b.proveedor_id)).maybeSingle();
       if (!prov) return json({ error: "Proveedor inexistente" }, 404);
       let empresas = (Array.isArray(b.empresas) ? b.empresas : []).map(Number).filter(Boolean);
-      if (yo.rol === "gerente") empresas = empresas.filter((e: number) => (yo.empresas_ver || []).includes(e));
+      if (yo.rol !== "admin") empresas = empresas.filter((e: number) => (yo.empresas_ver || []).includes(e));
       if (!empresas.length) return json({ error: "Marcá al menos una empresa a la que provee" }, 400);
       const { data: ya } = await adm.from("autorizados").select("rol, proveedor_id, empresas_ver").eq("email", email).maybeSingle();
       if (ya && (ya.rol !== "proveedor" || (ya.proveedor_id && ya.proveedor_id !== prov.id))) return json({ error: "Ese mail ya lo usa otra persona en Gasti (" + ya.rol + "). Usá otro mail del proveedor." }, 400);
       // Seguridad: un gerente no le saca al proveedor las empresas que no son suyas (las que habilitó el admin u otro gerente)
-      if (ya && yo.rol === "gerente") {
+      if (ya && yo.rol !== "admin") {
         const ajenas = (ya.empresas_ver || []).filter((e: number) => !(yo.empresas_ver || []).includes(e));
         empresas = [...new Set([...ajenas, ...empresas])];
       }

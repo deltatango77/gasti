@@ -14,8 +14,8 @@ do $$ begin perform pg_temp.r('Proveedor no ve la contabilidad', (select count(*
 rollback;
 begin; set local role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-0000000000c1',true);
 do $$ begin perform pg_temp.r('Contadora ve el plan y no los asientos de otra empresa', (select count(*) from plan_cuentas)>0 and (select count(*) from asientos where empresa_id=2)=0 and (select count(*) from asiento_lineas l join asientos a on a.id=l.asiento_id where a.empresa_id=2)=0); end $$;
-do $$ begin insert into asientos(empresa_id,descripcion) values(1,'x'); perform pg_temp.r('Contadora no carga asientos', false); exception when others then perform pg_temp.r('Contadora no carga asientos', true); end $$;
-do $$ declare n int; begin update plan_cuentas set nombre='x'; get diagnostics n=row_count; perform pg_temp.r('Contadora no cambia el plan de cuentas', n=0); end $$;
+do $$ begin insert into asientos(empresa_id,descripcion) values(2,'x'); perform pg_temp.r('Contadora no carga asientos de otra empresa', false); exception when others then perform pg_temp.r('Contadora no carga asientos de otra empresa', true); end $$;
+do $$ begin insert into cuentas_tes(empresa_id,nombre,tipo) values(1,'x','caja'); perform pg_temp.r('Contadora no crea cuentas de banco ni caja', false); exception when others then perform pg_temp.r('Contadora no crea cuentas de banco ni caja', true); end $$;
 rollback;
 
 -- Gerente empresa 1

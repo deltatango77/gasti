@@ -76,9 +76,20 @@ const nomEmp = (id) => empresas.find((e) => e.id === id)?.nombre || "Sin empresa
 const nomPer = (id) => { const p = perfiles.find((x) => x.id === id); return p ? p.nombre || p.email : "?"; };
 const carPer = (id) => perfiles.find((x) => x.id === id)?.cargo || "";
 /* Niveles: quién ve y quién aprueba (lo mismo se controla en Supabase) */
-const NIVELES = { empleado: "Empleado (ve solo lo suyo)", jefe: "Jefe (ve y aprueba a su equipo)", gerente: "Gerente (ve y aprueba sus empresas)", contadora: "Contadora (solo ve y baja Excel)", proveedor: "Proveedor (carga sus facturas)", admin: "Administrador (todo)" };
+const NIVELES = { empleado: "Empleado (ve solo lo suyo)", jefe: "Jefe (ve y aprueba a su equipo)", gerente: "Gerente (ve y aprueba sus empresas)", compras: "Compras (proveedores, órdenes de compra y stock)", tesoreria: "Tesorería (pagos, cobranzas y bancos)", ventas: "Ventas (clientes y facturas de venta)", contadora: "Contadora (ve todo, Excel, asientos e IVA)", proveedor: "Proveedor (carga sus facturas)", admin: "Administrador (todo)" };
+const modulos = () => {
+  const r = yo.rol, todos = ["admin", "gerente", "contadora"].includes(r), L = [];
+  if (todos || r === "compras") L.push('<a class="tablink" href="proveedores.html?tab=compras">🛒 Órdenes de compra</a>');
+  if (todos || r === "ventas" || r === "tesoreria") L.push('<a class="tablink" href="ventas.html">💰 Ventas</a>');
+  if (todos || r === "tesoreria") L.push('<a class="tablink" href="tesoreria.html">🏦 Tesorería</a>');
+  if (todos || r === "compras") L.push('<a class="tablink" href="stock.html">📦 Stock</a>');
+  if (todos) L.push('<a class="tablink" href="contabilidad.html">📒 Contabilidad</a>');
+  if (todos || r === "compras" || r === "tesoreria") L.push('<a class="tablink" href="proveedores.html">🏭 Proveedores</a>');
+  if (todos) L.push('<a class="tablink" href="proveedores.html?tab=iva">🧾 Control de IVA</a>');
+  return L.join("");
+};
 const esAdmin = () => yo?.rol === "admin";
-const misEmpresas = () => (yo?.rol === "gerente" || yo?.rol === "contadora") && (yo.empresas_ver || []).length ? empresas.filter((e) => yo.empresas_ver.includes(e.id)) : empresas;
+const misEmpresas = () => empresasVisibles(yo, empresas);
 const esDeMiEquipo = (uid) => (perfiles.find((x) => x.id === uid)?.jefe_email || "").toLowerCase() === (yo?.email || "").toLowerCase();
 const puedeAprobar = (g) => esAdmin() || (g.usuario_id !== yo.id && ((yo.rol === "gerente" && (yo.empresas_ver || []).includes(g.empresa_id)) || (yo.rol === "jefe" && esDeMiEquipo(g.usuario_id))));
 
@@ -89,7 +100,7 @@ async function iniciar() {
   $("salir").classList.remove("hide");
   if (necesitaClave(ses)) return crearClave(main, async () => { const r = await sb.auth.getSession(); ses = r.data.session; iniciar(); });
   const { data: p } = await sb.from("perfiles").select("*").eq("id", ses.user.id).maybeSingle(); yo = p;
-  if (!yo || !yo.activo || !yo.rol || yo.rol === "empleado" || yo.rol === "proveedor") { if (yo && yo.rol === "proveedor") { location.href = "./"; return; } main.innerHTML = `<div class="card"><h2>Sin permiso</h2><p>Tu usuario (${esc(ses.user.email)}) no tiene permiso para ver la Central. Pedile al administrador que te asigne un nivel (jefe, gerente o contadora).</p></div>`; return; }
+  if (!yo || !yo.activo || !yo.rol || yo.rol === "empleado" || yo.rol === "proveedor") { if (yo && yo.rol === "proveedor") { location.href = "./"; return; } main.innerHTML = `<div class="card"><h2>Sin permiso</h2><p>Tu usuario (${esc(ses.user.email)}) no tiene permiso para ver la Central. Pedile al administrador que te asigne un nivel (jefe, compras, tesorería, ventas, gerente o contadora).</p></div>`; return; }
   if (esAdmin()) $("chats").classList.remove("hide");
   else tab = "gastos";
   await cargarBase(); await cargarAjustes();
@@ -137,7 +148,7 @@ async function cargarGastos() {
 
 function render() {
   const b = (t, n) => `<button data-t="${t}" class="${tab === t ? "on" : ""}">${n}</button>`;
-  main.innerHTML = `<div class="tabs">${b("gastos", "Gastos")}${b("tablero", "📊 Tablero")}${b("cuentas", "Anticipos y viajes")}${["admin", "gerente", "contadora"].includes(yo.rol) ? '<a class="tablink" href="proveedores.html?tab=compras">🛒 Órdenes de compra</a><a class="tablink" href="ventas.html">💰 Ventas</a><a class="tablink" href="tesoreria.html">🏦 Tesorería</a><a class="tablink" href="stock.html">📦 Stock</a><a class="tablink" href="contabilidad.html">📒 Contabilidad</a><a class="tablink" href="proveedores.html">🏭 Proveedores</a><a class="tablink" href="proveedores.html?tab=iva">🧾 Control de IVA</a>' : ""}${esAdmin() ? b("tarjeta", "💳 Tarjeta") + b("empleados", "Empleados y empresas") + b("ajustes", "Topes, km y cierres") : `<span class="mut" style="align-self:center;margin-left:8px">Tu nivel: ${esc(NIVELES[yo.rol] || yo.rol)}</span>`}</div><div id="tab"></div>`;
+  main.innerHTML = `<div class="tabs">${b("gastos", "Gastos")}${b("tablero", "📊 Tablero")}${b("cuentas", "Anticipos y viajes")}${modulos()}${esAdmin() ? b("tarjeta", "💳 Tarjeta") + b("empleados", "Empleados y empresas") + b("ajustes", "Topes, km y cierres") : `<span class="mut" style="align-self:center;margin-left:8px">Tu nivel: ${esc(NIVELES[yo.rol] || yo.rol)}</span>`}</div><div id="tab"></div>`;
   main.querySelector(".tabs").onclick = (e) => { const t = e.target.dataset.t; if (t) { tab = t; render(); } };
   const V = { gastos: vistaGastos, tablero: vistaTablero, cuentas: vistaCuentas, tarjeta: vistaTarjeta, ajustes: vistaAjustes, empleados: vistaEmpleados };
   return (V[tab] || vistaGastos)();
@@ -547,7 +558,7 @@ async function vistaEmpleados() {
   const opJefe = (sel, yoMismo) => '<option value="">Sin jefe (aprueba gerente o admin)</option>' + autorizados.filter((a) => a.email !== yoMismo && ["jefe", "gerente", "admin"].includes(a.rol)).map((a) => `<option value="${esc(a.email)}"${a.email === sel ? " selected" : ""}>${esc(a.nombre)}</option>`).join("");
   let provs = []; try { const r = await sb.from("proveedores").select("id,nombre").order("nombre"); provs = r.data || []; } catch {}
   const opProv = (sel) => '<option value="">Elegí el proveedor…</option>' + provs.map((p) => `<option value="${p.id}"${p.id === sel ? " selected" : ""}>${esc(p.nombre)}</option>`).join("");
-  const etEmp = (rol) => rol === "proveedor" ? "A qué empresas les factura" : rol === "gerente" || rol === "contadora" ? "Empresas que ve (contadora sin marcar = todas)" : rol === "admin" ? "" : "Empresas donde puede cargar gastos (además de la suya)";
+  const etEmp = (rol) => rol === "proveedor" ? "A qué empresas les factura" : rol === "gerente" || rol === "contadora" ? "Empresas que ve (contadora sin marcar = todas)" : ["compras", "tesoreria", "ventas"].includes(rol) ? "Otras empresas donde trabaja (además de la suya)" : rol === "admin" ? "" : "Empresas donde puede cargar gastos (además de la suya)";
   const chEmp = (lista, cls) => empresas.map((e) => `<label class="ev"><input type="checkbox" class="${cls}" value="${e.id}"${(lista || []).includes(e.id) ? " checked" : ""}> ${esc(e.nombre)}</label>`).join("");
   T.innerHTML = `<div class="card" style="margin-bottom:16px"><h2 style="font-size:20px">Habilitar un empleado o proveedor</h2>
    <p class="mut">Solo pueden entrar los mails que agregues acá. El nombre, cargo y empresa los fijás vos y el empleado no los puede cambiar.</p>

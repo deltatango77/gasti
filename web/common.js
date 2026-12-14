@@ -123,3 +123,25 @@ async function tomarCompartido(borrar = true) {
     return f;
   } catch { return null; }
 }
+
+/* Roles por tarea: qué áreas maneja cada nivel y en qué empresas (igual que puede_area() en la base) */
+const AREAS_ROL = { gerente: ["compras", "tesoreria", "ventas", "contable", "aprobar"], compras: ["compras"], tesoreria: ["tesoreria"], ventas: ["ventas"], contadora: ["contable"] };
+const ROLES_ERP = ["admin", "gerente", "contadora", "compras", "tesoreria", "ventas"];
+function empresasDeRol(p) {
+  if (!p) return [];
+  if (["compras", "tesoreria", "ventas"].includes(p.rol)) return [...new Set([...(p.empresas_ver || []), p.empresa_id].filter((x) => x != null).map(Number))];
+  return (p.empresas_ver || []).map(Number);
+}
+function puedeArea(p, emp, area) {
+  if (!p || emp == null || emp === "") return false;
+  if (p.rol === "admin") return true;
+  if (!(AREAS_ROL[p.rol] || []).includes(area)) return false;
+  const l = empresasDeRol(p);
+  if (p.rol === "contadora" && !l.length) return true;
+  return l.includes(Number(emp));
+}
+function empresasVisibles(p, todas) {
+  if (!p || p.rol === "admin" || !ROLES_ERP.includes(p.rol)) return todas;
+  const l = empresasDeRol(p);
+  return l.length ? todas.filter((e) => l.includes(e.id)) : todas;
+}
