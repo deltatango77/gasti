@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gasti · Ventas</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;600&family=Sofia+Sans+Condensed:wght@800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="app.css">
+<style>
+.tabs{display:flex;gap:6px;margin-bottom:16px;flex-wrap:wrap}
+.tabs button{font:600 15px "Instrument Sans";min-height:42px;padding:0 16px;border-radius:99px;border:1px solid var(--line);background:#fff;cursor:pointer}
+.tabs button.on{background:#111;color:#fff;border-color:#111}
+.filt{display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) auto;gap:10px;align-items:end}
+.filt label{margin-top:0}
+.kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:16px 0}
+.kpi{background:var(--card);border-radius:14px;padding:14px 16px}
+.kpi b{display:block;font:800 clamp(26px,4vw,38px)/1.1 "Sofia Sans Condensed",sans-serif}
+.kpi.main{background:var(--red);color:#fff}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;margin-bottom:20px}
+.bar2{display:grid;grid-template-columns:minmax(0,9em) minmax(0,1fr) auto;gap:10px;align-items:center;font-size:14px;padding:4px 0}
+.bar2 i{display:block;height:12px;border-radius:3px;background:var(--red)}
+.acc{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.selbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}
+td input[type=checkbox]{width:20px;height:20px;min-height:0}
+.rech{display:flex;gap:6px;margin-top:6px}.rech input{min-height:36px;font-size:14px}
+.prevx{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:30;display:flex;justify-content:center;align-items:flex-start;padding:20px 10px;overflow:auto}
+.prevbox{background:#fff;border-radius:16px;width:min(1200px,100%);padding:16px;display:flex;flex-direction:column;gap:10px;max-height:calc(100vh - 40px)}
+.prevtop,.prevbot{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.prevtabs{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px}
+.prevtabs button{flex:none;font:600 14px "Instrument Sans";min-height:38px;padding:0 14px;border-radius:10px 10px 0 0;border:1px solid var(--line);border-bottom:0;background:var(--card);cursor:pointer}
+.prevtabs button.on{background:var(--red);color:#fff;border-color:var(--red)}
+.prevtab{flex:1;min-height:200px;overflow:auto;border:1px solid var(--line);border-radius:0 10px 10px 10px}
+.prevtab table{font-size:13px}.prevtab th{background:var(--card);position:sticky;top:0}.prevtab td,.prevtab th{white-space:nowrap}.prevtab th{color:#111}
+.prevtab tr.tot td{font-weight:700;border-top:2px solid #111}
+@media(max-width:860px){.filt{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.cols{grid-template-columns:1fr}.kpis{grid-template-columns:1fr 1fr}.kpi.main{grid-column:1/-1}}
+@media(max-width:600px){table.stack thead{display:none}table.stack tr{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;padding:10px 0;border-bottom:1px solid var(--line)}table.stack td{border:0;padding:2px 0}table.stack td.wide{grid-column:1/-1}}
+.tabs a.tablink{display:none}
+.venc{color:#c0260a;font-weight:700;font-size:12px}
+.pasos{display:inline-flex;gap:3px;vertical-align:middle}.pasos i{width:16px;height:8px;border-radius:4px;background:#ddd}.pasos i.ok{background:var(--red)}
+.paso{display:flex;gap:12px;padding:12px 0;border-bottom:1px solid var(--line)}.paso .pn{flex:none;width:32px;height:32px;border-radius:50%;display:grid;place-items:center;font-weight:700;background:var(--card)}
+.paso.ok .pn{background:var(--red);color:#fff}.paso .mut{margin:2px 0 6px}.paso .btn.sm{margin-top:4px}
+table.items input{min-height:38px;font-size:15px}table.items td{padding:4px}
+</style>
+</head>
+<body>
+<div class="bar"><span id="gs"></span><div class="sp"><h1 style="font-size:28px">Gasti · Ventas</h1><div style="font-size:13px;opacity:.9">Clientes, facturas de venta y cobranzas</div></div><a href="admin.html" style="color:#fff;font-weight:600;border:1px solid rgba(255,255,255,.6);border-radius:10px;padding:7px 12px;text-decoration:none;font-size:14px;white-space:nowrap">← Central</a><button id="salir" class="hide" type="button">Salir</button></div>
+<div class="wrap" id="main"><p class="mut">Cargando…</p></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script src="ventas.js"></script>
+</body>
+</html>

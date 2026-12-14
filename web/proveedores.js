@@ -68,10 +68,12 @@ async function vistaIva() {
   if (!IV.emp || !emps.some((e) => String(e.id) === IV.emp)) IV.emp = String(emps[0]?.id || "");
   T.innerHTML = '<div class="leyendo"><span class="spin"></span>Calculando el IVA…</div>';
   const a = IV.anio, emp = Number(IV.emp);
-  const [g, iv] = await Promise.all([
+  const [g, iv, fv] = await Promise.all([
     sb.from("gastos").select("fecha,empresa_id,iva,moneda,cotizacion,tipo_comprobante,estado").eq("empresa_id", emp).gte("fecha", a + "-01-01").lte("fecha", a + "-12-31").limit(20000),
     sb.from("iva_mensual").select("*").eq("empresa_id", emp).gte("mes", a + "-00").lte("mes", a + "-12"),
+    sb.from("facturas_venta").select("fecha,tipo,moneda,cotizacion,iva,estado").eq("empresa_id", emp).gte("fecha", a + "-01-01").lte("fecha", a + "-12-31").limit(20000),
   ]);
+  const ventas = fv.error ? [] : (fv.data || []).filter((x) => x.estado === "emitida" && Number(x.iva));
   if (iv.error) { T.innerHTML = '<div class="card"><h2>Falta un paso</h2><p>Para usar el Control de IVA hay que correr <b>supabase/iva.sql</b> en Supabase.</p></div>'; return; }
   const fs = facts.filter((f) => f.empresa_id === emp && f.fecha?.startsWith(a) && f.estado !== "rechazada" && Number(f.iva) > 0 && daCredito(f.tipo));
   const gs = (g.data || []).filter((x) => x.estado !== "rechazado" && Number(x.iva) > 0 && daCredito(x.tipo_comprobante));
@@ -88,10 +90,11 @@ async function vistaIva() {
     const m = a + "-" + String(i).padStart(2, "0"), r = reg(m);
     const cf = fs.filter((f) => f.fecha.slice(0, 7) === m).reduce((t, f) => t + ars(f.iva, f.moneda, f.fecha, null), 0);
     const cg = gs.filter((x) => x.fecha.slice(0, 7) === m).reduce((t, x) => t + ars(x.iva, x.moneda, x.fecha, x.cotizacion), 0);
-    const deb = r ? Number(r.debito) : null, ret = r ? Number(r.retenciones) : 0, ant = favor;
+    const vs = ventas.filter((x) => x.fecha.slice(0, 7) === m), dv = vs.reduce((t, x) => t + (x.tipo.startsWith("Nota de crédito") ? -1 : 1) * ars(x.iva, x.moneda, x.fecha, x.cotizacion), 0);
+    const deb = r || vs.length ? dv + (r ? Number(r.debito) : 0) : null, ret = r ? Number(r.retenciones) : 0, ant = favor;
     let res = null;
     if (deb !== null) { res = deb - cf - cg - ret - ant; favor = res < 0 ? -res : 0; }
-    filas.push({ m, i, cf, cg, deb, ret, ant, res });
+    filas.push({ m, i, cf, cg, dv, man: r ? Number(r.debito) : null, deb, ret, ant, res });
   }
   const edita = puedePagar(emp), pesos = (v) => fmt(v, "ARS");
   const act = filas[filas.length - 1], prev = filas[filas.length - 2];
@@ -100,15 +103,15 @@ async function vistaIva() {
      <div><label for="ivA">Año</label><select id="ivA">${[0, 1, 2].map((k) => String(Number(hoy().slice(0, 4)) - k)).map((y) => `<option${y === a ? " selected" : ""}>${y}</option>`).join("")}</select></div></div>
    <div class="kpis" style="margin:12px 0">${kpi(prev)}${kpi(act)}<div class="kpi">Saldo a favor que queda<b>${esc(pesos(favor))}</b></div></div>
    ${!okUSD || sinCot ? '<div class="aviso mal">Hay comprobantes en moneda extranjera sin cotización: no se sumaron. Revisá que la función leer-ticket esté actualizada.</div>' : ""}
-   <div class="scroll"><table class="cc"><thead><tr><th>Mes</th><th class="num">IVA compras (proveedores)</th><th class="num">IVA gastos</th><th class="num">IVA ventas</th><th class="num">Retenciones y percepciones</th><th class="num">A favor del mes anterior</th><th>Resultado</th></tr></thead><tbody>
-   ${filas.map((f) => `<tr data-m="${f.m}"><td><b>${MESES[f.i - 1]}</b></td><td class="num">${esc(pesos(f.cf))}</td><td class="num">${esc(pesos(f.cg))}</td>
-     <td class="num">${edita ? `<input class="ivD" inputmode="decimal" value="${f.deb === null ? "" : esc(String(f.deb).replace(".", ","))}" placeholder="Cargar" aria-label="IVA ventas ${MESES[f.i - 1]}" style="max-width:130px;text-align:right">` : f.deb === null ? '<span class="mut">—</span>' : esc(pesos(f.deb))}</td>
+   <div class="scroll"><table class="cc"><thead><tr><th>Mes</th><th class="num">IVA compras (proveedores)</th><th class="num">IVA gastos</th><th class="num">IVA ventas (facturas en Gasti)</th><th class="num">IVA ventas a mano</th><th class="num">Retenciones y percepciones</th><th class="num">A favor del mes anterior</th><th>Resultado</th></tr></thead><tbody>
+   ${filas.map((f) => `<tr data-m="${f.m}"><td><b>${MESES[f.i - 1]}</b></td><td class="num">${esc(pesos(f.cf))}</td><td class="num">${esc(pesos(f.cg))}</td><td class="num">${f.dv ? esc(pesos(f.dv)) : ""}</td>
+     <td class="num">${edita ? `<input class="ivD" inputmode="decimal" value="${f.man === null ? "" : esc(String(f.man).replace(".", ","))}" placeholder="Cargar" aria-label="IVA ventas ${MESES[f.i - 1]}" style="max-width:130px;text-align:right">` : f.man === null ? '<span class="mut">—</span>' : esc(pesos(f.man))}</td>
      <td class="num">${edita ? `<input class="ivR" inputmode="decimal" value="${f.ret ? esc(String(f.ret).replace(".", ",")) : ""}" placeholder="0" aria-label="Retenciones ${MESES[f.i - 1]}" style="max-width:110px;text-align:right">` : esc(pesos(f.ret))}</td>
      <td class="num">${f.ant ? esc(pesos(f.ant)) : ""}</td>
      <td>${f.res === null ? '<span class="badge b-pendiente">Falta IVA ventas</span>' : f.res > 0 ? `<span class="badge b-rechazado">A pagar ${esc(pesos(f.res))}</span>` : `<span class="badge b-aprobado">A favor ${esc(pesos(-f.res))}</span>`}</td></tr>`).join("")}
    </tbody></table></div>
    ${edita ? `<div class="rech" style="margin-top:10px;align-items:center"><label for="ivI" style="margin:0">Saldo a favor que venía de ${Number(a) - 1}</label><input id="ivI" inputmode="decimal" value="${ini ? esc(String(ini).replace(".", ",")) : ""}" placeholder="0" style="max-width:150px"></div>` : ""}
-   <p class="mut" style="font-size:13px">IVA compras e IVA gastos salen solos de Gasti (facturas de proveedores y gastos con IVA, sin los rechazados ni los comprobantes B, C o tickets; lo que está en dólares se pasa a pesos al dólar oficial del día). El IVA de ventas y las retenciones o percepciones se cargan cada mes (te los pasa la contadora). Es una estimación para saber cómo vienen: la declaración jurada la hace la contadora.</p>`;
+   <p class="mut" style="font-size:13px">IVA compras e IVA gastos salen solos de Gasti (facturas de proveedores y gastos con IVA, sin los rechazados ni los comprobantes B, C o tickets; lo que está en dólares se pasa a pesos al dólar oficial del día). El IVA de ventas sale de las facturas de venta cargadas en Gasti (las notas de crédito restan); lo que no se facturó por Gasti y las retenciones o percepciones se cargan a mano cada mes. Es una estimación para saber cómo vienen: la declaración jurada la hace la contadora.</p>`;
   $("ivE").onchange = () => { IV.emp = $("ivE").value; vistaIva(); };
   $("ivA").onchange = () => { IV.anio = $("ivA").value; vistaIva(); };
   if (!edita) return;

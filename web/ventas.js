@@ -1,0 +1,252 @@
+/* Gasti · Ventas: clientes, facturas de venta y cobranzas por empresa */
+{
+$("gs").innerHTML = GASTI_SVG;
+const main = $("main");
+let ses = null, yo = null, empresas = [], clis = [], fvs = [], cobs = [], tab = new URLSearchParams(location.search).get("tab") || "facturas";
+const F = { empresa: "", estado: "abiertas", cli: "", desde: hoy().slice(0, 8) + "01", hasta: hoy() };
+const TIPOS = ["Factura A", "Factura B", "Factura C", "Factura E", "Nota de crédito A", "Nota de crédito B", "Nota de crédito C", "Nota de débito A", "Nota de débito B", "Nota de débito C"];
+const nomEmp = (id) => empresas.find((e) => e.id === Number(id))?.nombre || "";
+const cli = (id) => clis.find((c) => c.id === Number(id)) || {};
+const esAdmin = () => yo?.rol === "admin";
+const puedeCargar = (emp) => esAdmin() || (yo?.rol === "gerente" && (yo.empresas_ver || []).includes(Number(emp)));
+const misEmpresas = () => (yo?.rol === "gerente" || yo?.rol === "contadora") && (yo.empresas_ver || []).length ? empresas.filter((e) => yo.empresas_ver.includes(e.id)) : empresas;
+const esNC = (f) => f.tipo.startsWith("Nota de crédito");
+const saldo = (f) => (f.estado !== "emitida" || esNC(f) ? 0 : Math.max(0, Number(f.total) - Number(f.cobrado || 0)));
+const numero = (v) => { let t = String(v || "").trim().replace(/[^\d.,-]/g, ""); if (t.includes(",")) t = t.replace(/\./g, "").replace(",", "."); else if (/^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, ""); return Number(t) || 0; };
+const sumaPorMon = (l, f) => { const t = {}; l.forEach((x) => (t[x.moneda] = (t[x.moneda] || 0) + f(x))); return Object.keys(t).length ? Object.entries(t).map(([m, v]) => fmt(v, m)).join(" + ") : fmt(0); };
+const diasA = (d) => Math.round((new Date(d + "T12:00:00") - new Date(hoy() + "T12:00:00")) / 864e5);
+const nroFact = (f) => f.numero ? String(f.punto_venta || 0).padStart(5, "0") + "-" + String(f.numero).padStart(8, "0") : "sin número";
+const estadoF = (f) => f.estado === "anulada" ? '<span class="badge b-rechazado">Anulada</span>' : esNC(f) ? '<span class="badge b-observado">Nota de crédito</span>' : saldo(f) === 0 ? '<span class="badge b-aprobado">Cobrada</span>' : Number(f.cobrado) > 0 ? '<span class="badge b-observado">Cobrada en parte</span>' : '<span class="badge b-pendiente">A cobrar</span>';
+const dec = (v) => (v ? String(v).replace(".", ",") : "");
+
+async function iniciar() {
+  if (!sb) { main.innerHTML = '<div class="card"><p>Falta configurar config.js.</p></div>'; return; }
+  const { data } = await sb.auth.getSession(); ses = data.session;
+  if (!ses) return montarLogin(main, (s) => { ses = s; iniciar(); });
+  $("salir").classList.remove("hide");
+  if (necesitaClave(ses)) return crearClave(main, async () => { const r = await sb.auth.getSession(); ses = r.data.session; iniciar(); });
+  const { data: p } = await sb.from("perfiles").select("*").eq("id", ses.user.id).maybeSingle(); yo = p;
+  if (!yo || !["admin", "gerente", "contadora"].includes(yo.rol)) { main.innerHTML = '<div class="card"><h2>Sin permiso</h2><p>Ventas lo ven el administrador, los gerentes y la contadora.</p></div>'; return; }
+  const e = await sb.from("empresas").select("*").order("id"); empresas = e.data || [];
+  await cargar(); render();
+}
+async function cargar() {
+  const [c, f, k] = await Promise.all([sb.from("clientes").select("*").order("nombre"), sb.from("facturas_venta").select("*").order("fecha", { ascending: false }).limit(10000), sb.from("cobranzas").select("*").order("fecha", { ascending: false }).limit(20000)]);
+  if (c.error || f.error || k.error) { main.innerHTML = '<div class="card"><h2>Falta un paso</h2><p>Para usar Ventas hay que correr <b>supabase/ventas.sql</b> en Supabase.</p></div>'; throw new Error("sin tablas"); }
+  clis = c.data || []; fvs = f.data || []; cobs = k.data || [];
+}
+function render() {
+  const b = (t, n) => `<button data-t="${t}" class="${tab === t ? "on" : ""}">${n}</button>`;
+  main.innerHTML = `<div class="tabs">${b("facturas", "Facturas a cobrar")}${b("cobranzas", "Cobranzas")}${b("clientes", "Clientes")}${esAdmin() ? b("arca", "🔌 Facturar con ARCA") : ""}</div><div id="tab"></div>`;
+  main.querySelector(".tabs").onclick = (e) => { const t = e.target.dataset.t; if (t) { tab = t; F.cli = ""; render(); } };
+  ({ facturas: vistaFacturas, cobranzas: vistaCobranzas, clientes: vistaClientes, arca: vistaArca }[tab] || vistaFacturas)();
+}
+const filtroEmp = () => `<div><label for="qEmp">Empresa</label><select id="qEmp"><option value="">Todas</option>${misEmpresas().map((e) => `<option value="${e.id}"${String(e.id) === F.empresa ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div>`;
+const enEmp = (f) => (!F.empresa || String(f.empresa_id) === F.empresa) && misEmpresas().some((e) => e.id === f.empresa_id);
+
+/* ------------------------------ FACTURAS ------------------------------ */
+function vistaFacturas() {
+  const T = $("tab"), carga = misEmpresas().some((e) => puedeCargar(e.id));
+  const vivas = fvs.filter(enEmp), abiertas = vivas.filter((f) => saldo(f) > 0), venc = abiertas.filter((f) => f.vencimiento && diasA(f.vencimiento) < 0);
+  const cobMes = cobs.filter((c) => c.fecha?.startsWith(mesActual()) && (!F.empresa || String(c.empresa_id) === F.empresa)).map((c) => ({ moneda: fvs.find((f) => f.id === c.factura_id)?.moneda || "ARS", v: Number(c.monto) }));
+  const est = (f) => F.estado === "todas" || (F.estado === "abiertas" ? saldo(f) > 0 : F.estado === "cobradas" ? f.estado === "emitida" && !esNC(f) && saldo(f) === 0 : f.estado === "anulada");
+  T.innerHTML = `${carga ? '<div style="margin-bottom:14px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn pri" id="bNueva" type="button">➕ Nueva factura de venta</button></div>' : ""}
+   <div class="kpis"><div class="kpi main">A cobrar<b>${esc(sumaPorMon(abiertas, saldo))}</b></div><div class="kpi">Vencido<b style="color:${venc.length ? "#c0260a" : "inherit"}">${esc(sumaPorMon(venc, saldo))}</b></div><div class="kpi">Cobrado este mes<b>${esc(sumaPorMon(cobMes, (x) => x.v))}</b></div></div>
+   <div class="filt card" style="grid-template-columns:repeat(2,minmax(0,1fr))">${filtroEmp()}
+    <div><label for="qEst">Mostrar</label><select id="qEst">${Object.entries({ abiertas: "A cobrar", cobradas: "Cobradas", anuladas: "Anuladas", todas: "Todas" }).map(([k, v]) => `<option value="${k}"${k === F.estado ? " selected" : ""}>${v}</option>`).join("")}</select></div></div>
+   <div id="lista"></div>`;
+  const L = $("lista");
+  if (!F.cli) {
+    const l = clis.map((c) => { const fs = vivas.filter((f) => f.cliente_id === c.id), ab = fs.filter((f) => saldo(f) > 0); return { c, n: fs.filter(est).length, ab, venc: ab.filter((f) => f.vencimiento && diasA(f.vencimiento) < 0) }; })
+      .filter((x) => x.n).sort((a, b) => b.venc.length - a.venc.length || b.ab.length - a.ab.length || a.c.nombre.localeCompare(b.c.nombre));
+    L.innerHTML = `<h2 style="font-size:22px;margin:16px 0 6px">Buscá el cliente para ver sus facturas</h2><input id="qBus" placeholder="Nombre o CUIT del cliente" aria-label="Buscar cliente" style="margin-bottom:8px">
+     ${l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Cliente</th><th class="num">Facturas</th><th class="num">A cobrar</th><th class="num">Vencido</th><th></th></tr></thead><tbody id="cliF">
+     ${l.map(({ c, n, ab, venc: v }) => `<tr data-c="${c.id}" data-n="${esc(c.nombre.toLowerCase())}" data-k="${esc((c.cuit || "").replace(/\D/g, ""))}" style="cursor:pointer"><td><b>${esc(c.nombre)}</b><div class="mut">${esc(c.cuit || "")}</div></td><td class="num">${n}</td><td class="num"><b>${esc(sumaPorMon(ab, saldo))}</b></td><td class="num"${v.length ? ' style="color:#c0260a"' : ""}>${v.length ? esc(sumaPorMon(v, saldo)) : "—"}</td><td><button class="btn sm" type="button">Ver facturas</button></td></tr>`).join("")}</tbody></table></div>`
+      : `<p class="mut">${clis.length ? "No hay facturas con estos filtros." : "Todavía no hay clientes. Cargá la primera factura de venta y el cliente se crea ahí mismo."}</p>`}`;
+    $("qBus").oninput = () => { const q = $("qBus").value.trim().toLowerCase(), qd = q.replace(/\D/g, ""); L.querySelectorAll("#cliF tr").forEach((tr) => tr.classList.toggle("hide", !!q && !(tr.dataset.n.includes(q) || (qd && tr.dataset.k.includes(qd))))); };
+    $("cliF")?.addEventListener("click", (e) => { const tr = e.target.closest("tr[data-c]"); if (tr) { F.cli = tr.dataset.c; vistaFacturas(); } });
+  } else {
+    const c = cli(F.cli), l = vivas.filter((f) => String(f.cliente_id) === F.cli && est(f));
+    L.innerHTML = `<div style="display:flex;gap:10px;flex-wrap:wrap;margin:16px 0 6px;align-items:center"><button class="btn sm" id="qVol" type="button">← Todos los clientes</button><h2 style="font-size:22px;margin:0;flex:1">${esc(c.nombre)} · facturas (${l.length})</h2><button class="btn sm" id="qFicha" type="button">📂 Ficha</button></div>
+     ${l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Comprobante</th><th>Empresa</th><th>Vence</th><th class="num">Total</th><th class="num">Saldo</th><th>Estado</th><th></th></tr></thead><tbody id="fvT">
+     ${l.map((f) => { const d = f.vencimiento ? diasA(f.vencimiento) : null, pc = puedeCargar(f.empresa_id);
+       return `<tr data-id="${esc(f.id)}"><td><b>${esc(f.tipo)}</b> ${esc(nroFact(f))}<div class="mut">${esc(fechaLinda(f.fecha))}${f.cae ? " · CAE " + esc(f.cae) : ""}${f.concepto ? " · " + esc(f.concepto) : ""}</div></td><td>${esc(nomEmp(f.empresa_id))}</td>
+        <td>${f.vencimiento ? esc(fechaLinda(f.vencimiento)) : "—"}${saldo(f) > 0 && d !== null ? `<div class="${d < 0 ? "venc" : "mut"}">${d < 0 ? "Vencida hace " + -d + " días" : d === 0 ? "Vence hoy" : "En " + d + " días"}</div>` : ""}</td>
+        <td class="num">${esc(fmt(f.total, f.moneda))}</td><td class="num"><b>${esc(fmt(saldo(f), f.moneda))}</b></td><td>${estadoF(f)}</td>
+        <td class="wide"><div class="acc">${pc && saldo(f) > 0 ? '<button class="btn sm pri" data-a="cobrar" type="button">Registrar cobranza</button>' : ""}<button class="btn sm" data-a="cobros" type="button">Cobranzas</button>${pc && !f.cae && f.estado !== "anulada" ? '<button class="btn sm" data-a="editar" type="button">Editar</button>' : ""}${pc && !f.cae && f.estado === "emitida" && !Number(f.cobrado) ? '<button class="btn sm" data-a="anular" type="button">Anular</button>' : ""}</div></td></tr>`; }).join("")}
+     </tbody></table></div>` : '<p class="mut">No hay facturas de este cliente con estos filtros.</p>'}`;
+    $("qVol").onclick = () => { F.cli = ""; vistaFacturas(); };
+    $("qFicha").onclick = () => fichaCliente(c);
+    $("fvT")?.addEventListener("click", accionFactura);
+  }
+  $("qEmp").onchange = () => { F.empresa = $("qEmp").value; vistaFacturas(); };
+  $("qEst").onchange = () => { F.estado = $("qEst").value; vistaFacturas(); };
+  if (carga) $("bNueva").onclick = () => formFactura({ cliente_id: Number(F.cli) || null });
+}
+async function accionFactura(e) {
+  const a = e.target.dataset.a; if (!a) return; const tr = e.target.closest("tr"), f = fvs.find((x) => x.id === tr.dataset.id);
+  if (a === "editar") return formFactura(f);
+  if (a === "cobros") return verCobranzas(f);
+  if (a === "anular") {
+    if (tr.querySelector(".rech")) return;
+    const d = document.createElement("div"); d.className = "rech"; d.innerHTML = '<span class="mut">¿Seguro?</span><button class="btn sm pri" type="button">Sí, anular</button>'; e.target.closest(".acc").after(d);
+    d.querySelector("button").onclick = async () => { const { error } = await sb.from("facturas_venta").update({ estado: "anulada" }).eq("id", f.id); if (error) return toast(error.message.replace(/^.*?: /, ""), 5000); toast("Factura anulada."); await cargar(); vistaFacturas(); };
+    return;
+  }
+  if (a === "cobrar") {
+    tr.querySelector(".rech")?.remove();
+    const d = document.createElement("div"); d.className = "rech"; d.style.flexWrap = "wrap";
+    d.innerHTML = `<input class="cM" inputmode="decimal" value="${esc(dec(saldo(f)))}" aria-label="Monto cobrado" style="max-width:130px"><select class="cMed" aria-label="Medio" style="max-width:150px;min-height:36px"><option>Transferencia</option><option>Cheque</option><option>E-cheq</option><option>Efectivo</option><option>Tarjeta</option><option>Retención</option></select><input class="cF" type="date" value="${hoy()}" aria-label="Fecha" style="max-width:150px"><input class="cR" placeholder="Nº de operación (opcional)" aria-label="Referencia" style="max-width:200px"><button class="btn sm pri" type="button">Guardar cobranza</button>`;
+    e.target.closest(".acc").after(d);
+    d.querySelector("button").onclick = async () => {
+      const monto = numero(d.querySelector(".cM").value); if (monto <= 0) return toast("Poné el monto.");
+      const { error } = await sb.from("cobranzas").insert({ factura_id: f.id, empresa_id: f.empresa_id, monto, medio: d.querySelector(".cMed").value, fecha: d.querySelector(".cF").value || hoy(), referencia: d.querySelector(".cR").value.trim() || null });
+      if (error) return toast(error.message.replace(/^.*?: /, ""), 5000);
+      toast("Cobranza registrada."); await cargar(); vistaFacturas();
+    };
+  }
+}
+function verCobranzas(f) {
+  const l = cobs.filter((c) => c.factura_id === f.id), pc = puedeCargar(f.empresa_id);
+  const ov = document.createElement("div"); ov.className = "prevx";
+  ov.innerHTML = `<div class="prevbox" style="max-width:640px"><div class="prevtop"><h2 style="font-size:22px;flex:1">Cobranzas · ${esc(cli(f.cliente_id).nombre || "")} ${esc(f.tipo)} ${esc(nroFact(f))}</h2><button class="btn sm" data-x type="button">Cerrar</button></div>
+   ${l.length ? `<table><thead><tr><th>Fecha</th><th>Medio</th><th class="num">Monto</th><th></th></tr></thead><tbody>${l.map((c) => `<tr><td>${esc(fechaLinda(c.fecha))}</td><td>${esc([c.medio, c.referencia].filter(Boolean).join(" · "))}</td><td class="num">${esc(fmt(c.monto, f.moneda))}</td><td>${pc ? `<button class="btn sm" data-del="${c.id}" type="button">Borrar</button>` : ""}</td></tr>`).join("")}</tbody></table>` : '<p class="mut">Todavía no hay cobranzas.</p>'}
+   <p><b>Total ${esc(fmt(f.total, f.moneda))}</b> · cobrado ${esc(fmt(f.cobrado, f.moneda))} · saldo ${esc(fmt(saldo(f), f.moneda))}</p></div>`;
+  ov.onclick = async (e) => {
+    if (e.target === ov || e.target.closest("[data-x]")) return ov.remove();
+    const b = e.target.closest("[data-del]"); if (!b) return;
+    const { error } = await sb.from("cobranzas").delete().eq("id", Number(b.dataset.del)); if (error) return toast(error.message);
+    ov.remove(); toast("Cobranza borrada."); await cargar(); render();
+  };
+  document.body.appendChild(ov);
+}
+function formFactura(d) {
+  const ed = d.id ? d : null, emps = misEmpresas().filter((e) => puedeCargar(e.id));
+  if (!emps.length) return toast("No tenés permiso para cargar facturas de venta.");
+  const ultimo = (emp, tipo, pv) => Math.max(0, ...fvs.filter((f) => f.empresa_id === emp && f.tipo === tipo && Number(f.punto_venta) === pv && f.numero).map((f) => Number(f.numero)));
+  $("tab").innerHTML = `<div class="card" style="max-width:760px"><h2 style="font-size:22px">${ed ? "Editar factura de venta" : "Nueva factura de venta"}</h2>
+   <div class="aviso">Por ahora se registran las facturas que hacés en tu sistema de facturación o en la web de ARCA. Cuando conectemos cada empresa con ARCA, Gasti las va a emitir con CAE desde acá.</div>
+   <div class="grid2"><div><label for="fEmp">Empresa que factura</label><select id="fEmp">${emps.map((e) => `<option value="${e.id}"${e.id === d.empresa_id ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div>
+   <div><label for="fCli">Cliente</label><select id="fCli"><option value="">Elegí…</option>${clis.filter((c) => c.activo !== false || c.id === d.cliente_id).map((c) => `<option value="${c.id}"${c.id === d.cliente_id ? " selected" : ""}>${esc(c.nombre)}${c.cuit ? " · " + esc(c.cuit) : ""}</option>`).join("")}<option value="nuevo">➕ Cliente nuevo…</option></select></div></div>
+   <div id="nvBox" class="hide grid2"><div><label for="nvNom">Razón social del cliente</label><input id="nvNom"></div><div><label for="nvCuit">CUIT</label><input id="nvCuit" inputmode="numeric"></div><div><label for="nvIva">Condición IVA</label><select id="nvIva"><option>Responsable Inscripto</option><option>Monotributo</option><option>Exento</option><option>Consumidor final</option></select></div><div><label for="nvMail">Mail</label><input id="nvMail" type="email"></div></div>
+   <div class="grid2"><div><label for="fTipo">Comprobante</label><select id="fTipo">${TIPOS.map((t) => `<option${t === (d.tipo || "Factura A") ? " selected" : ""}>${t}</option>`).join("")}</select></div>
+   <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:8px"><div><label for="fPV">Punto de venta</label><input id="fPV" inputmode="numeric" value="${esc(d.punto_venta || "")}"></div><div><label for="fNum">Número</label><input id="fNum" inputmode="numeric" value="${esc(d.numero || "")}"></div></div>
+   <div><label for="fFecha">Fecha</label><input id="fFecha" type="date" value="${esc(d.fecha || hoy())}"></div><div><label for="fVto">Vencimiento</label><input id="fVto" type="date" value="${esc(d.vencimiento || "")}"></div>
+   <div><label for="fMon">Moneda</label><select id="fMon">${["ARS", "USD", "EUR"].map((m) => `<option${m === (d.moneda || "ARS") ? " selected" : ""}>${m}</option>`).join("")}</select></div><div id="cotBox" class="${(d.moneda || "ARS") === "ARS" ? "hide" : ""}"><label for="fCot">Cotización (pesos por unidad)</label><input id="fCot" inputmode="decimal" value="${esc(dec(d.cotizacion))}"></div>
+   <div><label for="fNeto">Neto gravado</label><input id="fNeto" inputmode="decimal" value="${esc(dec(d.neto))}"></div><div><label for="fAli">Alícuota de IVA</label><select id="fAli">${["21", "10,5", "27", "0"].map((x) => `<option>${x}</option>`).join("")}</select></div>
+   <div><label for="fIva">IVA</label><input id="fIva" inputmode="decimal" value="${esc(dec(d.iva))}"></div><div><label for="fOtros">Otros (percepciones, no gravado)</label><input id="fOtros" inputmode="decimal" value="${esc(dec(d.otros))}"></div>
+   <div><label for="fTot">Total</label><input id="fTot" inputmode="decimal" value="${esc(dec(d.total))}" readonly style="font-weight:700"></div><div><label for="fCon">Concepto</label><input id="fCon" value="${esc(d.concepto || "")}" placeholder="Ej: venta de mercadería"></div></div>
+   <div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap"><button class="btn pri" id="fOk" type="button" style="flex:1">Guardar factura</button><button class="btn" id="fArca" type="button" disabled title="Se activa cuando la empresa esté conectada con ARCA">⚡ Emitir con ARCA (pronto)</button><button class="btn" id="fNo" type="button">Cancelar</button></div><p class="err" id="fErr"></p></div>`;
+  const tot = () => { $("fTot").value = dec(Math.round((numero($("fNeto").value) + numero($("fIva").value) + numero($("fOtros").value)) * 100) / 100) || ""; };
+  const calcIva = () => { $("fIva").value = dec(Math.round(numero($("fNeto").value) * numero($("fAli").value) * 100) / 10000) || ""; tot(); };
+  const sugerir = () => { if (ed) return; const emp = Number($("fEmp").value), e = empresas.find((x) => x.id === emp); if (!$("fPV").value && e?.punto_venta) $("fPV").value = e.punto_venta; const pv = Number($("fPV").value); if (pv) $("fNum").value = ultimo(emp, $("fTipo").value, pv) + 1; };
+  $("fNeto").oninput = calcIva; $("fAli").onchange = calcIva; $("fIva").oninput = tot; $("fOtros").oninput = tot;
+  $("fEmp").onchange = () => { $("fPV").value = ""; sugerir(); }; $("fTipo").onchange = sugerir; $("fPV").onchange = () => { $("fNum").value = ""; sugerir(); };
+  $("fMon").onchange = () => $("cotBox").classList.toggle("hide", $("fMon").value === "ARS");
+  $("fCli").onchange = () => { $("nvBox").classList.toggle("hide", $("fCli").value !== "nuevo"); const c = cli($("fCli").value); if (!ed && c.condicion_iva) $("fTipo").value = /inscripto/i.test(c.condicion_iva) ? "Factura A" : "Factura B"; sugerir(); };
+  sugerir();
+  $("fNo").onclick = () => vistaFacturas();
+  $("fOk").onclick = async () => {
+    const err = (t) => { $("fErr").textContent = t; $("fOk").disabled = false; };
+    const neto = numero($("fNeto").value), iva = numero($("fIva").value), otros = numero($("fOtros").value), total = Math.round((neto + iva + otros) * 100) / 100;
+    if (total <= 0) return err("Poné el neto (y el IVA).");
+    const moneda = $("fMon").value, cotizacion = moneda === "ARS" ? null : numero($("fCot").value) || null;
+    if (moneda !== "ARS" && !cotizacion) return err("Poné la cotización del día de la factura.");
+    $("fOk").disabled = true;
+    let cliente_id = Number($("fCli").value) || null;
+    if ($("fCli").value === "nuevo") {
+      const nombre = $("nvNom").value.trim(); if (!nombre) return err("Poné la razón social del cliente.");
+      const { data, error } = await sb.from("clientes").insert({ nombre, cuit: $("nvCuit").value.trim() || null, condicion_iva: $("nvIva").value, email: $("nvMail").value.trim() || null }).select().single();
+      if (error) return err("No se pudo crear el cliente: " + (/duplicate|unique/i.test(error.message) ? "ya existe uno con ese CUIT." : error.message));
+      clis.push(data); cliente_id = data.id;
+    }
+    if (!cliente_id) return err("Elegí el cliente.");
+    const fila = { empresa_id: Number($("fEmp").value), cliente_id, tipo: $("fTipo").value, punto_venta: Number($("fPV").value) || null, numero: Number($("fNum").value) || null, fecha: $("fFecha").value || hoy(), vencimiento: $("fVto").value || null, moneda, cotizacion, neto, iva, otros, total, concepto: $("fCon").value.trim() || null };
+    const r = ed ? await sb.from("facturas_venta").update(fila).eq("id", ed.id) : await sb.from("facturas_venta").insert(fila);
+    if (r.error) return err(/duplicate|unique/i.test(r.error.message) ? "Ya hay una factura con ese tipo, punto de venta y número en esa empresa." : "No se pudo guardar: " + r.error.message.replace(/^.*?: /, ""));
+    toast(ed ? "Factura actualizada." : "Factura cargada."); F.cli = String(cliente_id); await cargar(); vistaFacturas();
+  };
+}
+
+/* ------------------------------ COBRANZAS ------------------------------ */
+function vistaCobranzas() {
+  const T = $("tab");
+  const l = cobs.filter((c) => c.fecha >= F.desde && c.fecha <= F.hasta && (!F.empresa || String(c.empresa_id) === F.empresa)).map((c) => ({ ...c, f: fvs.find((f) => f.id === c.factura_id) || {} }));
+  T.innerHTML = `<div class="filt card" style="grid-template-columns:repeat(3,minmax(0,1fr))">${filtroEmp()}<div><label for="qD">Desde</label><input id="qD" type="date" value="${esc(F.desde)}"></div><div><label for="qH">Hasta</label><input id="qH" type="date" value="${esc(F.hasta)}"></div></div>
+   <div class="kpis"><div class="kpi main">Cobrado en el período<b>${esc(sumaPorMon(l.map((c) => ({ moneda: c.f.moneda || "ARS", v: Number(c.monto) })), (x) => x.v))}</b></div><div class="kpi">Cobranzas<b>${l.length}</b></div></div>
+   ${l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Fecha</th><th>Cliente</th><th>Empresa</th><th>Factura</th><th>Medio</th><th class="num">Monto</th></tr></thead><tbody>
+   ${l.map((c) => `<tr><td>${esc(fechaLinda(c.fecha))}</td><td>${esc(cli(c.f.cliente_id).nombre || "")}</td><td>${esc(nomEmp(c.empresa_id))}</td><td>${esc((c.f.tipo || "") + " " + nroFact(c.f))}</td><td>${esc([c.medio, c.referencia].filter(Boolean).join(" · "))}</td><td class="num"><b>${esc(fmt(c.monto, c.f.moneda || "ARS"))}</b></td></tr>`).join("")}</tbody></table></div>` : '<p class="mut">No hay cobranzas en el período.</p>'}`;
+  $("qEmp").onchange = () => { F.empresa = $("qEmp").value; vistaCobranzas(); };
+  $("qD").onchange = () => { F.desde = $("qD").value || F.desde; vistaCobranzas(); };
+  $("qH").onchange = () => { F.hasta = $("qH").value || F.hasta; vistaCobranzas(); };
+}
+
+/* ------------------------------ CLIENTES ------------------------------ */
+function vistaClientes() {
+  const T = $("tab"), edita = esAdmin() || yo.rol === "gerente";
+  T.innerHTML = `${edita ? `<div class="card" style="margin-bottom:16px"><h2 style="font-size:20px">Agregar cliente</h2><div class="grid2">
+    <div><label for="cNom">Razón social</label><input id="cNom"></div><div><label for="cCuit">CUIT</label><input id="cCuit" inputmode="numeric"></div>
+    <div><label for="cIva">Condición IVA</label><select id="cIva"><option>Responsable Inscripto</option><option>Monotributo</option><option>Exento</option><option>Consumidor final</option></select></div><div><label for="cMail">Mail</label><input id="cMail" type="email"></div>
+    <div><label for="cTel">Teléfono</label><input id="cTel"></div><div><label for="cDom">Domicilio</label><input id="cDom"></div></div>
+    <div style="margin-top:12px"><button class="btn pri" id="cOk" type="button">Agregar cliente</button></div><p class="err" id="cErr"></p></div>` : ""}
+   <input id="qBus" placeholder="Buscar cliente por nombre o CUIT" aria-label="Buscar cliente" style="margin-bottom:8px">
+   ${clis.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Cliente</th><th>CUIT</th><th>Contacto</th><th class="num">A cobrar</th><th></th></tr></thead><tbody id="cliT">
+   ${clis.map((c) => `<tr data-c="${c.id}" data-n="${esc(c.nombre.toLowerCase())}" data-k="${esc((c.cuit || "").replace(/\D/g, ""))}"><td><b>${esc(c.nombre)}</b><div class="mut">${esc(c.condicion_iva || "")}</div></td><td>${esc(c.cuit || "")}</td><td>${esc([c.email, c.telefono].filter(Boolean).join(" · "))}</td><td class="num"><b>${esc(sumaPorMon(fvs.filter((f) => f.cliente_id === c.id && enEmp(f) && saldo(f) > 0), saldo))}</b></td><td><button class="btn sm" data-ficha type="button">📂 Ficha</button></td></tr>`).join("")}</tbody></table></div>` : '<p class="mut">Todavía no hay clientes.</p>'}`;
+  $("qBus").oninput = () => { const q = $("qBus").value.trim().toLowerCase(), qd = q.replace(/\D/g, ""); T.querySelectorAll("#cliT tr").forEach((tr) => tr.classList.toggle("hide", !!q && !(tr.dataset.n.includes(q) || (qd && tr.dataset.k.includes(qd))))); };
+  $("cliT")?.addEventListener("click", (e) => { if (e.target.closest("[data-ficha]")) fichaCliente(cli(e.target.closest("tr").dataset.c)); });
+  if (!edita) return;
+  $("cOk").onclick = async () => {
+    const nombre = $("cNom").value.trim(); if (!nombre) return ($("cErr").textContent = "Poné la razón social.");
+    const { error } = await sb.from("clientes").insert({ nombre, cuit: $("cCuit").value.trim() || null, condicion_iva: $("cIva").value, email: $("cMail").value.trim() || null, telefono: $("cTel").value.trim() || null, domicilio: $("cDom").value.trim() || null });
+    if (error) return ($("cErr").textContent = /duplicate|unique/i.test(error.message) ? "Ya existe un cliente con ese CUIT." : "No se pudo guardar: " + error.message);
+    toast("Cliente agregado."); await cargar(); vistaClientes();
+  };
+}
+function fichaCliente(c) {
+  if (!c?.id) return;
+  document.querySelector(".prevx")?.remove();
+  const edita = esAdmin() || yo.rol === "gerente";
+  const fs = fvs.filter((f) => f.cliente_id === c.id && enEmp(f) && f.estado === "emitida"), ks = cobs.filter((k) => fs.some((f) => f.id === k.factura_id));
+  const mov = [...fs.map((f) => ({ fecha: f.fecha, moneda: f.moneda, det: f.tipo + " " + nroFact(f) + " · " + nomEmp(f.empresa_id), debe: esNC(f) ? 0 : Number(f.total), haber: esNC(f) ? Number(f.total) : 0 })),
+    ...ks.map((k) => { const f = fs.find((x) => x.id === k.factura_id); return { fecha: k.fecha, moneda: f.moneda, det: "Cobranza " + [k.medio, k.referencia].filter(Boolean).join(" · ") + " · " + f.tipo + " " + nroFact(f), debe: 0, haber: Number(k.monto) }; })].sort((a, b) => a.fecha.localeCompare(b.fecha));
+  const monedas = [...new Set(mov.map((m) => m.moneda))].sort();
+  const ov = document.createElement("div"); ov.className = "prevx";
+  ov.innerHTML = `<div class="prevbox" style="max-width:820px"><div class="prevtop"><div style="flex:1"><h2 style="margin:0">${esc(c.nombre)}</h2><div class="mut">${esc([c.cuit && "CUIT " + c.cuit, c.condicion_iva, c.domicilio, c.email, c.telefono].filter(Boolean).join(" · "))}</div></div><button class="btn sm" data-vfac type="button">🧾 Ver facturas</button><button class="btn" data-x type="button">Cerrar</button></div>
+   <div style="overflow:auto">
+   ${edita ? `<details class="card" style="margin-bottom:10px"><summary style="cursor:pointer;font-weight:600">Editar datos</summary><div class="grid2"><div><label for="eNom">Razón social</label><input id="eNom" value="${esc(c.nombre)}"></div><div><label for="eCuit">CUIT</label><input id="eCuit" value="${esc(c.cuit || "")}"></div><div><label for="eMail">Mail</label><input id="eMail" value="${esc(c.email || "")}"></div><div><label for="eTel">Teléfono</label><input id="eTel" value="${esc(c.telefono || "")}"></div><div><label for="eDom">Domicilio</label><input id="eDom" value="${esc(c.domicilio || "")}"></div><div><label for="eIva">Condición IVA</label><input id="eIva" value="${esc(c.condicion_iva || "")}"></div></div><button class="btn sm pri" data-guardar type="button" style="margin-top:8px">Guardar</button></details>` : ""}
+   <h3 style="margin:6px 0">Cuenta corriente</h3>
+   ${monedas.length ? monedas.map((m) => { let s = 0; return `<div class="scroll"><table class="cc"><thead><tr><th>Fecha</th><th>Movimiento</th><th class="num">Facturado</th><th class="num">Cobrado</th><th class="num">Saldo ${esc(m)}</th></tr></thead><tbody>${mov.filter((x) => x.moneda === m).map((x) => { s += x.debe - x.haber; return `<tr><td>${esc(fechaLinda(x.fecha))}</td><td>${esc(x.det)}</td><td class="num">${x.debe ? esc(fmt(x.debe, m)) : ""}</td><td class="num">${x.haber ? esc(fmt(x.haber, m)) : ""}</td><td class="num"><b>${esc(fmt(s, m))}</b></td></tr>`; }).join("")}</tbody></table></div>`; }).join("") : '<p class="mut">Sin movimientos.</p>'}
+   <p class="mut" style="font-size:13px">Saldo = lo facturado menos lo cobrado (lo que el cliente nos debe). Las notas de crédito restan.</p></div><p class="err" id="eErr"></p></div>`;
+  ov.onclick = async (ev) => {
+    if (ev.target === ov || ev.target.closest("[data-x]")) return ov.remove();
+    if (ev.target.closest("[data-vfac]")) { ov.remove(); tab = "facturas"; F.cli = String(c.id); return render(); }
+    if (ev.target.closest("[data-guardar]")) {
+      const { error } = await sb.from("clientes").update({ nombre: ov.querySelector("#eNom").value.trim() || c.nombre, cuit: ov.querySelector("#eCuit").value.trim() || null, email: ov.querySelector("#eMail").value.trim() || null, telefono: ov.querySelector("#eTel").value.trim() || null, domicilio: ov.querySelector("#eDom").value.trim() || null, condicion_iva: ov.querySelector("#eIva").value.trim() || null }).eq("id", c.id);
+      if (error) return (ov.querySelector("#eErr").textContent = error.message);
+      ov.remove(); toast("Cliente actualizado."); await cargar(); render();
+    }
+  };
+  document.body.appendChild(ov);
+}
+
+/* ------------------------------ FACTURAR CON ARCA (preparación) ------------------------------ */
+function vistaArca() {
+  const T = $("tab");
+  T.innerHTML = `<div class="card"><h2 style="font-size:22px">Facturar con ARCA desde Gasti</h2>
+   <p>Para emitir facturas electrónicas con CAE, cada empresa se conecta con ARCA por separado. Cargá acá el CUIT y el punto de venta "Web Services" de cada una. Cuando esté el certificado, se activa el botón <b>⚡ Emitir con ARCA</b>.</p>
+   <div class="scroll"><table class="stack"><thead><tr><th>Empresa</th><th>CUIT</th><th>Condición IVA</th><th>Punto de venta</th><th>ARCA</th><th></th></tr></thead><tbody id="eT">
+   ${empresas.map((e) => `<tr data-e="${e.id}"><td><b>${esc(e.nombre)}</b></td><td><input class="eCuit" value="${esc(e.cuit || "")}" placeholder="30-12345678-9" style="max-width:160px"></td><td><select class="eIva" style="max-width:200px"><option value="">—</option>${["Responsable Inscripto", "Monotributo", "Exento"].map((x) => `<option${x === e.condicion_iva ? " selected" : ""}>${x}</option>`).join("")}</select></td><td><input class="ePV" inputmode="numeric" value="${esc(e.punto_venta || "")}" style="max-width:90px"></td><td><span class="badge b-pendiente">Sin certificado</span></td><td><button class="btn sm" data-g type="button">Guardar</button></td></tr>`).join("")}</tbody></table></div>
+   <p class="mut" style="font-size:13px">Lo que falta por empresa (con la clave fiscal): 1) dar de alta un punto de venta "Web Services", 2) el certificado (Gasti genera el pedido), 3) autorizar el servicio de factura electrónica. Te guío paso a paso cuando la tengas.</p></div>`;
+  $("eT").onclick = async (ev) => {
+    if (!ev.target.closest("[data-g]")) return;
+    const tr = ev.target.closest("tr");
+    const { error } = await sb.from("empresas").update({ cuit: tr.querySelector(".eCuit").value.trim() || null, condicion_iva: tr.querySelector(".eIva").value || null, punto_venta: Number(tr.querySelector(".ePV").value) || null }).eq("id", Number(tr.dataset.e));
+    if (error) return toast("No se pudo guardar: " + error.message, 5000);
+    const r = await sb.from("empresas").select("*").order("id"); empresas = r.data || empresas; toast("Guardado.");
+  };
+}
+
+$("salir").onclick = async () => { await sb.auth.signOut(); location.reload(); };
+alCambiarSesion(() => { if (!ses) iniciar(); });
+iniciar().catch(() => {});
+}
