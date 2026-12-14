@@ -55,6 +55,7 @@ Deno.serve(async (req) => {
   if (body.modo === "cotizacion") return cotizacion(body);
   if (body.modo === "serie") return serie(body);
   if (body.modo === "factura") return conClaude(() => facturaProv(body));
+  if (body.modo === "cobro") return conClaude(() => cobro(body));
   if (body.modo === "resumen") return conClaude(() => resumen(body));
   if (body.modo === "pregunta") return conClaude(() => pregunta(body, sb));
   const imagen = body.imagen ?? "";
@@ -281,6 +282,43 @@ const esquemaFactura = {
     },
   },
 };
+/* ---------------- Comprobante de cobro: cheque, e-cheq o transferencia ---------------- */
+const esquemaCobro = {
+  type: "object", additionalProperties: false,
+  required: ["medio", "banco", "numero", "importe", "moneda", "fecha", "fecha_cobro", "pagador", "pagador_cuit", "beneficiario", "observaciones"],
+  properties: {
+    medio: { type: "string", enum: ["Cheque", "E-cheq", "Transferencia", "Otro"], description: "Cheque = cheque de papel; E-cheq = cheque electrónico (captura o comprobante del banco); Transferencia = comprobante de transferencia, depósito o pago" },
+    banco: { type: "string", description: "Banco del cheque, o banco/billetera desde donde se transfirió" },
+    numero: { type: "string", description: "Número de cheque o de operación/transacción" },
+    importe: { type: "number" },
+    moneda: { type: "string", description: "ARS o USD" },
+    fecha: { type: "string", description: "Fecha de emisión del cheque o de la transferencia, AAAA-MM-DD" },
+    fecha_cobro: { type: "string", description: "Fecha de pago/cobro del cheque (diferido) o de acreditación, AAAA-MM-DD; vacía si es la misma" },
+    pagador: { type: "string", description: "Librador del cheque u ordenante de la transferencia (quien paga)" },
+    pagador_cuit: { type: "string" },
+    beneficiario: { type: "string", description: "A la orden de / destinatario" },
+    observaciones: { type: "string" },
+  },
+};
+async function cobro(b: { imagen?: string; tipo?: string; empresas?: string[] }) {
+  const imagen = b.imagen ?? "";
+  if (!imagen || imagen.length > 8_000_000) return json({ error: "Falta la imagen o es muy grande" }, 400);
+  const tipo = ["image/jpeg", "image/png", "image/webp"].includes(b.tipo ?? "") ? b.tipo! : "image/jpeg";
+  const empresas = (Array.isArray(b.empresas) ? b.empresas : []).map((x) => String(x).slice(0, 80)).slice(0, 20);
+  const r: any = await cliente().messages.create({
+    model: modelo(), max_tokens: 3000,
+    output_config: { effort: "low", format: { type: "json_schema", schema: esquemaCobro } },
+    messages: [{ role: "user", content: [
+      { type: "image", source: { type: "base64", media_type: tipo, data: imagen } },
+      { type: "text", text: "Es un comprobante de un COBRO que recibió una empresa argentina: un cheque de papel, un e-cheq (cheque electrónico) o un comprobante de transferencia/pago. " +
+        (empresas.length ? `Empresas del grupo (las que cobran): ${empresas.join(", ")}. ` : "") +
+        "Importe como número (sin puntos de miles). Fechas en AAAA-MM-DD. Si algo no se lee, dejalo vacío y avisalo en observaciones." },
+    ] }],
+  } as any);
+  if (r.stop_reason === "refusal") return json({ error: "No se pudo leer el comprobante" }, 422);
+  return json({ datos: JSON.parse(textoDe(r)) });
+}
+
 async function facturaProv(b: { imagen?: string; tipo?: string; empresas?: string[]; cuits?: string[] }) {
   const cuits = (Array.isArray(b.cuits) ? b.cuits : []).map((c) => String(c).replace(/[^\d-]/g, "")).filter(Boolean).slice(0, 20);
   const imagen = b.imagen ?? "";

@@ -103,7 +103,8 @@ async function accionFactura(e) {
     d.querySelector("button").onclick = async () => { const { error } = await sb.from("facturas_venta").update({ estado: "anulada" }).eq("id", f.id); if (error) return toast(error.message.replace(/^.*?: /, ""), 5000); toast("Factura anulada."); await cargar(); vistaFacturas(); };
     return;
   }
-  if (a === "cobrar") {
+  if (a === "cobrar") return nuevaCobranza(f);
+  if (a === "cobrarViejo") {
     tr.querySelector(".rech")?.remove();
     const d = document.createElement("div"); d.className = "rech"; d.style.flexWrap = "wrap";
     d.innerHTML = `<input class="cM" inputmode="decimal" value="${esc(dec(saldo(f)))}" aria-label="Monto cobrado" style="max-width:130px"><select class="cMed" aria-label="Medio" style="max-width:150px;min-height:36px"><option>Transferencia</option><option>Cheque</option><option>E-cheq</option><option>Efectivo</option><option>Tarjeta</option><option>Retención</option></select><input class="cF" type="date" value="${hoy()}" aria-label="Fecha" style="max-width:150px"><input class="cR" placeholder="Nº de operación (opcional)" aria-label="Referencia" style="max-width:200px">${(() => { const l = ctasTes.filter((c) => c.empresa_id === f.empresa_id && c.moneda === f.moneda); return l.length ? `<select class="cCta" aria-label="Cuenta" style="max-width:220px;min-height:36px"><option value="">¿A qué cuenta entró?</option>${l.map((c) => `<option value="${c.id}">${c.tipo === "caja" ? "💵" : "🏦"} ${esc(c.nombre)}</option>`).join("")}</select>` : ""; })()}<button class="btn sm pri" type="button">Guardar cobranza</button>`;
@@ -226,14 +227,125 @@ function formFactura(d) {
   };
 }
 
+/* -------------------- REGISTRAR COBRANZA CON COMPROBANTE --------------------
+   Cheque, e-cheq, transferencia (con foto o captura que Gasti lee) o efectivo. Se elige el cliente y a qué factura(s) va. */
+const MEDIOS_COBRO = { Cheque: "📝 Cheque", "E-cheq": "💻 E-cheq", Transferencia: "🏦 Transferencia o pago", Efectivo: "💵 Efectivo" };
+function nuevaCobranza(pre = null) {
+  const emps = misEmpresas().filter((e) => puedeCobrar(e.id)); if (!emps.length) return toast("Tu nivel no registra cobranzas.");
+  const C = { medio: "", jpg: null, emp: pre ? pre.empresa_id : Number(F.empresa) && emps.some((e) => e.id === Number(F.empresa)) ? Number(F.empresa) : emps[0].id, cli: pre ? pre.cliente_id : "", imp: pre ? saldo(pre) : 0, asig: {}, x: {} };
+  if (pre) C.asig[pre.id] = saldo(pre);
+  const ov = document.createElement("div"); ov.className = "prevx"; document.body.appendChild(ov);
+  const cerrar = () => ov.remove();
+  const paso1 = () => {
+    ov.innerHTML = `<div class="prevbox" style="max-width:640px"><div class="prevtop"><h2 style="font-size:24px;flex:1">¿Cómo pagó?</h2><button class="btn sm" data-x type="button">Cancelar</button></div>
+     <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">${Object.entries(MEDIOS_COBRO).map(([k, v]) => `<button class="btn" data-m="${k}" type="button" style="min-height:70px;font-size:18px">${v}</button>`).join("")}</div>
+     <p class="mut" style="margin:0">Con cheque, e-cheq o transferencia le sacás una foto (o subís la captura o el PDF) y Gasti completa los datos.</p></div>`;
+    ov.onclick = (e) => { if (e.target.closest("[data-x]")) return cerrar(); const b = e.target.closest("[data-m]"); if (!b) return; C.medio = b.dataset.m; C.medio === "Efectivo" ? form() : paso2(); };
+  };
+  const paso2 = () => {
+    ov.innerHTML = `<div class="prevbox" style="max-width:640px"><div class="prevtop"><h2 style="font-size:24px;flex:1">${MEDIOS_COBRO[C.medio]}</h2><button class="btn sm" data-x type="button">Cancelar</button></div>
+     <div style="display:flex;gap:10px;flex-wrap:wrap"><label class="btn pri" for="cbCam" style="cursor:pointer">📷 Sacar foto</label><input id="cbCam" type="file" accept="image/*" capture="environment" class="hide">
+     <label class="btn" for="cbArch" style="cursor:pointer">📎 Subir captura o PDF</label><input id="cbArch" type="file" accept="image/*,application/pdf" class="hide">
+     <button class="btn" data-sin type="button">Cargar a mano, sin foto</button></div><p class="mut" id="cbEst" style="margin:0"></p></div>`;
+    ov.onclick = (e) => { if (e.target.closest("[data-x]")) return cerrar(); if (e.target.closest("[data-sin]")) form(); };
+    const leer = async (f) => {
+      if (!f) return; $("cbEst").textContent = "Gasti está leyendo el comprobante…";
+      try {
+        C.jpg = await gxImagenJpeg(f, f.name);
+        const { data, error } = await sb.functions.invoke("leer-ticket", { body: { modo: "cobro", imagen: await gxB64(C.jpg), tipo: "image/jpeg", empresas: empresas.map((e) => e.nombre) } });
+        if (error || !data?.datos) throw error || new Error("sin datos");
+        C.x = data.datos;
+        if (C.x.medio && MEDIOS_COBRO[C.x.medio] && C.x.medio !== "Efectivo") C.medio = C.x.medio;
+        if (Number(C.x.importe) > 0) C.imp = Number(C.x.importe);
+        const cc = soloDig(C.x.pagador_cuit), pn = String(C.x.pagador || "").toLowerCase().trim();
+        const c = clis.find((k) => cc && soloDig(k.cuit) === cc) || clis.find((k) => pn && (k.nombre.toLowerCase().includes(pn) || pn.includes(k.nombre.toLowerCase())));
+        if (c) C.cli = c.id;
+        const conE = c && fvs.find((f) => f.cliente_id === c.id && saldo(f) > 0 && emps.some((e) => e.id === f.empresa_id)); if (conE && !pre) C.emp = conE.empresa_id;
+      } catch { toast("No pude leer el comprobante: completá los datos a mano.", 5000); }
+      form();
+    };
+    $("cbCam").onchange = (e) => leer(e.target.files[0]); $("cbArch").onchange = (e) => leer(e.target.files[0]);
+  };
+  const pend = () => fvs.filter((f) => f.empresa_id === C.emp && f.cliente_id === Number(C.cli) && saldo(f) > 0).sort((a, b) => a.fecha.localeCompare(b.fecha));
+  const repartir = () => { let r = C.imp; C.asig = {}; for (const f of pend()) { if (r <= 0) break; const v = Math.min(r, saldo(f)); C.asig[f.id] = Math.round(v * 100) / 100; r -= v; } };
+  const form = () => {
+    const x = C.x, cheque = C.medio === "Cheque" || C.medio === "E-cheq", foto = C.jpg ? URL.createObjectURL(C.jpg) : "";
+    const cliOpts = clis.filter((c) => c.activo !== false).map((c) => `<option value="${c.id}"${c.id === Number(C.cli) ? " selected" : ""}>${esc(c.nombre)}${c.cuit ? " · " + esc(c.cuit) : ""}</option>`).join("");
+    ov.innerHTML = `<div class="prevbox" style="max-width:880px"><div class="prevtop"><h2 style="font-size:24px;flex:1">${MEDIOS_COBRO[C.medio]}</h2><button class="btn sm" data-x type="button">Cancelar</button></div>
+     <div style="overflow:auto;display:flex;flex-direction:column;gap:10px">
+     <div style="display:grid;grid-template-columns:${foto ? "minmax(0,220px) " : ""}minmax(0,1fr);gap:14px">${foto ? `<img src="${foto}" alt="Comprobante" style="width:100%;border-radius:10px;border:1px solid var(--line);cursor:zoom-in" data-z>` : ""}
+     <div class="grid2" style="gap:0 10px">
+      <div><label for="cbEmp">Empresa que cobra</label><select id="cbEmp">${emps.map((e) => `<option value="${e.id}"${e.id === C.emp ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div>
+      <div><label for="cbCli">Cliente que paga</label><select id="cbCli"><option value="">Elegí el cliente…</option>${cliOpts}</select></div>
+      <div><label for="cbImp">Importe</label><input id="cbImp" inputmode="decimal" value="${esc(dec(C.imp || ""))}"></div>
+      <div><label for="cbFec">Fecha en que lo recibiste</label><input id="cbFec" type="date" value="${esc(x.fecha && C.medio === "Transferencia" ? x.fecha : hoy())}"></div>
+      ${C.medio !== "Efectivo" ? `<div><label for="cbBco">Banco</label><input id="cbBco" value="${esc(x.banco || "")}"></div>
+      <div><label for="cbNum">${cheque ? "Número de cheque" : "Número de operación"}</label><input id="cbNum" value="${esc(x.numero || "")}"></div>
+      <div><label for="cbCob">${cheque ? "Fecha de pago del cheque" : "Fecha de acreditación"}</label><input id="cbCob" type="date" value="${esc(x.fecha_cobro || (cheque ? x.fecha || "" : ""))}"></div>
+      <div><label for="cbPag">${cheque ? "Librador" : "Quién transfirió"}</label><input id="cbPag" value="${esc(x.pagador || "")}"></div>
+      <div><label for="cbCuit">CUIT de quien paga</label><input id="cbCuit" value="${esc(x.pagador_cuit || "")}"></div>` : ""}
+      <div><label for="cbCta">¿A qué cuenta entra?</label><select id="cbCta"></select></div>
+     </div></div>
+     ${x.observaciones ? `<p class="mut" style="margin:0">Gasti: ${esc(x.observaciones)}</p>` : ""}
+     <h3 style="margin:6px 0 0;font-size:18px">¿Qué factura(s) paga?</h3><div id="cbFacts"></div></div>
+     <div class="prevbot"><span id="cbTot" style="flex:1"></span><button class="btn pri" id="cbOk" type="button">Guardar cobranza</button></div><p class="err" id="cbErr"></p></div>`;
+    const ctas = () => { const l = ctasTes.filter((c) => c.empresa_id === C.emp); $("cbCta").innerHTML = `<option value="">${l.length ? "Elegí la cuenta (opcional)" : "No hay cuentas en Tesorería"}</option>` + l.map((c) => `<option value="${c.id}"${(C.medio === "Efectivo" && c.tipo === "caja") || (cheque && /cheque|valores/i.test(c.nombre)) ? " selected" : ""}>${c.tipo === "caja" ? "💵" : "🏦"} ${esc(c.nombre)} (${esc(c.moneda)})</option>`).join(""); };
+    const facts = () => {
+      const l = pend();
+      $("cbFacts").innerHTML = !C.cli ? '<p class="mut">Elegí el cliente para ver sus facturas a cobrar.</p>' : !l.length ? '<p class="mut">Este cliente no tiene facturas a cobrar en esta empresa.</p>'
+        : `<div style="display:flex;gap:8px;margin-bottom:6px"><button class="btn sm" data-rep type="button">Repartir solo (las más viejas primero)</button></div><table><thead><tr><th></th><th>Factura</th><th>Fecha</th><th class="num">Saldo</th><th class="num">Aplica</th></tr></thead><tbody>${l.map((f) => `<tr data-f="${f.id}"><td><input type="checkbox" class="cbCk" aria-label="Elegir factura"${C.asig[f.id] ? " checked" : ""}></td><td>${esc(f.tipo)} ${esc(nroFact(f))}${f.vencimiento && f.vencimiento < hoy() ? ' <span class="badge b-rechazado">Vencida</span>' : ""}</td><td>${esc(fechaLinda(f.fecha))}</td><td class="num">${esc(fmt(saldo(f), f.moneda))}</td><td class="num"><input class="cbAp" inputmode="decimal" value="${esc(dec(C.asig[f.id] || ""))}" aria-label="Monto que aplica" style="max-width:130px;min-height:38px"></td></tr>`).join("")}</tbody></table>`;
+      tot();
+    };
+    const tot = () => {
+      const a = Object.values(C.asig).reduce((t, v) => t + (Number(v) || 0), 0), dif = Math.round((C.imp - a) * 100) / 100;
+      $("cbTot").innerHTML = `Asignado <b>${esc(fmt(a))}</b> de ${esc(fmt(C.imp))}${dif > 0.009 ? ` · <span style="color:#b7791f">quedan ${esc(fmt(dif))} sin asignar</span>` : dif < -0.009 ? ` · <span style="color:#c0260a">te pasaste ${esc(fmt(-dif))}</span>` : " ✅"}`;
+    };
+    ctas(); if (C.cli && !Object.keys(C.asig).length) repartir(); facts();
+    $("cbEmp").onchange = () => { C.emp = Number($("cbEmp").value); C.asig = {}; ctas(); repartir(); facts(); };
+    $("cbCli").onchange = () => { C.cli = $("cbCli").value; if (!pend().length) { const o = fvs.find((f) => f.cliente_id === Number(C.cli) && saldo(f) > 0 && emps.some((e) => e.id === f.empresa_id)); if (o) { C.emp = o.empresa_id; $("cbEmp").value = String(o.empresa_id); ctas(); } } repartir(); facts(); };
+    $("cbImp").oninput = () => { C.imp = numero($("cbImp").value); tot(); };
+    $("cbImp").onchange = () => { C.imp = numero($("cbImp").value); repartir(); facts(); };
+    ov.onclick = (e) => { if (e.target.closest("[data-x]")) return cerrar(); if (e.target.closest("[data-z]")) return zoom(foto); if (e.target.closest("[data-rep]")) { repartir(); facts(); } };
+    ov.onchange = (e) => {
+      const tr = e.target.closest("tr[data-f]"); if (!tr) return; const f = fvs.find((k) => k.id === tr.dataset.f);
+      if (e.target.classList.contains("cbCk")) { if (e.target.checked) { const ya = Object.entries(C.asig).filter(([k]) => k !== f.id).reduce((t, [, v]) => t + Number(v), 0); C.asig[f.id] = Math.max(0, Math.min(saldo(f), Math.round((C.imp - ya) * 100) / 100)) || saldo(f); } else delete C.asig[f.id]; facts(); }
+      if (e.target.classList.contains("cbAp")) { const v = numero(e.target.value); if (v > 0) C.asig[f.id] = Math.min(v, saldo(f)); else delete C.asig[f.id]; facts(); }
+    };
+    $("cbOk").onclick = async () => {
+      const err = (t) => ($("cbErr").textContent = t);
+      const asig = Object.entries(C.asig).filter(([, v]) => Number(v) > 0), suma = asig.reduce((t, [, v]) => t + Number(v), 0);
+      if (!C.cli) return err("Elegí el cliente."); if (!(C.imp > 0)) return err("Poné el importe.");
+      if (!asig.length) return err("Elegí al menos una factura."); if (suma > C.imp + 0.009) return err("Lo asignado supera el importe.");
+      $("cbOk").disabled = true; $("cbOk").textContent = "Guardando…";
+      const v = (id) => ($(id) ? $(id).value.trim() : "");
+      let foto_path = null;
+      if (C.jpg) { foto_path = ses.user.id + "/cobro-" + crypto.randomUUID() + ".jpg"; const up = await sb.storage.from("tickets").upload(foto_path, C.jpg, { contentType: "image/jpeg" }); if (up.error) foto_path = null; }
+      const lote = crypto.randomUUID(), cta = Number($("cbCta").value) || null;
+      const ref = [v("cbBco"), v("cbNum") && (C.medio === "Transferencia" ? "Op. " : "Nº ") + v("cbNum"), v("cbCob") && (C.medio === "Transferencia" ? "acred. " : "pago ") + fechaLinda(v("cbCob")), v("cbPag")].filter(Boolean).join(" · ") || null;
+      const extra = { foto_path, pago_banco: v("cbBco") || null, pago_numero: v("cbNum") || null, pago_fecha_cobro: v("cbCob") || null, pago_emisor: v("cbPag") || null, pago_cuit: v("cbCuit") || null, pago_lote: lote };
+      const filas = asig.map(([fid, m]) => { const f = fvs.find((k) => k.id === fid); return { factura_id: fid, empresa_id: f.empresa_id, monto: Math.round(Number(m) * 100) / 100, medio: C.medio, fecha: v("cbFec") || hoy(), referencia: ref, ...(cta && ctasTes.find((c) => c.id === cta)?.moneda === f.moneda ? { cuenta_id: cta } : {}) }; });
+      let r = await sb.from("cobranzas").insert(filas.map((f) => ({ ...f, ...extra })));
+      let sinFoto = false;
+      if (r.error && /column|pago_|foto_path/i.test(r.error.message)) { sinFoto = true; r = await sb.from("cobranzas").insert(filas); }
+      if (r.error) { $("cbOk").disabled = false; $("cbOk").textContent = "Guardar cobranza"; return err("No se pudo guardar: " + r.error.message); }
+      cerrar(); toast(`✅ Cobranza registrada en ${filas.length} factura${filas.length === 1 ? "" : "s"}${cta ? " y en Tesorería" : ""}.${sinFoto && foto_path ? " (La foto se guarda cuando corras cobros.sql.)" : ""}`, 6000);
+      await cargar(); render();
+    };
+  };
+  paso1();
+}
+
 /* ------------------------------ COBRANZAS ------------------------------ */
 function vistaCobranzas() {
   const T = $("tab");
   const l = cobs.filter((c) => c.fecha >= F.desde && c.fecha <= F.hasta && (!F.empresa || String(c.empresa_id) === F.empresa)).map((c) => ({ ...c, f: fvs.find((f) => f.id === c.factura_id) || {} }));
-  T.innerHTML = `<div class="filt card" style="grid-template-columns:repeat(3,minmax(0,1fr))">${filtroEmp()}<div><label for="qD">Desde</label><input id="qD" type="date" value="${esc(F.desde)}"></div><div><label for="qH">Hasta</label><input id="qH" type="date" value="${esc(F.hasta)}"></div></div>
+  const cobra = misEmpresas().some((e) => puedeCobrar(e.id));
+  T.innerHTML = `${cobra ? '<div style="margin-bottom:14px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn pri" id="bCobro" type="button">➕ Registrar cobranza</button><span class="mut" style="align-self:center">Cheque, e-cheq, transferencia o efectivo. Sacale una foto y elegí a qué factura va.</span></div>' : ""}<div class="filt card" style="grid-template-columns:repeat(3,minmax(0,1fr))">${filtroEmp()}<div><label for="qD">Desde</label><input id="qD" type="date" value="${esc(F.desde)}"></div><div><label for="qH">Hasta</label><input id="qH" type="date" value="${esc(F.hasta)}"></div></div>
    <div class="kpis"><div class="kpi main">Cobrado en el período<b>${esc(sumaPorMon(l.map((c) => ({ moneda: c.f.moneda || "ARS", v: Number(c.monto) })), (x) => x.v))}</b></div><div class="kpi">Cobranzas<b>${l.length}</b></div></div>
    ${l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Fecha</th><th>Cliente</th><th>Empresa</th><th>Factura</th><th>Medio</th><th class="num">Monto</th></tr></thead><tbody>
-   ${l.map((c) => `<tr><td>${esc(fechaLinda(c.fecha))}</td><td>${esc(cli(c.f.cliente_id).nombre || "")}</td><td>${esc(nomEmp(c.empresa_id))}</td><td>${esc((c.f.tipo || "") + " " + nroFact(c.f))}</td><td>${esc([c.medio, c.referencia].filter(Boolean).join(" · "))}</td><td class="num"><b>${esc(fmt(c.monto, c.f.moneda || "ARS"))}</b></td></tr>`).join("")}</tbody></table></div>` : '<p class="mut">No hay cobranzas en el período.</p>'}`;
+   ${l.map((c) => `<tr><td>${esc(fechaLinda(c.fecha))}</td><td>${esc(cli(c.f.cliente_id).nombre || "")}</td><td>${esc(nomEmp(c.empresa_id))}</td><td>${esc((c.f.tipo || "") + " " + nroFact(c.f))}</td><td>${esc([c.medio, c.referencia].filter(Boolean).join(" · "))}${c.pago_fecha_cobro ? `<div class="mut">${c.medio === "Transferencia" ? "Acreditación" : "Se cobra el"} ${esc(fechaLinda(c.pago_fecha_cobro))}${c.pago_fecha_cobro > hoy() ? " ⏳" : ""}</div>` : ""}${c.pago_emisor ? `<div class="mut">${esc(c.pago_emisor)}</div>` : ""}${c.foto_path ? `<button class="btn sm" data-foto="${esc(c.foto_path)}" type="button" style="margin-top:4px">📷 Ver comprobante</button>` : ""}</td><td class="num"><b>${esc(fmt(c.monto, c.f.moneda || "ARS"))}</b></td></tr>`).join("")}</tbody></table></div>` : '<p class="mut">No hay cobranzas en el período.</p>'}`;
+  if ($("bCobro")) $("bCobro").onclick = () => nuevaCobranza();
+  T.onclick = async (e) => { const b = e.target.closest("[data-foto]"); if (!b) return; const { data, error } = await sb.storage.from("tickets").createSignedUrl(b.dataset.foto, 600); if (error) return toast("No se pudo abrir la foto."); zoom(data.signedUrl); };
   $("qEmp").onchange = () => { F.empresa = $("qEmp").value; vistaCobranzas(); };
   $("qD").onchange = () => { F.desde = $("qD").value || F.desde; vistaCobranzas(); };
   $("qH").onchange = () => { F.hasta = $("qH").value || F.hasta; vistaCobranzas(); };
