@@ -24,8 +24,8 @@ async function iniciar() {
   const e = await sb.from("empresas").select("*").order("id"); empresas = e.data || [];
   const q = new URLSearchParams(location.search).get("emp");
   if (q && misEmpresas().some((x) => String(x.id) === q)) localStorage.setItem("gasti-empresa", q);
-  emp = empresaGuardada(misEmpresas());
-  barraEmpresa(misEmpresas(), (v) => { emp = v; cargar(); });
+  emp = misEmpresas().length === 1 ? String(misEmpresas()[0].id) : empresaGuardada(misEmpresas());
+  if (misEmpresas().length > 1) barraEmpresa(misEmpresas(), (v) => { emp = v; cargar(); });
   await cargar();
 }
 
