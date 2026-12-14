@@ -2,7 +2,7 @@
 {
 $("gs").innerHTML = GASTI_SVG;
 const main = $("main");
-let ctasTes = [], productos = [], itemsOk = false;
+let ctasTes = [], productos = [], itemsOk = false, remitos = [], remitosOk = false;
 let ses = null, yo = null, empresas = [], clis = [], fvs = [], cobs = [], tab = new URLSearchParams(location.search).get("tab") || "facturas";
 const F = { empresa: "", estado: "abiertas", cli: "", desde: hoy().slice(0, 8) + "01", hasta: hoy() };
 const TIPOS = ["Factura A", "Factura B", "Factura C", "Factura E", "Nota de crédito A", "Nota de crédito B", "Nota de crédito C", "Nota de débito A", "Nota de débito B", "Nota de débito C"];
@@ -39,12 +39,14 @@ async function cargar() {
   const ct = await sb.from("cuentas_tes").select("*").eq("activa", true).order("nombre"); ctasTes = ct.error ? [] : ct.data || [];
   const [pr, fi] = await Promise.all([sb.from("productos").select("id,empresa_id,nombre,codigo,unidad,costo,precio,activo").order("nombre"), sb.from("factura_items").select("id").limit(1)]);
   productos = pr.error ? [] : pr.data || []; itemsOk = !fi.error;
+  const rv = await sb.from("remitos_venta").select("*").order("numero", { ascending: false }).limit(5000);
+  remitosOk = !rv.error; remitos = rv.data || [];
 }
 function render() {
   const b = (t, n) => `<button data-t="${t}" class="${tab === t ? "on" : ""}">${n}</button>`;
-  main.innerHTML = `<div class="tabs">${b("facturas", "Facturas a cobrar")}${b("cobranzas", "Cobranzas")}${b("clientes", "Clientes")}${esAdmin() ? b("arca", "🔌 Facturar con ARCA") : ""}</div><div id="tab"></div>`;
+  main.innerHTML = `<div class="tabs">${b("facturas", "Facturas a cobrar")}${b("cobranzas", "Cobranzas")}${remitosOk ? b("remitos", "🚚 Remitos de entrega") : ""}${b("clientes", "Clientes")}${esAdmin() ? b("arca", "🔌 Facturar con ARCA") : ""}</div><div id="tab"></div>`;
   main.querySelector(".tabs").onclick = (e) => { const t = e.target.dataset.t; if (t) { tab = t; F.cli = ""; render(); } };
-  ({ facturas: vistaFacturas, cobranzas: vistaCobranzas, clientes: vistaClientes, arca: vistaArca }[tab] || vistaFacturas)();
+  ({ facturas: vistaFacturas, cobranzas: vistaCobranzas, clientes: vistaClientes, arca: vistaArca, remitos: vistaRemitos }[tab] || vistaFacturas)();
 }
 const filtroEmp = () => `<div><label for="qEmp">Empresa</label><select id="qEmp"><option value="">Todas</option>${misEmpresas().map((e) => `<option value="${e.id}"${String(e.id) === F.empresa ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div>`;
 const enEmp = (f) => (!F.empresa || String(f.empresa_id) === F.empresa) && misEmpresas().some((e) => e.id === f.empresa_id);
@@ -141,6 +143,7 @@ function formFactura(d) {
    <div><label for="fNeto">Neto gravado</label><input id="fNeto" inputmode="decimal" value="${esc(dec(d.neto))}"></div><div><label for="fAli">Alícuota de IVA</label><select id="fAli">${["21", "10,5", "27", "0"].map((x) => `<option>${x}</option>`).join("")}</select></div>
    <div><label for="fIva">IVA</label><input id="fIva" inputmode="decimal" value="${esc(dec(d.iva))}"></div><div><label for="fOtros">Otros (percepciones, no gravado)</label><input id="fOtros" inputmode="decimal" value="${esc(dec(d.otros))}"></div>
    <div><label for="fTot">Total</label><input id="fTot" inputmode="decimal" value="${esc(dec(d.total))}" readonly style="font-weight:700"></div><div><label for="fCon">Concepto</label><input id="fCon" value="${esc(d.concepto || "")}" placeholder="Ej: venta de mercadería"></div></div>
+   ${remitosOk ? '<div id="fRemBox" class="hide"><label for="fRem">Remito de esta venta (si la mercadería ya se entregó con remito, no se descuenta dos veces)</label><select id="fRem"></select></div>' : ""}
    <div id="fItems"></div>
    <div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap"><button class="btn pri" id="fOk" type="button" style="flex:1">Guardar factura</button><button class="btn" id="fArca" type="button" disabled title="Se activa cuando la empresa esté conectada con ARCA">⚡ Emitir con ARCA (pronto)</button><button class="btn" id="fNo" type="button">Cancelar</button></div><p class="err" id="fErr"></p></div>`;
   const tot = () => { $("fTot").value = dec(Math.round((numero($("fNeto").value) + numero($("fIva").value) + numero($("fOtros").value)) * 100) / 100) || ""; };
@@ -151,6 +154,14 @@ function formFactura(d) {
   $("fMon").onchange = () => $("cotBox").classList.toggle("hide", $("fMon").value === "ARS");
   $("fCli").onchange = () => { $("nvBox").classList.toggle("hide", $("fCli").value !== "nuevo"); const c = cli($("fCli").value); if (!ed && c.condicion_iva) $("fTipo").value = /inscripto/i.test(c.condicion_iva) ? "Factura A" : "Factura B"; sugerir(); };
   sugerir();
+  const remOpts = () => {
+    if (!remitosOk) return;
+    const emp = Number($("fEmp").value), c = Number($("fCli").value), ya = ed ? remitos.find((r) => r.factura_id === ed.id) : null;
+    const l = remitos.filter((r) => r.estado === "emitido" && r.empresa_id === emp && r.cliente_id === c && (!r.factura_id || r.factura_id === ed?.id));
+    $("fRem").innerHTML = '<option value="">Sin remito</option>' + l.map((r) => `<option value="${r.id}"${ya && ya.id === r.id ? " selected" : ""}>R-${String(r.numero).padStart(8, "0")} · ${esc(fechaLinda(r.fecha))}</option>`).join("");
+    $("fRemBox").classList.toggle("hide", !l.length);
+  };
+  remOpts(); $("fEmp").addEventListener("change", remOpts); $("fCli").addEventListener("change", remOpts);
   let det = null;
   const armarDet = (items) => { if (!itemsOk || !$("fItems")) return; det = detalleItems($("fItems"), { productos, empresa: () => $("fEmp").value, items, moneda: () => $("fMon").value, bloqueado: !!(ed && (ed.cae || ed.estado === "anulada")), usarTotal: (t) => { $("fNeto").value = dec(t); calcIva(); } }); };
   if (ed && itemsOk) sb.from("factura_items").select("*").eq("factura_venta_id", ed.id).order("id").then(({ data }) => armarDet(data || [])); else armarDet([]);
@@ -177,6 +188,7 @@ function formFactura(d) {
     const r = ed ? await sb.from("facturas_venta").update(fila).eq("id", ed.id).select().single() : await sb.from("facturas_venta").insert(fila).select().single();
     if (r.error) return err(/duplicate|unique/i.test(r.error.message) ? "Ya hay una factura con ese tipo, punto de venta y número en esa empresa." : "No se pudo guardar: " + r.error.message.replace(/^.*?: /, ""));
     let aviso = "";
+    if (remitosOk && $("fRem").value) { const u = await sb.from("remitos_venta").update({ factura_id: r.data?.id || ed.id }).eq("id", $("fRem").value); if (u.error) aviso += " ⚠️ No se pudo vincular el remito: " + u.error.message.replace(/^.*?: /, ""); }
     if (det && (it.cambio || (!ed && it.items.length))) { const e2 = await guardarItems("factura_venta_id", r.data?.id || ed.id, it.items); if (e2) aviso = " ⚠️ El detalle de productos no se guardó: " + e2.message.replace(/^.*?: /, ""); }
     toast((ed ? "Factura actualizada." : "Factura cargada.") + aviso, aviso ? 8000 : 3000); F.cli = String(cliente_id); await cargar(); vistaFacturas();
   };
@@ -257,6 +269,69 @@ function vistaArca() {
     const { error } = await sb.from("empresas").update({ cuit: tr.querySelector(".eCuit").value.trim() || null, condicion_iva: tr.querySelector(".eIva").value || null, punto_venta: Number(tr.querySelector(".ePV").value) || null }).eq("id", Number(tr.dataset.e));
     if (error) return toast("No se pudo guardar: " + error.message, 5000);
     const r = await sb.from("empresas").select("*").order("id"); empresas = r.data || empresas; toast("Guardado.");
+  };
+}
+
+/* ------------------------------ REMITOS DE ENTREGA ------------------------------ */
+const nroRem = (r) => "R-" + String(r.numero || 0).padStart(8, "0");
+async function imprimirRem(r) {
+  const { data } = await sb.from("factura_items").select("*").eq("remito_venta_id", r.id).order("id");
+  const f = r.factura_id ? fvs.find((x) => x.id === r.factura_id) : null;
+  imprimirRemito(r, { empresa: empresas.find((e) => e.id === r.empresa_id) || {}, cliente: cli(r.cliente_id), factura: f ? f.tipo + " " + nroFact(f) : null,
+    items: (data || []).map((i) => { const p = productos.find((x) => x.id === i.producto_id) || {}; return { codigo: p.codigo, nombre: p.nombre || i.descripcion, unidad: p.unidad, cantidad: i.cantidad }; }) });
+}
+function vistaRemitos() {
+  const T = $("tab"), emps = misEmpresas().filter((e) => puedeCargar(e.id));
+  const l = remitos.filter((r) => misEmpresas().some((e) => e.id === r.empresa_id));
+  T.innerHTML = `${emps.length ? '<div style="margin-bottom:12px"><button class="btn pri" id="rNuevo" type="button">🚚 Nuevo remito de entrega</button></div>' : ""}
+   <p class="mut">Al emitir un remito, la mercadería sale del stock. Si después hacés la factura de esa venta y la vinculás al remito, no se descuenta dos veces.</p>
+   <input id="rBus" placeholder="Buscar por cliente o número" aria-label="Buscar remito" style="margin:8px 0">
+   ${l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Remito</th><th>Cliente</th><th>Empresa</th><th>Factura</th><th>Estado</th><th></th></tr></thead><tbody id="rT">
+   ${l.map((r) => { const f = r.factura_id ? fvs.find((x) => x.id === r.factura_id) : null, pc = puedeCargar(r.empresa_id);
+     return `<tr data-r="${r.id}" data-n="${esc((nroRem(r) + " " + (cli(r.cliente_id).nombre || "")).toLowerCase())}"${r.estado === "anulado" ? ' style="opacity:.55"' : ""}><td><b>${esc(nroRem(r))}</b><div class="mut">${esc(fechaLinda(r.fecha))}</div></td><td>${esc(cli(r.cliente_id).nombre || "")}</td><td>${esc(nomEmp(r.empresa_id))}</td><td>${f ? esc(f.tipo + " " + nroFact(f)) : '<span class="mut">Sin facturar</span>'}</td>
+      <td>${r.estado === "anulado" ? '<span class="badge b-rechazado">Anulado</span>' : '<span class="badge b-aprobado">Entregado</span>'}</td>
+      <td class="wide"><div class="acc"><button class="btn sm" data-imp type="button">📄 Imprimir</button>${pc && r.estado !== "anulado" ? '<button class="btn sm" data-anu type="button">Anular</button>' : ""}</div></td></tr>`; }).join("")}</tbody></table></div>` : '<p class="mut">Todavía no hay remitos de entrega.</p>'}
+   <div id="rForm"></div>`;
+  $("rBus").oninput = () => { const q = $("rBus").value.trim().toLowerCase(); T.querySelectorAll("#rT tr").forEach((tr) => tr.classList.toggle("hide", !!q && !tr.dataset.n.includes(q))); };
+  if ($("rNuevo")) $("rNuevo").onclick = () => formRemito();
+  T.querySelector("#rT")?.addEventListener("click", async (e) => {
+    const tr = e.target.closest("tr[data-r]"); if (!tr) return; const r = remitos.find((x) => x.id === tr.dataset.r);
+    if (e.target.closest("[data-imp]")) return imprimirRem(r);
+    const b = e.target.closest("[data-anu]"); if (!b) return;
+    if (b.dataset.ok !== "1") { b.dataset.ok = "1"; b.textContent = "¿Anular? La mercadería vuelve al stock"; return; }
+    const { error } = await sb.from("remitos_venta").update({ estado: "anulado" }).eq("id", r.id);
+    if (error) return toast(error.message.replace(/^.*?: /, ""), 5000);
+    toast("Remito anulado. La mercadería volvió al stock."); await cargar(); vistaRemitos();
+  });
+}
+function formRemito() {
+  const emps = misEmpresas().filter((e) => puedeCargar(e.id)), B = $("rForm");
+  B.innerHTML = `<div class="card" style="max-width:760px;margin-top:16px"><h2 style="font-size:22px">Nuevo remito de entrega</h2>
+   <div class="grid2"><div><label for="rEmp">Empresa que entrega</label><select id="rEmp">${emps.map((e) => `<option value="${e.id}">${esc(e.nombre)}</option>`).join("")}</select></div>
+   <div><label for="rCli">Cliente</label><select id="rCli"><option value="">Elegí…</option>${clis.filter((c) => c.activo !== false).map((c) => `<option value="${c.id}">${esc(c.nombre)}${c.cuit ? " · " + esc(c.cuit) : ""}</option>`).join("")}</select></div>
+   <div><label for="rFecha">Fecha</label><input id="rFecha" type="date" value="${esc(hoy())}"></div><div><label for="rFac">Factura (opcional)</label><select id="rFac"><option value="">Todavía sin factura</option></select></div>
+   <div><label for="rDir">Lugar de entrega</label><input id="rDir" placeholder="Dirección"></div><div><label for="rTra">Transporte</label><input id="rTra" placeholder="Ej: camioneta propia, Andreani…"></div></div>
+   <label for="rNota">Observaciones</label><input id="rNota">
+   <div id="rItems"></div>
+   ${clis.length ? "" : '<p class="mut">Primero cargá el cliente en la pestaña Clientes.</p>'}
+   <div style="display:flex;gap:8px;margin-top:16px"><button class="btn pri" id="rOk" type="button" style="flex:1">Emitir remito (baja el stock)</button><button class="btn" id="rNo" type="button">Cancelar</button></div><p class="err" id="rErr"></p></div>`;
+  B.scrollIntoView({ behavior: "smooth" });
+  const det = detalleItems($("rItems"), { productos, empresa: () => $("rEmp").value, items: [{ producto_id: "", cantidad: 1, precio_unit: "" }], soloProductos: true });
+  const facOpts = () => { const emp = Number($("rEmp").value), c = Number($("rCli").value), ocup = new Set(remitos.filter((r) => r.estado === "emitido" && r.factura_id).map((r) => r.factura_id));
+    $("rFac").innerHTML = '<option value="">Todavía sin factura</option>' + fvs.filter((f) => f.empresa_id === emp && f.cliente_id === c && f.estado === "emitida" && !esNC(f) && !ocup.has(f.id)).map((f) => `<option value="${f.id}">${esc(f.tipo + " " + nroFact(f))} · ${esc(fechaLinda(f.fecha))}</option>`).join(""); };
+  $("rEmp").onchange = () => { det.refrescar(); facOpts(); };
+  $("rCli").onchange = () => { const c = cli($("rCli").value); if (c.domicilio && !$("rDir").value) $("rDir").value = c.domicilio; facOpts(); };
+  $("rNo").onclick = () => (B.innerHTML = "");
+  $("rOk").onclick = async () => {
+    const err = (t) => { $("rErr").textContent = t; $("rOk").disabled = false; };
+    if (!$("rCli").value) return err("Elegí el cliente.");
+    const it = det.leer(); if (it.error) return err(it.error); if (!it.items.length) return err("Agregá al menos un producto.");
+    $("rOk").disabled = true;
+    const { data: r, error } = await sb.from("remitos_venta").insert({ empresa_id: Number($("rEmp").value), cliente_id: Number($("rCli").value), fecha: $("rFecha").value || hoy(), factura_id: $("rFac").value || null, direccion: $("rDir").value.trim() || null, transporte: $("rTra").value.trim() || null, nota: $("rNota").value.trim() || null }).select().single();
+    if (error) return err("No se pudo emitir: " + error.message.replace(/^.*?: /, ""));
+    const e2 = await guardarItems("remito_venta_id", r.id, it.items);
+    if (e2) { await sb.from("remitos_venta").delete().eq("id", r.id); return err("No se pudo emitir: " + e2.message.replace(/^.*?: /, "")); }
+    toast(`Remito ${nroRem(r)} emitido. La mercadería salió del stock.`, 4000); await cargar(); vistaRemitos(); imprimirRem(r);
   };
 }
 

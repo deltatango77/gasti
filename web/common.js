@@ -148,7 +148,7 @@ function empresasVisibles(p, todas) {
 
 /* Detalle de productos y unidades de una factura (compras y ventas). El stock se mueve solo en la base.
    nuevos: permite "➕ Producto nuevo" (lo crea la base al guardar). Las líneas con buscar:true (leídas por la IA) se emparejan solas con los productos de la empresa. */
-function detalleItems(box, { productos, empresa, items = [], moneda = () => "ARS", usarTotal = null, bloqueado = false, nuevos = false }) {
+function detalleItems(box, { productos, empresa, items = [], moneda = () => "ARS", usarTotal = null, bloqueado = false, nuevos = false, soloProductos = false }) {
   const filas = items.map((i) => ({ producto_id: i.producto_id || "", descripcion: i.descripcion || "", codigo: i.codigo || "", unidad: i.unidad || "", cantidad: i.cantidad, precio_unit: i.precio_unit, buscar: !!i.buscar }));
   const num = (v) => { let t = String(v ?? "").trim(); if (t.includes(",")) t = t.replace(/\./g, "").replace(",", "."); return Number(t) || 0; };
   const norm = () => filas.map((f) => f.producto_id === "nuevo"
@@ -171,10 +171,10 @@ function detalleItems(box, { productos, empresa, items = [], moneda = () => "ARS
     const ps = productos.filter((p) => p.activo !== false && p.empresa_id === Number(empresa()));
     const nNuevos = filas.filter((f) => f.producto_id === "nuevo").length;
     box.innerHTML = `<details class="cot" style="margin-top:14px"${filas.length ? " open" : ""}><summary style="cursor:pointer;font-weight:600">📦 Detalle de productos y unidades${filas.length ? ` (${filas.length})` : " (opcional)"}</summary>
-     <p class="mut" style="font-size:13px;margin:6px 0">Cada producto de acá mueve el stock solo.${nuevos ? ' Si no existe, elegí "➕ Producto nuevo" y se crea al guardar.' : ""} Para servicios elegí "Otro" y escribí el concepto.</p>
+     <p class="mut" style="font-size:13px;margin:6px 0">Cada producto de acá mueve el stock solo.${nuevos ? ' Si no existe, elegí "➕ Producto nuevo" y se crea al guardar.' : ""} ${soloProductos ? "" : 'Para servicios elegí "Otro" y escribí el concepto.'}</p>
      ${nNuevos ? `<div class="aviso" style="margin:6px 0">Se van a crear ${nNuevos} producto${nNuevos > 1 ? "s" : ""} nuevo${nNuevos > 1 ? "s" : ""} en Stock. Revisá que no esté ya cargado con otro nombre.</div>` : ""}
      <div class="scroll"><table class="items"><thead><tr><th>Producto</th><th style="width:110px">Cantidad</th><th style="width:130px">Precio unit.</th><th class="num" style="width:120px">Subtotal</th><th></th></tr></thead><tbody>
-     ${filas.map((f, i) => `<tr data-i="${i}"><td><select class="iP" aria-label="Producto"${bloqueado ? " disabled" : ""}><option value="">Otro / servicio</option>${nuevos ? `<option value="nuevo"${f.producto_id === "nuevo" ? " selected" : ""}>➕ Producto nuevo</option>` : ""}${ps.map((p) => `<option value="${p.id}"${String(p.id) === String(f.producto_id) ? " selected" : ""}>${esc(p.nombre)}${p.codigo ? " · " + esc(p.codigo) : ""} (${esc(p.unidad || "unidad")})</option>`).join("")}</select><input class="iD${f.producto_id && f.producto_id !== "nuevo" ? " hide" : ""}" placeholder="${f.producto_id === "nuevo" ? "Nombre del producto nuevo" : "Concepto"}" value="${esc(f.descripcion)}" aria-label="Concepto" style="margin-top:4px"${bloqueado ? " disabled" : ""}></td>
+     ${filas.map((f, i) => `<tr data-i="${i}"><td><select class="iP" aria-label="Producto"${bloqueado ? " disabled" : ""}><option value="">${soloProductos ? "Elegí el producto…" : "Otro / servicio"}</option>${nuevos ? `<option value="nuevo"${f.producto_id === "nuevo" ? " selected" : ""}>➕ Producto nuevo</option>` : ""}${ps.map((p) => `<option value="${p.id}"${String(p.id) === String(f.producto_id) ? " selected" : ""}>${esc(p.nombre)}${p.codigo ? " · " + esc(p.codigo) : ""} (${esc(p.unidad || "unidad")})</option>`).join("")}</select><input class="iD${(f.producto_id && f.producto_id !== "nuevo") || soloProductos ? " hide" : ""}" placeholder="${f.producto_id === "nuevo" ? "Nombre del producto nuevo" : "Concepto"}" value="${esc(f.descripcion)}" aria-label="Concepto" style="margin-top:4px"${bloqueado ? " disabled" : ""}></td>
        <td><input class="iC" inputmode="decimal" value="${esc(dec(f.cantidad))}" aria-label="Cantidad"${bloqueado ? " disabled" : ""}></td><td><input class="iU" inputmode="decimal" value="${esc(dec(f.precio_unit))}" aria-label="Precio unitario"${bloqueado ? " disabled" : ""}></td>
        <td class="num iS">${esc(fmt(num(f.cantidad) * num(f.precio_unit), moneda()))}</td><td>${bloqueado ? "" : `<button class="btn sm" data-q="${i}" type="button" aria-label="Quitar línea">✕</button>`}</td></tr>`).join("")}
      </tbody></table></div>
@@ -195,7 +195,7 @@ function detalleItems(box, { productos, empresa, items = [], moneda = () => "ARS
     leer: () => {
       leerDom();
       const l = norm();
-      const mal = l.findIndex((f) => f.cantidad <= 0 || (!f.producto_id && !f.descripcion));
+      const mal = l.findIndex((f) => f.cantidad <= 0 || (soloProductos ? !f.producto_id : !f.producto_id && !f.descripcion));
       if (mal >= 0) return { error: `Revisá la línea ${mal + 1} del detalle: falta la cantidad o el producto/concepto.` };
       return { items: l, cambio: JSON.stringify(l) !== orig };
     },
@@ -207,4 +207,28 @@ async function guardarItems(campo, id, items) {
   if (!items.length) return null;
   const { error } = await sb.from("factura_items").insert(items.map((i) => ({ ...i, [campo]: id })));
   return error;
+}
+
+/* Remito de entrega (ventas): documento para imprimir o guardar como PDF */
+function imprimirRemito(r, { empresa = {}, cliente = {}, items = [], factura = null } = {}) {
+  const num = "R-" + String(r.numero || 0).padStart(8, "0");
+  const filas = items.map((i, n) => `<tr><td>${n + 1}</td><td>${esc(i.codigo || "")}</td><td>${esc(i.nombre || "")}</td><td class="n">${esc(String(i.cantidad).replace(".", ","))}</td><td>${esc(i.unidad || "")}</td></tr>`).join("");
+  const html = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>${esc(num)}</title><style>
+    body{font:14px/1.45 Arial,sans-serif;color:#111;margin:32px}h1{font-size:26px;margin:0}header{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:3px solid #111;padding-bottom:12px;margin-bottom:16px}
+    .num{font-size:20px;font-weight:700;text-align:right}.mut{color:#555}table{width:100%;border-collapse:collapse;margin:12px 0}th,td{border:1px solid #bbb;padding:6px 8px;text-align:left}th{background:#f1f1f1}
+    .n{text-align:right}.firmas{display:flex;gap:40px;margin-top:70px}.firmas div{flex:1;border-top:1px solid #111;padding-top:6px;text-align:center}.r{font-size:34px;font-weight:700;border:2px solid #111;padding:0 12px;display:inline-block}
+    .anul{color:#c0260a;font-size:22px;font-weight:700;border:3px solid #c0260a;display:inline-block;padding:4px 12px;transform:rotate(-4deg)}
+    @media print{button{display:none}body{margin:12mm}}</style></head><body>
+    <header><div><h1>${esc(empresa.nombre || "")}</h1><div class="mut">${empresa.cuit ? "CUIT " + esc(empresa.cuit) : ""}${empresa.condicion_iva ? " · " + esc(empresa.condicion_iva) : ""}</div></div><div class="r">R</div><div class="num">Remito ${esc(num)}<div class="mut" style="font-size:13px;font-weight:400">Fecha ${esc(fechaLinda(r.fecha))}</div><div class="mut" style="font-size:12px;font-weight:400">Documento no válido como factura</div></div></header>
+    ${r.estado === "anulado" ? '<p class="anul">ANULADO</p>' : ""}
+    <p><b>Cliente:</b> ${esc(cliente.nombre || "")}${cliente.cuit ? " · CUIT " + esc(cliente.cuit) : ""}${cliente.condicion_iva ? " · " + esc(cliente.condicion_iva) : ""}</p>
+    ${r.direccion ? `<p><b>Lugar de entrega:</b> ${esc(r.direccion)}</p>` : ""}${r.transporte ? `<p><b>Transporte:</b> ${esc(r.transporte)}</p>` : ""}${factura ? `<p><b>Factura:</b> ${esc(factura)}</p>` : ""}
+    <table><thead><tr><th>#</th><th>Código</th><th>Producto</th><th class="n">Cantidad</th><th>Unidad</th></tr></thead><tbody>${filas}</tbody></table>
+    ${r.nota ? `<p><b>Observaciones:</b> ${esc(r.nota)}</p>` : ""}
+    <div class="firmas"><div>Entregó</div><div>Recibí conforme (firma, aclaración y DNI)</div></div>
+    <p style="margin-top:24px"><button onclick="print()">Imprimir o guardar PDF</button></p>
+    <script>setTimeout(()=>print(),400)<\/script></body></html>`;
+  const w = window.open("", "_blank");
+  if (!w) return toast("Permití las ventanas emergentes para ver el documento.");
+  w.document.open(); w.document.write(html); w.document.close();
 }

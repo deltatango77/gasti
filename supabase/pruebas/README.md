@@ -19,6 +19,7 @@ $P -f supabase/pruebas/ataques5.sql  2>&1 | grep -E "OK|FALLA"   # stock (14/12)
 $P -f supabase/pruebas/ataques6.sql  2>&1 | grep -E "OK|FALLA"   # contabilidad (14/12)
 $P -f supabase/pruebas/ataques7.sql  2>&1 | grep -E "OK|FALLA"   # roles compras, tesorería y ventas (14/12)
 $P -f supabase/pruebas/ataques8.sql  2>&1 | grep -E "OK|FALLA"   # detalle de productos en facturas (14/12)
+$P -f supabase/pruebas/ataques9.sql  2>&1 | grep -E "OK|FALLA"   # remitos de entrega (14/12)
 $P -f supabase/pruebas/normales.sql  2>&1 | grep -E "OK|FALLA"   # lo que sí tiene que funcionar
 $P -f supabase/pruebas/normales2.sql 2>&1 | grep -E "OK|FALLA"   # ventas que sí tienen que funcionar
 $P -f supabase/pruebas/normales3.sql 2>&1 | grep -E "OK|FALLA"   # tesorería que sí tiene que funcionar
@@ -27,4 +28,5 @@ $P -f supabase/pruebas/normales5.sql 2>&1 | grep -E "OK|FALLA"   # contabilidad 
 $P -f supabase/pruebas/normales6.sql 2>&1 | grep -E "OK|FALLA"   # roles que sí tienen que funcionar (después de ataques7)
 $P -f supabase/pruebas/normales7.sql 2>&1 | grep -E "OK|FALLA"   # detalle de productos que sí tiene que funcionar
 $P -f supabase/pruebas/normales8.sql 2>&1 | grep -E "OK|FALLA"   # stock automático al comprar (remito y factura)
+$P -f supabase/pruebas/normales9.sql 2>&1 | grep -E "OK|FALLA"   # remitos de entrega bajan stock sin duplicar con la factura
 ```
