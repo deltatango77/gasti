@@ -488,6 +488,12 @@ async function subirRemitoFoto(f) {
   ov.innerHTML = '<div class="prevbox" style="max-width:600px"><div class="leyendo"><span class="spin"></span>Gasti está leyendo el remito completo…</div></div>';
   let jpg, r;
   try { jpg = await gxImagenJpeg(f, f.name); r = await gxLeerRemito(jpg, empresas); } catch { ov.remove(); toast("No pude leer el remito: cargalo a mano.", 5000); return formRemito(); }
+  if (r.nuestra && ["entrada", "salida"].includes(r.sentido) && (r.sentido === "salida" || puedeArea(yo, r.nuestra.id, "compras"))) {
+    ov.innerHTML = `<div class="prevbox" style="max-width:600px"><div class="leyendo"><span class="spin"></span>${r.sentido === "entrada" ? "📥 Remito de ENTRADA: cargándolo al stock…" : "📤 Remito de SALIDA: cargándolo…"}</div></div>`;
+    const a = await procesarRemitoAuto(r, jpg, yo);
+    if (a.ok) { ov.innerHTML = `<div class="prevbox" style="max-width:640px"><div style="background:${r.sentido === "entrada" ? "#e3f5ea" : "#fde5df"};border-radius:12px;padding:12px 14px">${a.html}</div><div style="display:flex;gap:8px"><button class="btn pri" data-c type="button">Listo</button></div></div>`; ov.onclick = (e) => { if (e.target.closest("[data-c]") || e.target === ov) ov.remove(); }; await cargar(); return vistaRemitos(); }
+    toast(a.motivo, 7000);
+  }
   const salida = () => { ov.remove(); const em = r.nuestra && r.sentido === "salida" ? r.nuestra : misEmpresas().find((m) => puedeCargar(m.id) && String(m.id) === F.empresa) || misEmpresas().find((m) => puedeCargar(m.id)); guardarRemitoEscaneado(remitoAX(r), em); abrirRemitoEscaneado(jpg, { ...r, sentido: "salida", nuestra: em }); };
   if (r.sentido === "salida" && r.nuestra) return salida();
   ov.innerHTML = `<div class="prevbox" style="max-width:720px"><div style="overflow:auto"><img src="${URL.createObjectURL(jpg)}" alt="Remito" style="max-height:200px;object-fit:contain;border-radius:8px;border:1px solid var(--line);margin-bottom:8px">${htmlRemitoLeido(r)}</div>

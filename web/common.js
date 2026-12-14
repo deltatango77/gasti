@@ -279,6 +279,62 @@ async function gxLeerRemito(jpg, empresas) {
   r.items = (Array.isArray(r.items) ? r.items : []).filter((i) => Number(i.cantidad) > 0 && (i.descripcion || i.codigo));
   return r;
 }
+/* Procesa un remito leído SIN preguntar: ENTRADA → se adjunta a la orden de compra del proveedor (o se crea una) y entra al stock;
+   SALIDA → si ya existe en Gasti se le adjunta la copia firmada, si no se carga el remito de entrega y baja el stock.
+   Devuelve { ok, html } o { ok:false, motivo } para que la pantalla muestre la carga manual. yo = perfil del usuario. */
+async function procesarRemitoAuto(r, jpg, yo) {
+  const nada = (motivo) => ({ ok: false, motivo });
+  if (!r || !r.nuestra || !["entrada", "salida"].includes(r.sentido)) return nada("No pude saber con seguridad si es de entrada o de salida.");
+  if (!r.items?.length && r.sentido === "entrada") return nada("No pude leer los productos del remito.");
+  const emp = r.nuestra, limpio = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+  const subir = async (pref) => { const path = (await sb.auth.getSession()).data.session.user.id + "/" + pref + "-" + crypto.randomUUID() + ".jpg"; const up = await sb.storage.from("tickets").upload(path, jpg, { contentType: "image/jpeg" }); if (up.error) throw up.error; return path; };
+  const lista = r.items.map((i) => `<li>${esc(String(i.cantidad).replace(".", ","))} ${esc(i.unidad || "")} · ${esc(i.descripcion || i.codigo)}</li>`).join("");
+  try {
+    if (r.sentido === "entrada") {
+      if (!puedeArea(yo, emp.id, "compras")) return nada(`Los remitos de entrada de ${emp.nombre} los carga Compras.`);
+      const cuit = soloDig(r.emisor_cuit), pv = await sb.from("proveedores").select("id,nombre,cuit");
+      let prov = (pv.data || []).find((p) => cuit && soloDig(p.cuit) === cuit) || (pv.data || []).find((p) => r.emisor && limpio(p.nombre) === limpio(r.emisor)), provNuevo = false;
+      if (!prov) { if (!r.emisor) return nada("No pude leer quién hizo el remito."); const n = await sb.from("proveedores").insert({ nombre: r.emisor, cuit: r.emisor_cuit || null }).select().single(); if (n.error) return nada("No pude dar de alta al proveedor: " + n.error.message); prov = n.data; provNuevo = true; }
+      const oc = await sb.from("ordenes_compra").select("id,numero,items,estado,remito_path").eq("empresa_id", emp.id).eq("proveedor_id", prov.id).in("estado", ["emitida", "facturada"]).is("remito_path", null);
+      let abiertas = oc.data || [], ocId = null, ocNum = "", nueva = false;
+      if (abiertas.length > 1) { const pal = new Set(r.items.flatMap((i) => limpio(i.descripcion).split(" ").filter((w) => w.length > 3))); const pun = abiertas.map((o) => ({ o, n: (o.items || []).filter((i) => limpio(i.d).split(" ").some((w) => pal.has(w))).length })).sort((a, b) => b.n - a.n); abiertas = pun[0].n > 0 && pun[0].n > pun[1].n ? [pun[0].o] : abiertas; }
+      if (abiertas.length === 1) { ocId = abiertas[0].id; ocNum = abiertas[0].numero; }
+      else if (!abiertas.length) {
+        const it = r.items.map((i) => ({ d: i.descripcion || i.codigo, c: Number(i.cantidad), p: 0, codigo: i.codigo || "", u: i.unidad || "" }));
+        const n = await sb.from("ordenes_compra").insert({ empresa_id: emp.id, proveedor_id: prov.id, moneda: "ARS", condiciones: "Creada sola desde el remito " + (r.numero || ""), items: it, total: 0 }).select().single();
+        if (n.error) return nada("No pude crear la orden de compra: " + n.error.message.replace(/^.*?: /, "")); ocId = n.data.id; ocNum = n.data.numero; nueva = true;
+      } else return nada(`${prov.nombre} tiene varias órdenes de compra abiertas: elegí a cuál va este remito.`);
+      const path = await subir("remito");
+      const u = await sb.from("ordenes_compra").update({ remito_path: path, remito_nro: r.numero || null, remito_fecha: r.fecha || hoy() }).eq("id", ocId);
+      if (u.error) return nada("No pude adjuntar el remito: " + u.error.message.replace(/^.*?: /, ""));
+      return { ok: true, html: `<b>📥 Remito de ENTRADA cargado solo.</b> Lo hizo <b>${esc(prov.nombre)}</b>${provNuevo ? " (proveedor nuevo, dado de alta)" : ""} y lo recibió <b>${esc(emp.nombre)}</b>. Quedó en la orden de compra <b>${esc(ocNum || "")}</b>${nueva ? " (creada sola)" : ""} y <b>entró al stock</b>:<ul style="margin:6px 0 0 18px;padding:0">${lista}</ul>` };
+    }
+    // SALIDA
+    if (!puedeArea(yo, emp.id, "ventas")) return nada(`Los remitos de entrega de ${emp.nombre} los carga Ventas.`);
+    const [cl, rv, pr] = await Promise.all([sb.from("clientes").select("id,nombre,cuit"), sb.from("remitos_venta").select("*").eq("empresa_id", emp.id).eq("estado", "emitido"), sb.from("productos").select("id,empresa_id,nombre,codigo,activo").eq("empresa_id", emp.id)]);
+    const cc = soloDig(r.destinatario_cuit);
+    let cli = (cl.data || []).find((c) => cc && soloDig(c.cuit) === cc) || (cl.data || []).find((c) => r.destinatario && limpio(c.nombre) === limpio(r.destinatario));
+    const nro = soloDig(String(r.numero || "").split("-").pop());
+    const ya = (rv.data || []).filter((x) => !x.firmado_path && ((nro && (Number(nro) === x.numero || soloDig(x.nro_papel) === nro)) || (cli && x.cliente_id === cli.id && r.fecha && x.fecha === r.fecha)));
+    if (ya.length === 1) {
+      const path = await subir("remito-firmado");
+      const u = await sb.from("remitos_venta").update({ firmado_path: path, ...(r.numero ? { nro_papel: String(r.numero) } : {}) }).eq("id", ya[0].id);
+      if (u.error) return nada("No pude adjuntar la copia firmada: " + u.error.message.replace(/^.*?: /, ""));
+      return { ok: true, html: `<b>📤 Remito de SALIDA.</b> Ya estaba cargado en Gasti como <b>R-${String(ya[0].numero).padStart(8, "0")}</b> (la mercadería ya había salido del stock): le adjunté esta copia firmada.` };
+    }
+    if (!r.items.length) return nada("No pude leer los productos del remito.");
+    const prods = (pr.data || []).filter((p) => p.activo !== false), sinProd = [];
+    const items = r.items.map((i) => { const c = limpio(i.codigo), d = limpio(i.descripcion); const p = prods.find((q) => c && limpio(q.codigo) === c) || prods.find((q) => d && limpio(q.nombre) === d) || prods.find((q) => d && (limpio(q.nombre).includes(d) || d.includes(limpio(q.nombre)))); if (!p) sinProd.push(i.descripcion || i.codigo); return p ? { producto_id: p.id, cantidad: Number(i.cantidad), precio_unit: 0 } : null; });
+    if (sinProd.length) return nada(`Estos productos no están en el stock de ${emp.nombre}: ${sinProd.join(", ")}. Elegí cuál es cada uno.`);
+    if (!cli) { if (!r.destinatario) return nada("No pude leer a qué cliente se entregó."); const n = await sb.from("clientes").insert({ nombre: r.destinatario, cuit: r.destinatario_cuit || null }).select().single(); if (n.error) return nada("No pude dar de alta al cliente: " + n.error.message); cli = n.data; }
+    const ins = await sb.from("remitos_venta").insert({ empresa_id: emp.id, cliente_id: cli.id, fecha: r.fecha || hoy(), direccion: r.direccion_entrega || null, transporte: r.transporte || null, nota: r.numero ? "Remito en papel Nº " + r.numero : null }).select().single();
+    if (ins.error) return nada("No pude cargar el remito: " + ins.error.message.replace(/^.*?: /, ""));
+    const e2 = await guardarItems("remito_venta_id", ins.data.id, items);
+    if (e2) { await sb.from("remitos_venta").delete().eq("id", ins.data.id); return nada("No pude bajar el stock: " + e2.message.replace(/^.*?: /, "")); }
+    try { const path = await subir("remito-firmado"); await sb.from("remitos_venta").update({ firmado_path: path, ...(r.numero ? { nro_papel: String(r.numero) } : {}) }).eq("id", ins.data.id); } catch {}
+    return { ok: true, html: `<b>📤 Remito de SALIDA cargado solo.</b> Lo hizo <b>${esc(emp.nombre)}</b> para <b>${esc(cli.nombre)}</b>. Quedó como <b>R-${String(ins.data.numero).padStart(8, "0")}</b> en Ventas › Remitos de entrega y la mercadería <b>salió del stock</b>:<ul style="margin:6px 0 0 18px;padding:0">${lista}</ul>` };
+  } catch (e) { return nada("Algo falló: " + String(e.message || e)); }
+}
 // Pasa el remito leído al formato que usan las pantallas de Proveedores y Ventas
 const remitoAX = (r) => ({ clase: "remito", proveedor: r.emisor, cuit: r.emisor_cuit, receptor: r.destinatario, receptor_cuit: r.destinatario_cuit, empresa: r.destinatario, numero: r.numero, fecha: r.fecha, items: r.items, observaciones: r.observaciones });
 // Lo que Gasti leyó del remito, con el cartel de ENTRADA o SALIDA bien visible

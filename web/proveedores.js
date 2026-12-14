@@ -307,6 +307,12 @@ async function despacharRemito(img, leido = null) {
   $("tab").innerHTML = `<img class="prev" src="${URL.createObjectURL(img)}" alt="Remito"><div class="leyendo"><span class="spin"></span>Gasti está leyendo el remito completo…</div>`;
   let r = leido;
   if (!r) try { r = await gxLeerRemito(img, empresas); } catch { toast("No pude leer el remito: completalo a mano.", 5000); r = { sentido: "no_se", items: [], por: "" }; }
+  if (r.nuestra && ["entrada", "salida"].includes(r.sentido)) {
+    $("tab").innerHTML = `<img class="prev" src="${URL.createObjectURL(img)}" alt="Remito"><div class="leyendo"><span class="spin"></span>${r.sentido === "entrada" ? "📥 Remito de ENTRADA: cargándolo al stock…" : "📤 Remito de SALIDA: cargándolo…"}</div>`;
+    const a = await procesarRemitoAuto(r, img, yo);
+    if (a.ok) { await cargar(); $("tab").innerHTML = `<div class="card" style="max-width:760px"><div style="background:${r.sentido === "entrada" ? "#e3f5ea" : "#fde5df"};border-radius:12px;padding:12px 14px">${a.html}</div><details style="margin-top:10px"><summary style="cursor:pointer">Ver todo lo que leyó Gasti</summary>${htmlRemitoLeido(r)}</details><div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap"><button class="btn pri" id="raVer" type="button">${r.sentido === "entrada" ? "Ver órdenes de compra" : "Listo"}</button></div></div>`; $("raVer").onclick = () => { if (r.sentido === "entrada") { tab = "compras"; render(); } else vistaFacturas(); }; return; }
+    toast(a.motivo, 7000);
+  }
   if (r.sentido === "salida" && r.nuestra) return remitoNuestro(r.nuestra, remitoAX(r), img, r);
   if (r.sentido === "entrada" || r.nuestra) return remitoEscaneado(remitoAX(r), img, r);
   // No se sabe: que elija

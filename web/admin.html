@@ -290,7 +290,8 @@ async function autoRevisar() {
   const ya = new Set(revisados());
   await revisarNC(data || [], r);
   await revisarProvEmitidas(r);
-  const l = (data || []).filter((g) => !ya.has(g.id) && g.categoria !== "Sueldos y honorarios" && g.categoria !== "Kilometraje" && (cuitNuestra(g) || empresaPorNombre(g.comercio, empresas) || /\bA\b/.test(g.tipo_comprobante || "") || Number(g.monto_ars ?? g.monto) >= 300000 || ["Otros", "Insumos"].includes(g.categoria)));
+  const esRem = (g) => /remito/i.test([g.comercio, g.nota, g.tipo_comprobante, g.categoria].join(" ")) || !(Number(g.monto) > 0);
+  const l = (data || []).filter((g) => (!ya.has(g.id) || esRem(g)) && g.categoria !== "Sueldos y honorarios" && g.categoria !== "Kilometraje" && (esRem(g) || cuitNuestra(g) || empresaPorNombre(g.comercio, empresas) || /\bA\b/.test(g.tipo_comprobante || "") || Number(g.monto_ars ?? g.monto) >= 300000 || ["Otros", "Insumos"].includes(g.categoria)));
   if (!l.length) { avisoRevision(r); if ((r.ncFix || r.provAVentas || r.duplicados || r.sueldos) && tab === "gastos") { await cargarGastos(); resultados(); } return; }
   localStorage.setItem("gasti-rev-lock", String(Date.now()));
   toast(`🔎 Gasti está revisando ${l.length} comprobante${l.length === 1 ? "" : "s"} cargado${l.length === 1 ? "" : "s"} como gasto…`, 5000);
@@ -321,6 +322,11 @@ async function autoRevisar() {
         }
         { const u = await sb.from("gastos").update({ estado: "rechazado", motivo: "No es un gasto: Gasti lo pasó a Ventas (" + nu.nombre + ")", revisado_por: ses.user.id, revisado_en: new Date().toISOString() }).eq("id", g.id).select("id"); if (u.error || !u.data?.length) r.err = u.error?.message || "no se pudo anular el gasto"; }
         r.ventas++;
+      } else if (x.clase === "remito") {
+        // Un REMITO cargado como gasto: se lee completo, se mueve el stock (entrada o salida) y el gasto se anula
+        const rm = await gxLeerRemito(jpg, empresas), a = await procesarRemitoAuto(rm, jpg, yo);
+        if (a.ok) { const u = await sb.from("gastos").update({ estado: "rechazado", motivo: "No es un gasto: era un remito de " + (rm.sentido === "entrada" ? "entrada" : "salida") + " y Gasti movió el stock", revisado_por: ses.user.id, revisado_en: new Date().toISOString() }).eq("id", g.id).select("id"); if (u.error || !u.data?.length) r.err = u.error?.message || "no se pudo anular el gasto"; r.remitos = (r.remitos || 0) + 1; }
+        else r.err = "un remito cargado como gasto no se pudo procesar solo (" + a.motivo + "). Subilo en Proveedores › Subir remito.";
       } else if (x.clase === "sueldo") {
         await sb.from("gastos").update({ categoria: "Sueldos y honorarios" }).eq("id", g.id); r.sueldos++;
       } else if (x.clase === "factura_proveedor" && total > 0 && /^A$|Factura A/i.test(x.tipo || g.tipo_comprobante || "")) {
@@ -338,11 +344,11 @@ async function autoRevisar() {
   }
   localStorage.removeItem("gasti-rev-lock");
   avisoRevision(r);
-  if ((r.ventas || r.compras || r.sueldos || r.ncFix || r.provAVentas || r.duplicados) && tab === "gastos") { await cargarGastos(); resultados(); }
+  if ((r.ventas || r.compras || r.sueldos || r.ncFix || r.provAVentas || r.duplicados || r.remitos) && tab === "gastos") { await cargarGastos(); resultados(); }
 }
 function avisoRevision(r) {
   const n = (k, a, b) => `${k} ${k === 1 ? a : b}`;
-  const t = [r.duplicados && n(r.duplicados, "gasto anulado porque esa factura ya estaba en Ventas", "gastos anulados porque esas facturas ya estaban en Ventas"), r.provAVentas && n(r.provAVentas, "factura emitida por nosotros pasada de Proveedores a Ventas", "facturas emitidas por nosotros pasadas de Proveedores a Ventas"), r.ncFix && n(r.ncFix, "nota de crédito corregida a factura", "notas de crédito corregidas a factura"), r.ventas && `${r.ventas} a Ventas`, r.compras && `${r.compras} a Proveedores`, r.sueldos && n(r.sueldos, "pago a una persona pasado a Sueldos y honorarios", "pagos a personas pasados a Sueldos y honorarios")].filter(Boolean);
+  const t = [r.duplicados && n(r.duplicados, "gasto anulado porque esa factura ya estaba en Ventas", "gastos anulados porque esas facturas ya estaban en Ventas"), r.provAVentas && n(r.provAVentas, "factura emitida por nosotros pasada de Proveedores a Ventas", "facturas emitidas por nosotros pasadas de Proveedores a Ventas"), r.ncFix && n(r.ncFix, "nota de crédito corregida a factura", "notas de crédito corregidas a factura"), r.ventas && `${r.ventas} a Ventas`, r.compras && `${r.compras} a Proveedores`, r.remitos && n(r.remitos, "remito cargado como gasto: se movió el stock", "remitos cargados como gasto: se movió el stock"), r.sueldos && n(r.sueldos, "pago a una persona pasado a Sueldos y honorarios", "pagos a personas pasados a Sueldos y honorarios")].filter(Boolean);
   if (t.length) toast(`✅ Gasti reordenó lo cargado: ${t.join(", ")}.`, 9000);
   if (r.err) toast("⚠️ Gasti no pudo terminar de reordenar: " + r.err, 9000);
 }
