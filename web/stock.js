@@ -272,8 +272,10 @@ async function vistaViejas() {
         const d = await sb.storage.from("tickets").download(f.foto_path); if (d.error) throw new Error("no encontré la foto");
         const blob = d.data, esPdf = /pdf/i.test(blob.type) || /\.pdf$/i.test(f.foto_path);
         const jpg = await vjJpeg(esPdf ? await vjPdfPagina(blob) : await vjImg(blob));
-        const r = await sb.functions.invoke("leer-ticket", { body: { modo: "factura", imagen: await vjB64(jpg), tipo: "image/jpeg", empresas: empresas.map((e) => e.nombre) } });
+        const r = await sb.functions.invoke("leer-ticket", { body: { modo: "factura", imagen: await vjB64(jpg), tipo: "image/jpeg", empresas: empresas.map((e) => e.nombre), cuits: empresas.map((e) => e.cuit).filter(Boolean) } });
         if (r.error || !r.data?.datos) throw new Error("no se pudo leer");
+        const nu = facturaEsNuestra(r.data.datos, empresas);
+        if (nu) { localStorage.setItem("gasti-fact-sin-prod", JSON.stringify([...sinProductos(), f.id])); pon(`<span class="badge b-observado">Es una venta de ${esc(nu.nombre)}</span> <span class="mut">no suma: cargala en 💰 Ventas</span>`); continue; }
         const items = (Array.isArray(r.data.datos.items) ? r.data.datos.items : []).filter((x) => Number(x.cantidad) > 0 && (x.descripcion || x.codigo))
           .map((x) => ({ factura_prov_id: f.id, producto_id: null, descripcion: String(x.descripcion || x.codigo).trim().slice(0, 200), codigo: x.codigo || null, unidad: x.unidad || null, cantidad: Number(x.cantidad), precio_unit: Number(x.precio_unit) || 0, nuevo: true }));
         if (!items.length) { localStorage.setItem("gasti-fact-sin-prod", JSON.stringify([...sinProductos(), f.id])); pon('<span class="mut">Sin productos (servicio)</span>'); continue; }

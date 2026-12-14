@@ -247,3 +247,45 @@ async function arcaFn(body) {
   } catch (e) { det = e.message || String(e); }
   return { estado: "error", motivo: "No se pudo conectar con la función arca de Supabase (detalle para soporte: " + (det || "sin respuesta") + ")." };
 }
+
+/* ---------- Facturas escaneadas: ¿la emitió una empresa nuestra (venta) o un proveedor (compra)? ---------- */
+const soloDig = (s) => String(s ?? "").replace(/\D/g, "");
+function facturaEsNuestra(x, empresas) {
+  if (!x) return null;
+  const c = soloDig(x.cuit);
+  let e = c ? empresas.find((m) => soloDig(m.cuit) === c) : null;
+  if (!e && x.emitida_por_grupo) {
+    const n = String(x.proveedor || x.empresa || "").toLowerCase().trim();
+    e = empresas.find((m) => { const k = m.nombre.toLowerCase(); return n && (k === n || n.includes(k) || k.includes(n) || n.includes(k.split(" ")[0])); }) || null;
+  }
+  return e || null;
+}
+let gxPdf = null;
+async function gxImagenJpeg(blob, nombre = "") {
+  let src;
+  if (/pdf/i.test(blob.type) || /\.pdf$/i.test(nombre)) {
+    if (!gxPdf) { const u = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/"; await new Promise((ok, ko) => { const s = document.createElement("script"); s.src = u + "pdf.min.js"; s.onload = ok; s.onerror = ko; document.head.appendChild(s); }); gxPdf = window.pdfjsLib; gxPdf.GlobalWorkerOptions.workerSrc = u + "pdf.worker.min.js"; }
+    const doc = await gxPdf.getDocument({ data: new Uint8Array(await blob.arrayBuffer()), isEvalSupported: false }).promise;
+    const pg = await doc.getPage(1), v = pg.getViewport({ scale: 2.2 }); src = document.createElement("canvas"); src.width = v.width; src.height = v.height;
+    const x = src.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, src.width, src.height); await pg.render({ canvasContext: x, viewport: v }).promise;
+  } else src = await new Promise((ok, ko) => { const i = new Image(); i.onload = () => ok(i); i.onerror = ko; i.src = URL.createObjectURL(blob); });
+  const k = Math.min(1, 2000 / Math.max(src.width, src.height)), c = document.createElement("canvas"); c.width = Math.round(src.width * k); c.height = Math.round(src.height * k);
+  const x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height); x.drawImage(src, 0, 0, c.width, c.height);
+  return new Promise((r) => c.toBlob(r, "image/jpeg", 0.85));
+}
+const gxB64 = (b) => new Promise((r) => { const f = new FileReader(); f.onload = () => r(String(f.result).split(",")[1]); f.readAsDataURL(b); });
+// Lee una factura (foto o PDF) con Gasti. Devuelve los datos o tira error.
+async function gxLeerFactura(jpg, empresas) {
+  const { data, error } = await sb.functions.invoke("leer-ticket", { body: { modo: "factura", imagen: await gxB64(jpg), tipo: "image/jpeg", empresas: empresas.map((e) => e.nombre), cuits: empresas.map((e) => e.cuit).filter(Boolean) } });
+  if (error || !data?.datos) throw error || new Error("sin datos");
+  return data.datos;
+}
+// Pasa los datos leídos de una factura NUESTRA al formulario de Ventas
+function guardarVentaEscaneada(x, empresa) {
+  const pv = String(x.numero || "").split("-"), num = pv.length > 1 ? Number(soloDig(pv[1])) : Number(soloDig(x.numero));
+  const iva = Number(x.iva) || 0, neto = Number(x.neto) || (Number(x.monto) ? Math.round((Number(x.monto) - iva) * 100) / 100 : 0);
+  sessionStorage.setItem("gasti-venta-escaneada", JSON.stringify({ empresa_id: empresa.id, tipo: x.tipo || "", punto_venta: pv.length > 1 ? Number(soloDig(pv[0])) || "" : "", numero: num || "", fecha: x.fecha || "", vencimiento: x.vencimiento || "",
+    moneda: x.moneda || "ARS", neto, iva, otros: Math.max(0, Math.round(((Number(x.monto) || 0) - neto - iva) * 100) / 100), concepto: x.concepto || "",
+    cliente: { nombre: x.receptor || "", cuit: x.receptor_cuit || "", condicion_iva: x.receptor_condicion_iva || "" },
+    items: (Array.isArray(x.items) ? x.items : []).filter((r) => Number(r.cantidad) > 0 && (r.descripcion || r.codigo)).map((r) => ({ descripcion: r.descripcion || r.codigo, codigo: r.codigo || "", unidad: r.unidad || "", cantidad: r.cantidad, precio_unit: r.precio_unit || "", buscar: true })) }));
+}

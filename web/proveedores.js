@@ -254,9 +254,11 @@ async function nuevaFactura(file) {
   $("tab").innerHTML = `<img class="prev" src="${URL.createObjectURL(foto)}" alt="Factura"><div class="leyendo"><span class="spin"></span>Gasti está leyendo la factura…</div>`;
   let d = {}, aviso = "";
   try {
-    const { data, error } = await sb.functions.invoke("leer-ticket", { body: { modo: "factura", imagen: await aB64(foto), tipo: "image/jpeg", empresas: empresas.map((e) => e.nombre) } });
+    const { data, error } = await sb.functions.invoke("leer-ticket", { body: { modo: "factura", imagen: await aB64(foto), tipo: "image/jpeg", empresas: empresas.map((e) => e.nombre), cuits: empresas.map((e) => e.cuit).filter(Boolean) } });
     if (error || !data?.datos) throw error || new Error("sin datos");
     const x = data.datos; aviso = x.observaciones || "";
+    const nuestra = facturaEsNuestra(x, empresas);
+    if (nuestra && !(await esCompraIgual(nuestra, x))) return;
     const cuit = (x.cuit || "").replace(/\D/g, ""), pr = provs.find((p) => cuit && (p.cuit || "").replace(/\D/g, "") === cuit) || provs.find((p) => x.proveedor && p.nombre.toLowerCase() === x.proveedor.toLowerCase());
     const n = (x.empresa || "").toLowerCase(), em = n && empresas.find((e) => e.nombre.toLowerCase() === n || e.nombre.toLowerCase().includes(n) || n.includes(e.nombre.toLowerCase().split(" ").pop()));
     d = { proveedor_id: pr?.id, _nuevo: pr ? null : { nombre: x.proveedor, cuit: x.cuit, condicion_iva: x.condicion_iva, cbu: x.cbu }, empresa_id: em?.id, tipo: x.tipo, numero: x.numero, fecha: x.fecha, vencimiento: x.vencimiento, moneda: x.moneda || "ARS", monto: x.monto, iva: x.iva, concepto: x.concepto };
@@ -266,6 +268,18 @@ async function nuevaFactura(file) {
     aviso = "No pude leer la factura automáticamente" + (det ? " (" + det + ")" : "") + ". Completala a mano.";
   }
   formFactura(d, aviso, URL.createObjectURL(foto));
+}
+// La emitió una de nuestras empresas: es una VENTA. Se ofrece pasarla a Ventas (resuelve true si igual es una compra).
+function esCompraIgual(emp, x) {
+  return new Promise((ok) => {
+    $("tab").innerHTML = `<div class="card" style="max-width:640px"><h2 style="font-size:22px">Esta factura la hizo ${esc(emp.nombre)}</h2>
+     <p>El que emite la factura es <b>${esc(emp.nombre)}</b>, una de nuestras empresas${x.receptor ? `, y el cliente es <b>${esc(x.receptor)}</b>` : ""}. O sea que es una <b>factura de venta</b>, no la factura de un proveedor.</p>
+     <p class="mut">Las ventas van en 💰 Ventas: suman a cobrar y, si tienen productos, los descuentan del stock. Las de proveedores suman a pagar y entran al stock.</p>
+     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px"><button class="btn pri" id="vxV" type="button" style="flex:1">💰 Cargarla en Ventas</button><button class="btn" id="vxC" type="button">No, es de un proveedor</button><button class="btn" id="vxN" type="button">Cancelar</button></div></div>`;
+    $("vxV").onclick = () => { guardarVentaEscaneada(x, emp); location.href = "ventas.html?escaneada=1"; ok(false); };
+    $("vxC").onclick = () => ok(true);
+    $("vxN").onclick = () => { vistaFacturas(); ok(false); };
+  });
 }
 $("pCam").onchange = (e) => { nuevaFactura(e.target.files[0]); e.target.value = ""; };
 $("pGal").onchange = (e) => { nuevaFactura(e.target.files[0]); e.target.value = ""; };

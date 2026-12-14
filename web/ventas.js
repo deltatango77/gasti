@@ -31,6 +31,7 @@ async function iniciar() {
   if (!yo || !ROLES_ERP.includes(yo.rol)) { main.innerHTML = '<div class="card"><h2>Sin permiso</h2><p>Ventas lo ven el administrador, los gerentes, la contadora y los niveles Compras, Tesorería y Ventas.</p></div>'; return; }
   const e = await sb.from("empresas").select("*").order("id"); empresas = e.data || [];
   await cargar(); render();
+  if (new URLSearchParams(location.search).get("escaneada")) { history.replaceState(null, "", "ventas.html"); abrirEscaneada(); }
 }
 async function cargar() {
   const [c, f, k] = await Promise.all([sb.from("clientes").select("*").order("nombre"), sb.from("facturas_venta").select("*").order("fecha", { ascending: false }).limit(10000), sb.from("cobranzas").select("*").order("fecha", { ascending: false }).limit(20000)]);
@@ -57,7 +58,7 @@ function vistaFacturas() {
   const vivas = fvs.filter(enEmp), abiertas = vivas.filter((f) => saldo(f) > 0), venc = abiertas.filter((f) => f.vencimiento && diasA(f.vencimiento) < 0);
   const cobMes = cobs.filter((c) => c.fecha?.startsWith(mesActual()) && (!F.empresa || String(c.empresa_id) === F.empresa)).map((c) => ({ moneda: fvs.find((f) => f.id === c.factura_id)?.moneda || "ARS", v: Number(c.monto) }));
   const est = (f) => F.estado === "todas" || (F.estado === "abiertas" ? saldo(f) > 0 : F.estado === "cobradas" ? f.estado === "emitida" && !esNC(f) && saldo(f) === 0 : f.estado === "anulada");
-  T.innerHTML = `${carga ? '<div style="margin-bottom:14px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn pri" id="bNueva" type="button">➕ Nueva factura de venta</button></div>' : ""}
+  T.innerHTML = `${carga ? '<div style="margin-bottom:14px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn pri" id="bNueva" type="button">➕ Nueva factura de venta</button><label class="btn" for="bEsc" style="cursor:pointer">📷 Escanear factura emitida</label><input id="bEsc" type="file" accept="image/*,application/pdf" class="hide"></div>' : ""}
    <div class="kpis"><div class="kpi main">A cobrar<b>${esc(sumaPorMon(abiertas, saldo))}</b></div><div class="kpi">Vencido<b style="color:${venc.length ? "#c0260a" : "inherit"}">${esc(sumaPorMon(venc, saldo))}</b></div><div class="kpi">Cobrado este mes<b>${esc(sumaPorMon(cobMes, (x) => x.v))}</b></div></div>
    <div class="filt card" style="grid-template-columns:repeat(2,minmax(0,1fr))">${filtroEmp()}
     <div><label for="qEst">Mostrar</label><select id="qEst">${Object.entries({ abiertas: "A cobrar", cobradas: "Cobradas", anuladas: "Anuladas", todas: "Todas" }).map(([k, v]) => `<option value="${k}"${k === F.estado ? " selected" : ""}>${v}</option>`).join("")}</select></div></div>
@@ -89,6 +90,7 @@ function vistaFacturas() {
   $("qEmp").onchange = () => { F.empresa = $("qEmp").value; vistaFacturas(); };
   $("qEst").onchange = () => { F.estado = $("qEst").value; vistaFacturas(); };
   if (carga) $("bNueva").onclick = () => formFactura({ cliente_id: Number(F.cli) || null });
+  if (carga) $("bEsc").onchange = (e) => { escanearVenta(e.target.files[0]); e.target.value = ""; };
 }
 async function accionFactura(e) {
   const a = e.target.dataset.a; if (!a) return; const tr = e.target.closest("tr"), f = fvs.find((x) => x.id === tr.dataset.id);
@@ -127,6 +129,31 @@ function verCobranzas(f) {
   };
   document.body.appendChild(ov);
 }
+async function escanearVenta(file) {
+  if (!file) return;
+  $("tab").innerHTML = '<div class="leyendo"><span class="spin"></span>Gasti está leyendo la factura…</div>';
+  let x;
+  try { x = await gxLeerFactura(await gxImagenJpeg(file, file.name), empresas); } catch { toast("No pude leer la factura. Cargala a mano.", 5000); return formFactura({}); }
+  const emp = facturaEsNuestra(x, empresas);
+  if (!emp) {
+    $("tab").innerHTML = `<div class="card" style="max-width:640px"><h2 style="font-size:22px">Esta factura es de un proveedor</h2>
+     <p>La emitió <b>${esc(x.proveedor || "otra empresa")}</b>${x.cuit ? " (CUIT " + esc(x.cuit) + ")" : ""}, que no es una de nuestras empresas. Es una <b>compra</b>: cargala en 🏭 Proveedores, que suma a pagar y entra al stock.</p>
+     <p class="mut">Si es nuestra, revisá que la empresa tenga su CUIT cargado en la pestaña 🔌 Facturar con ARCA.</p>
+     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px"><a class="btn pri" href="proveedores.html" style="flex:1;text-align:center">🏭 Ir a Proveedores</a><button class="btn" id="vxIgual" type="button">Es nuestra igual</button><button class="btn" id="vxNo" type="button">Cancelar</button></div></div>`;
+    $("vxNo").onclick = () => vistaFacturas();
+    $("vxIgual").onclick = () => { guardarVentaEscaneada(x, misEmpresas()[0] || empresas[0]); abrirEscaneada(); };
+    return;
+  }
+  guardarVentaEscaneada(x, emp); abrirEscaneada();
+}
+function abrirEscaneada() {
+  let d; try { d = JSON.parse(sessionStorage.getItem("gasti-venta-escaneada") || "null"); } catch {} sessionStorage.removeItem("gasti-venta-escaneada");
+  if (!d) return false;
+  const cuit = soloDig(d.cliente?.cuit), c = cuit ? clis.find((k) => soloDig(k.cuit) === cuit) : clis.find((k) => d.cliente?.nombre && k.nombre.toLowerCase() === d.cliente.nombre.toLowerCase());
+  const tipos = TIPOS.find((t) => t.toLowerCase() === String(d.tipo || "").toLowerCase());
+  formFactura({ ...d, tipo: tipos || "", cliente_id: c?.id || null, _items: d.items, _cliNuevo: c ? null : d.cliente });
+  return true;
+}
 function formFactura(d) {
   const ed = d.id ? d : null, emps = misEmpresas().filter((e) => puedeCargar(e.id));
   if (!emps.length) return toast("No tenés permiso para cargar facturas de venta.");
@@ -153,7 +180,11 @@ function formFactura(d) {
   $("fEmp").onchange = () => { $("fPV").value = ""; sugerir(); }; $("fTipo").onchange = sugerir; $("fPV").onchange = () => { $("fNum").value = ""; sugerir(); };
   $("fMon").onchange = () => $("cotBox").classList.toggle("hide", $("fMon").value === "ARS");
   $("fCli").onchange = () => { $("nvBox").classList.toggle("hide", $("fCli").value !== "nuevo"); const c = cli($("fCli").value); if (!ed && c.condicion_iva) $("fTipo").value = /inscripto/i.test(c.condicion_iva) ? "Factura A" : "Factura B"; sugerir(); };
-  sugerir();
+  if (!d.numero) sugerir();
+  if (!ed && d._cliNuevo && d._cliNuevo.nombre) { $("fCli").value = "nuevo"; $("nvBox").classList.remove("hide"); $("nvNom").value = d._cliNuevo.nombre; $("nvCuit").value = d._cliNuevo.cuit || ""; if (d._cliNuevo.condicion_iva) { const o = [...$("nvIva").options].find((k) => k.text.toLowerCase() === d._cliNuevo.condicion_iva.toLowerCase()); if (o) $("nvIva").value = o.text; } }
+  if (!ed && d.neto && !d.iva) calcIva();
+  if (!ed && (d.neto || d.iva)) tot();
+  if (!ed && d._items) toast("Revisá los datos que leyó Gasti y tocá Guardar.", 4000);
   const remOpts = () => {
     if (!remitosOk) return;
     const emp = Number($("fEmp").value), c = Number($("fCli").value), ya = ed ? remitos.find((r) => r.factura_id === ed.id) : null;
@@ -164,7 +195,7 @@ function formFactura(d) {
   remOpts(); $("fEmp").addEventListener("change", remOpts); $("fCli").addEventListener("change", remOpts);
   let det = null;
   const armarDet = (items) => { if (!itemsOk || !$("fItems")) return; det = detalleItems($("fItems"), { productos, empresa: () => $("fEmp").value, items, moneda: () => $("fMon").value, bloqueado: !!(ed && (ed.cae || ed.estado === "anulada")), usarTotal: (t) => { $("fNeto").value = dec(t); calcIva(); } }); };
-  if (ed && itemsOk) sb.from("factura_items").select("*").eq("factura_venta_id", ed.id).order("id").then(({ data }) => armarDet(data || [])); else armarDet([]);
+  if (ed && itemsOk) sb.from("factura_items").select("*").eq("factura_venta_id", ed.id).order("id").then(({ data }) => armarDet(data || [])); else armarDet(d._items || []);
   $("fEmp").addEventListener("change", () => det?.refrescar());
   $("fMon").addEventListener("change", () => det?.refrescar());
   $("fNo").onclick = () => vistaFacturas();

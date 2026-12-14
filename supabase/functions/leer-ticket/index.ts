@@ -242,20 +242,25 @@ async function serie(b: { casa?: string }) {
 /* ---------------- Factura de proveedor ---------------- */
 const esquemaFactura = {
   type: "object", additionalProperties: false,
-  required: ["proveedor", "cuit", "condicion_iva", "tipo", "numero", "fecha", "vencimiento", "moneda", "monto", "iva", "concepto", "empresa", "cbu", "observaciones", "items"],
+  required: ["proveedor", "cuit", "condicion_iva", "receptor", "receptor_cuit", "receptor_condicion_iva", "emitida_por_grupo", "tipo", "numero", "fecha", "vencimiento", "moneda", "monto", "neto", "iva", "concepto", "empresa", "cbu", "observaciones", "items"],
   properties: {
     proveedor: { type: "string", description: "Razón social del EMISOR de la factura" },
     cuit: { type: "string", description: "CUIT del emisor, formato 30-12345678-9, o vacío" },
     condicion_iva: { type: "string", description: "Condición frente al IVA del emisor (Responsable Inscripto, Monotributo, Exento) o vacío" },
+    receptor: { type: "string", description: "Razón social del RECEPTOR (cliente) de la factura, o vacío" },
+    receptor_cuit: { type: "string", description: "CUIT del receptor, formato 30-12345678-9, o vacío" },
+    receptor_condicion_iva: { type: "string", description: "Condición frente al IVA del receptor (Responsable Inscripto, Monotributo, Exento, Consumidor final) o vacío" },
+    emitida_por_grupo: { type: "boolean", description: "true si el EMISOR es una de las empresas del grupo (es una factura de venta nuestra); false si la emitió un proveedor" },
     tipo: { type: "string", description: "Factura A, Factura B, Factura C, Nota de crédito A/B/C, Recibo, o vacío" },
     numero: { type: "string", description: "Punto de venta y número, formato 0001-00012345" },
     fecha: { type: "string", description: "Fecha de emisión AAAA-MM-DD" },
     vencimiento: { type: "string", description: "Fecha de vencimiento de pago AAAA-MM-DD, o vacío si no figura" },
     moneda: { type: "string", description: "ARS o USD" },
     monto: { type: "number", description: "TOTAL de la factura" },
+    neto: { type: "number", description: "Importe neto gravado (sin IVA), 0 si no figura" },
     iva: { type: "number", description: "IVA total discriminado, 0 si no está discriminado" },
     concepto: { type: "string", description: "Resumen breve de lo facturado (ej: Servicio de mantenimiento noviembre)" },
-    empresa: { type: "string", description: "Empresa del grupo a la que está dirigida la factura (el CLIENTE), exactamente uno de los nombres dados, o vacío" },
+    empresa: { type: "string", description: "Empresa del grupo que figura en la factura (como cliente si es compra, como emisor si es venta nuestra), exactamente uno de los nombres dados, o vacío" },
     cbu: { type: "string", description: "CBU o alias para pagar si figura, o vacío" },
     observaciones: { type: "string", description: "Aviso breve si algo no se leyó bien, o vacío" },
     items: {
@@ -274,7 +279,8 @@ const esquemaFactura = {
     },
   },
 };
-async function facturaProv(b: { imagen?: string; tipo?: string; empresas?: string[] }) {
+async function facturaProv(b: { imagen?: string; tipo?: string; empresas?: string[]; cuits?: string[] }) {
+  const cuits = (Array.isArray(b.cuits) ? b.cuits : []).map((c) => String(c).replace(/[^\d-]/g, "")).filter(Boolean).slice(0, 20);
   const imagen = b.imagen ?? "";
   if (!imagen || imagen.length > 8_000_000) return json({ error: "Falta la imagen o es muy grande" }, 400);
   const tipo = ["image/jpeg", "image/png", "image/webp"].includes(b.tipo ?? "") ? b.tipo! : "image/jpeg";
@@ -284,8 +290,9 @@ async function facturaProv(b: { imagen?: string; tipo?: string; empresas?: strin
     output_config: { effort: "low", format: { type: "json_schema", schema: esquemaFactura } },
     messages: [{ role: "user", content: [
       { type: "image", source: { type: "base64", media_type: tipo, data: imagen } },
-      { type: "text", text: "Es una factura argentina de un PROVEEDOR a una empresa del grupo. Extraé los datos del EMISOR (proveedor), no del cliente. " +
-        (empresas.length ? `Empresas del grupo (posibles clientes): ${empresas.join(", ")}. ` : "") +
+      { type: "text", text: "Es una factura argentina. Puede ser de un PROVEEDOR a una empresa del grupo (compra) o EMITIDA por una empresa del grupo a un cliente (venta nuestra). " +
+        "En proveedor/cuit/condicion_iva van los datos del EMISOR; en receptor/receptor_cuit los del cliente. Marcá emitida_por_grupo si el emisor es del grupo. " +
+        (empresas.length ? `Empresas del grupo: ${empresas.join(", ")}. ` : "") + (cuits.length ? `CUIT de las empresas del grupo: ${cuits.join(", ")}. ` : "") +
         "Fechas en AAAA-MM-DD. En items copiá cada renglón del detalle con su cantidad y precio unitario neto (sin IVA). " +
         "Si algo no se lee, dejalo vacío y avisalo en observaciones." },
     ] }],
