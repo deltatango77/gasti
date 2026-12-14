@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gasti · Comprobantes</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;600&family=Sofia+Sans+Condensed:wght@800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="app.css">
+<style>
+.top{display:flex;gap:10px;align-items:end;flex-wrap:wrap;margin-bottom:12px}.top h2{flex:1;font-size:30px;margin:0}
+.top label{margin:0 0 4px}.top input,.top select{min-height:42px;width:auto}
+.tipos{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.tipos button{border:2px solid #111;background:#fff;border-radius:999px;padding:7px 14px;font:600 14px inherit;font-family:inherit;cursor:pointer;min-height:40px}
+.tipos button[aria-pressed=true]{background:#111;color:#fff}
+.tipos button span{display:inline-block;margin-left:6px;font-size:12px;opacity:.75}
+.muerto{opacity:.5}.muerto td{text-decoration:line-through}.muerto td.acc2{text-decoration:none}
+.acc2{white-space:nowrap}.acc2 .btn{margin:2px}
+.vacio{background:#fff;border:1px dashed var(--line);border-radius:12px;padding:18px;text-align:center}
+</style>
+</head>
+<body>
+<div class="bar"><span id="gs"></span><div class="sp"><h1 style="font-size:28px">Gasti · Comprobantes</h1><div style="font-size:13px;opacity:.9">Todo lo que se subió, separado por tipo</div></div><a href="admin.html" style="color:#fff;font-weight:600;border:1px solid rgba(255,255,255,.6);border-radius:10px;padding:7px 12px;text-decoration:none;font-size:14px;white-space:nowrap">← Central</a><button id="salir" class="hide" type="button">Salir</button></div>
+<div class="wrap" id="main"><p class="mut">Cargando…</p></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script src="comprobantes.js"></script>
+</body>
+</html>

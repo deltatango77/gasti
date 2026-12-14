@@ -411,3 +411,126 @@ function barraEmpresa(visibles, alCambiar) {
   bar.onclick = (ev) => { const b = ev.target.closest("[data-emp]"); if (!b) return; localStorage.setItem("gasti-empresa", b.dataset.emp); pinta(); alCambiar(b.dataset.emp); };
   if (!window.__barEmpSync) { window.__barEmpSync = true; document.addEventListener("change", (ev) => { if (ev.target.id === "qEmp") { localStorage.setItem("gasti-empresa", ev.target.value); pinta(); } }); }
 }
+
+/* ---------- Un solo botón: cada comprobante se carga solo en su lugar ---------- */
+const TIPOS_VENTA = ["Factura A", "Factura B", "Factura C", "Factura E", "Nota de crédito A", "Nota de crédito B", "Nota de crédito C", "Nota de débito A", "Nota de débito B", "Nota de débito C"];
+const gxLimpio = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+async function gxSubirFoto(jpg, pref) { const path = (await sb.auth.getSession()).data.session.user.id + "/" + pref + "-" + crypto.randomUUID() + ".jpg"; const up = await sb.storage.from("tickets").upload(path, jpg, { contentType: "image/jpeg" }); if (up.error) throw up.error; return path; }
+function gxTipoVenta(t) {
+  t = String(t || "").toLowerCase(); const l = (t.match(/\b([abce])\b\s*$/) || t.match(/\b([abce])\b/) || [])[1];
+  const base = /cr[eé]dito|\bnc\b/.test(t) ? "Nota de crédito" : /d[eé]bito|\bnd\b/.test(t) ? "Nota de débito" : "Factura";
+  return TIPOS_VENTA.find((k) => k.toLowerCase() === t) || (l ? base + " " + l.toUpperCase() : base + " A");
+}
+// Factura o NC EMITIDA por una de nuestras empresas → Ventas (con cliente, detalle y stock). Devuelve {ok, html, dup} o {ok:false, motivo}
+async function crearVentaAuto(x, emp, jpg, yo) {
+  const nada = (motivo) => ({ ok: false, motivo });
+  if (!puedeArea(yo, emp.id, "ventas")) return nada(`Las facturas de ${emp.nombre} las carga Ventas.`);
+  const total = Number(x.monto) || 0; if (!(total > 0)) return nada("No pude leer el total de la factura.");
+  const iva = Math.min(Number(x.iva) || 0, total), neto = Math.min(Number(x.neto) || total - iva, total - iva);
+  const pv = String(x.numero || "").split("-"), pto = pv.length > 1 ? Number(soloDig(pv[0])) || null : null, num = Number(soloDig(pv.length > 1 ? pv[1] : pv[0])) || null;
+  const tipo = gxTipoVenta(x.tipo), nc = tipo.startsWith("Nota de crédito");
+  try {
+    if (num) { let q = sb.from("facturas_venta").select("id,numero,punto_venta").eq("empresa_id", emp.id).eq("tipo", tipo).eq("numero", num).neq("estado", "anulada"); if (pto) q = q.eq("punto_venta", pto); const d = await q.limit(1); if (d.data?.length) return { ok: true, dup: true, html: `<b>Esta ${esc(tipo)} ${esc(x.numero)} de ${esc(emp.nombre)} ya estaba cargada en Ventas.</b> No la cargué de nuevo.` }; }
+    const cl = await sb.from("clientes").select("id,nombre,cuit"), clis = cl.data || [], cc = soloDig(x.receptor_cuit);
+    let cli = clis.find((c) => cc && soloDig(c.cuit) === cc) || clis.find((c) => x.receptor && gxLimpio(c.nombre) === gxLimpio(x.receptor)), cliNuevo = false;
+    if (!cli) { const n = await sb.from("clientes").insert({ nombre: x.receptor || "Cliente sin nombre", cuit: x.receptor_cuit || null, condicion_iva: x.receptor_condicion_iva || null }).select().single(); if (n.error) return nada("No pude dar de alta al cliente: " + n.error.message); cli = n.data; cliNuevo = true; }
+    let foto = null; try { foto = await gxSubirFoto(jpg, "venta"); } catch {}
+    const fila = { empresa_id: emp.id, cliente_id: cli.id, tipo, punto_venta: pto, numero: num, fecha: x.fecha || hoy(), vencimiento: x.vencimiento || null, moneda: x.moneda || "ARS", neto, iva, otros: Math.max(0, Math.round((total - neto - iva) * 100) / 100), total, concepto: x.concepto || null };
+    let fv = await sb.from("facturas_venta").insert({ ...fila, foto_path: foto }).select().single();
+    if (fv.error && /foto_path|foto_por|column/i.test(fv.error.message)) fv = await sb.from("facturas_venta").insert(fila).select().single();
+    if (fv.error) return nada("No pude cargarla en Ventas: " + fv.error.message.replace(/^.*?: /, ""));
+    const its = (Array.isArray(x.items) ? x.items : []).filter((i) => Number(i.cantidad) > 0 && (i.descripcion || i.codigo)); let enStock = 0;
+    if (its.length) {
+      const pr = await sb.from("productos").select("id,nombre,codigo,activo").eq("empresa_id", emp.id), prods = (pr.data || []).filter((p) => p.activo !== false);
+      for (const i of its) {
+        const c = gxLimpio(i.codigo), d = gxLimpio(i.descripcion), p = prods.find((q) => c && gxLimpio(q.codigo) === c) || prods.find((q) => d && gxLimpio(q.nombre) === d);
+        const base = { factura_venta_id: fv.data.id, cantidad: Number(i.cantidad), precio_unit: Number(i.precio_unit) || 0 };
+        const e = p ? (await sb.from("factura_items").insert({ ...base, producto_id: p.id })).error : "sin producto";
+        if (e) await sb.from("factura_items").insert({ ...base, descripcion: String(i.descripcion || i.codigo).slice(0, 200) }); else enStock++;
+      }
+    }
+    return { ok: true, id: fv.data.id, html: `<b>💰 ${nc ? "Nota de crédito EMITIDA" : "Factura EMITIDA"} — cargada sola en Ventas.</b> La hizo <b>${esc(emp.nombre)}</b> a <b>${esc(cli.nombre)}</b>${cliNuevo ? " (cliente nuevo, dado de alta)" : ""}: ${esc(tipo)} ${esc(x.numero || "")} por <b>${esc(fmt(total, fila.moneda))}</b>. ${nc ? "Resta de lo facturado y de lo que te deben." : "Quedó para cobrar."}${enStock ? ` ${enStock} producto${enStock === 1 ? (nc ? " volvió al" : " salió del") : (nc ? "s volvieron al" : "s salieron del")} stock.` : ""}` };
+  } catch (e) { return nada("Algo falló: " + String(e.message || e)); }
+}
+// Factura RECIBIDA de un proveedor → Proveedores (a pagar, con detalle que entra al stock)
+async function crearCompraAuto(x, emp, jpg, yo) {
+  const nada = (motivo) => ({ ok: false, motivo });
+  if (!emp) return nada("No pude saber a cuál de nuestras empresas le facturaron.");
+  if (!puedeArea(yo, emp.id, "compras")) return nada(`Las facturas de proveedores de ${emp.nombre} las carga Compras.`);
+  const total = Number(x.monto) || 0; if (!(total > 0)) return nada("No pude leer el total de la factura.");
+  try {
+    const pv = await sb.from("proveedores").select("id,nombre,cuit"), c2 = soloDig(x.cuit);
+    let prov = (pv.data || []).find((q) => c2 && soloDig(q.cuit) === c2) || (pv.data || []).find((q) => x.proveedor && gxLimpio(q.nombre) === gxLimpio(x.proveedor)), provNuevo = false;
+    if (prov && x.numero) { const d = await sb.from("facturas_prov").select("id").eq("proveedor_id", prov.id).eq("numero", x.numero).neq("estado", "rechazada").limit(1); if (d.data?.length) return { ok: true, dup: true, html: `<b>Esta factura ${esc(x.numero)} de ${esc(prov.nombre)} ya estaba cargada en Proveedores.</b> No la cargué de nuevo.` }; }
+    if (!prov) { if (!x.proveedor) return nada("No pude leer quién hizo la factura."); const n = await sb.from("proveedores").insert({ nombre: x.proveedor, cuit: x.cuit || null, condicion_iva: x.condicion_iva || null }).select().single(); if (n.error) return nada("No pude dar de alta al proveedor: " + n.error.message); prov = n.data; provNuevo = true; }
+    const foto = await gxSubirFoto(jpg, "prov"), iva = Math.min(Number(x.iva) || 0, total);
+    const fp = await sb.from("facturas_prov").insert({ proveedor_id: prov.id, empresa_id: emp.id, tipo: x.tipo || null, numero: x.numero || null, fecha: x.fecha || hoy(), vencimiento: x.vencimiento || null, monto: total, moneda: x.moneda || "ARS", iva: iva || null, concepto: x.concepto || null, foto_path: foto }).select().single();
+    if (fp.error) return nada("No pude cargarla en Proveedores: " + fp.error.message.replace(/^.*?: /, ""));
+    const its = (Array.isArray(x.items) ? x.items : []).filter((i) => Number(i.cantidad) > 0 && (i.descripcion || i.codigo));
+    let enStock = 0; if (its.length) { const e = await sb.from("factura_items").insert(its.map((i) => ({ factura_prov_id: fp.data.id, producto_id: null, descripcion: String(i.descripcion || i.codigo).slice(0, 200), codigo: i.codigo || null, unidad: i.unidad || null, cantidad: Number(i.cantidad), precio_unit: Number(i.precio_unit) || 0, nuevo: true }))); if (!e.error) enStock = its.length; }
+    return { ok: true, id: fp.data.id, html: `<b>🏭 Factura RECIBIDA — cargada sola en Proveedores.</b> La hizo <b>${esc(prov.nombre)}</b>${provNuevo ? " (proveedor nuevo, dado de alta)" : ""} a <b>${esc(emp.nombre)}</b>: ${esc(x.tipo || "")} ${esc(x.numero || "")} por <b>${esc(fmt(total, x.moneda || "ARS"))}</b>. Quedó para pagar${x.vencimiento ? " (vence " + esc(fechaLinda(x.vencimiento)) + ")" : ""} y suma al crédito de IVA.${enStock ? ` ${enStock} producto${enStock === 1 ? " entró" : "s entraron"} al stock.` : ""}` };
+  } catch (e) { return nada("Algo falló: " + String(e.message || e)); }
+}
+// ¿A cuál de nuestras empresas le facturaron? (CUIT del receptor, si no por nombre)
+function empresaReceptora(x, empresas) {
+  const c = soloDig(x.receptor_cuit); return (c && empresas.find((e) => soloDig(e.cuit) === c)) || empresaPorNombre(x.receptor, empresas) || empresaPorNombre(x.empresa, empresas) || null;
+}
+
+/* ---------- Eliminar un comprobante deshaciendo todo lo que movió (stock, a cobrar/pagar, tesorería, IVA) ---------- */
+// tipo: gasto | venta | compra | remito_salida | remito_entrada | cobranza. Devuelve {ok} o {ok:false, motivo}
+async function eliminarComprobante(tipo, f, yo, motivo = "") {
+  const m = "Eliminado por " + (yo?.nombre || "usuario") + (motivo ? ": " + motivo : ""), limpia = (e) => String(e?.message || e).replace(/^.*?: /, "");
+  const hecho = (r) => (r.error ? { ok: false, motivo: limpia(r.error) } : r.data && !r.data.length ? { ok: false, motivo: "No tenés permiso para eliminarlo." } : { ok: true });
+  try {
+    if (tipo === "gasto") {
+      if (f.usuario_id === yo.id && ["pendiente", "observado"].includes(f.estado) && yo.rol !== "admin") return hecho(await sb.from("gastos").delete().eq("id", f.id).select("id"));
+      return hecho(await sb.from("gastos").update({ estado: "rechazado", motivo: m, revisado_por: yo.id, revisado_en: new Date().toISOString() }).eq("id", f.id).select("id"));
+    }
+    if (tipo === "venta") {
+      if (f.cae) return { ok: false, motivo: "Tiene CAE de ARCA: no se elimina, se hace una nota de crédito." };
+      if (Number(f.cobrado) > 0) return { ok: false, motivo: "Tiene cobranzas: eliminá primero esas cobranzas (pestaña Cobranzas)." };
+      return hecho(await sb.from("facturas_venta").update({ estado: "anulada", concepto: [f.concepto, "(" + m + ")"].filter(Boolean).join(" ") }).eq("id", f.id).select("id"));
+    }
+    if (tipo === "compra") {
+      if (Number(f.pagado) > 0) return { ok: false, motivo: "Ya tiene pagos cargados: eliminá primero esos pagos en Proveedores." };
+      return hecho(await sb.from("facturas_prov").update({ estado: "rechazada", motivo: m }).eq("id", f.id).select("id"));
+    }
+    if (tipo === "remito_salida") return hecho(await sb.from("remitos_venta").update({ estado: "anulado" }).eq("id", f.id).select("id"));
+    if (tipo === "remito_entrada") { const r = await sb.rpc("quitar_remito_oc", { p_oc: f.id }); return r.error ? { ok: false, motivo: /function|schema cache/i.test(r.error.message) ? "Falta instalar comprobantes.sql en Supabase." : limpia(r.error) } : { ok: true }; }
+    if (tipo === "cobranza") return hecho(await sb.from("cobranzas").delete().eq("id", f.id).select("id"));
+    return { ok: false, motivo: "Tipo desconocido." };
+  } catch (e) { return { ok: false, motivo: limpia(e) }; }
+}
+const QUE_DESHACE = {
+  gasto: "Sale de las rendiciones y de los totales.",
+  venta: "Deja de sumar a ventas, a cobrar y al IVA; si tenía productos, vuelven al stock (una NC: se descuentan de nuevo).",
+  compra: "Deja de sumar a pagar y al crédito de IVA; si tenía productos, salen del stock.",
+  remito_salida: "La mercadería vuelve al stock.",
+  remito_entrada: "La mercadería que entró con ese remito sale del stock y la orden de compra vuelve a quedar abierta.",
+  cobranza: "La factura vuelve a quedar a cobrar y se borra el movimiento en Tesorería."
+};
+// Ventanita de confirmación (sin alert del navegador). Resuelve con el motivo o null si cancela
+function confirmarEliminar(titulo, tipo) {
+  return new Promise((ok) => {
+    const ov = document.createElement("div"); ov.className = "prevx";
+    ov.innerHTML = `<div class="prevbox" style="max-width:480px"><h2 style="font-size:22px;margin:0">🗑️ ¿Eliminar ${esc(titulo)}?</h2><p style="margin:6px 0">${esc(QUE_DESHACE[tipo] || "")}</p>
+     <label for="elMot">¿Por qué? (opcional)</label><input id="elMot" placeholder="Ej.: estaba duplicado, era de otra empresa">
+     <div style="display:flex;gap:8px;margin-top:12px"><button class="btn pri" id="elSi" type="button" style="background:#c0260a;border-color:#c0260a">Sí, eliminar</button><button class="btn" id="elNo" type="button">Cancelar</button></div></div>`;
+    document.body.appendChild(ov);
+    ov.querySelector("#elSi").onclick = () => { const v = ov.querySelector("#elMot").value.trim(); ov.remove(); ok(v); };
+    ov.querySelector("#elNo").onclick = () => { ov.remove(); ok(null); };
+  });
+}
+
+/* ---------- En todas las pantallas de la Central: "📷 Subir comprobante" y "📂 Comprobantes" arriba ---------- */
+(function barraComprobantes() {
+  if (!/(admin|proveedores|ventas|tesoreria|stock|contabilidad|empresa|comprobantes)\.html/.test(location.pathname)) return;
+  const bar = document.querySelector(".bar"); if (!bar || document.getElementById("bSubirComp")) return;
+  const st = document.createElement("style"); st.textContent = ".bcomp{color:#fff;font-weight:700;border:1px solid rgba(255,255,255,.7);border-radius:10px;padding:7px 12px;text-decoration:none;font-size:14px;white-space:nowrap;background:rgba(255,255,255,.12);cursor:pointer;font-family:inherit;min-height:38px;display:inline-flex;align-items:center}.bcomp:hover{background:rgba(255,255,255,.25)}@media(max-width:640px){.bcomp .tx{display:none}}"; document.head.appendChild(st);
+  const sal = document.getElementById("salir"), ref = sal && sal.parentNode === bar ? sal : null;
+  const sub = document.createElement("label"); sub.className = "bcomp"; sub.id = "bSubirComp"; sub.title = "Gasti reconoce solo qué es y lo manda a su lugar";
+  sub.innerHTML = '📷<span class="tx">&nbsp;Subir comprobante</span><input type="file" accept="image/*,application/pdf" class="hide">';
+  sub.querySelector("input").onchange = (e) => { const f = e.target.files[0]; if (f) pasarArchivo(f, f.name, "index.html"); };
+  bar.insertBefore(sub, ref);
+  if (!/comprobantes\.html/.test(location.pathname)) { const a = document.createElement("a"); a.className = "bcomp"; a.href = "comprobantes.html"; a.innerHTML = '📂<span class="tx">&nbsp;Comprobantes</span>'; bar.insertBefore(a, ref); }
+})();

@@ -33,6 +33,7 @@ async function iniciar() {
   F.empresa = empresaGuardada(misEmpresas()); await cargar(); render();
   barraEmpresa(misEmpresas(), (v) => { F.empresa = v; render(); });
   if (new URLSearchParams(location.search).get("escaneada")) { history.replaceState(null, "", "ventas.html"); abrirEscaneada(); }
+  if (new URLSearchParams(location.search).get("cobro")) { const f = await tomarCompartido(); history.replaceState(null, "", "ventas.html?tab=cobranzas"); tab = "cobranzas"; render(); if (f) nuevaCobranza(null, f); return; }
   if (new URLSearchParams(location.search).has("compartido") && !new URLSearchParams(location.search).get("remito")) { const f = await tomarCompartido(); if (f) { tab = "facturas"; render(); escanearVenta(f); } }
   if (new URLSearchParams(location.search).get("remito")) { const f = await tomarCompartido(); history.replaceState(null, "", "ventas.html?tab=remitos"); tab = "remitos"; render(); abrirRemitoEscaneado(f ? await gxImagenJpeg(f, f.name) : null); }
 }
@@ -233,7 +234,7 @@ function formFactura(d) {
    Un cobro puede ser COMBINADO: cheques, e-cheqs, transferencias (con foto o captura que Gasti lee) y efectivo.
    Se elige el cliente y a qué factura(s) va; el total se reparte entre las facturas y cada parte guarda su medio. */
 const MEDIOS_COBRO = { Cheque: "📝 Cheque", "E-cheq": "💻 E-cheq", Transferencia: "🏦 Transferencia o pago", Efectivo: "💵 Efectivo" };
-function nuevaCobranza(pre = null) {
+function nuevaCobranza(pre = null, archivo = null) {
   const emps = misEmpresas().filter((e) => puedeCobrar(e.id)); if (!emps.length) return toast("Tu nivel no registra cobranzas.");
   const C = { emp: pre ? pre.empresa_id : Number(F.empresa) && emps.some((e) => e.id === Number(F.empresa)) ? Number(F.empresa) : emps[0].id, cli: pre ? pre.cliente_id : "", fecha: hoy(), pagos: [], asig: {}, manual: false };
   const ov = document.createElement("div"); ov.className = "prevx"; document.body.appendChild(ov);
@@ -364,7 +365,7 @@ function nuevaCobranza(pre = null) {
     cerrar(); toast(`✅ Cobranza registrada: ${fmt(suma)} en ${nf} factura${nf === 1 ? "" : "s"}${C.pagos.length > 1 ? ` con ${C.pagos.length} medios` : ""}${conCta ? ", y entró en Tesorería" : ""}.${sinFoto && C.pagos.some((p) => p.path) ? " (Las fotos se guardan cuando corras cobros.sql.)" : ""}`, 6000);
     await cargar(); render();
   }
-  paso1();
+  if (archivo) { const p = nuevoPago("Transferencia"); C.pagos.push(p); form(); leer(p, archivo); } else paso1();
 }
 
 /* ------------------------------ COBRANZAS ------------------------------ */

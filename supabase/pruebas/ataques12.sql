@@ -1,0 +1,37 @@
+-- Ataques sobre comprobantes.sql: foto de facturas de venta y quitar remito de OC. Requiere ataques7 (d1 = Compras emp 1, d3 = Ventas emp 1).
+\set VERBOSITY terse
+create or replace function pg_temp.r(t text, ok boolean) returns void language plpgsql as $$ begin raise notice '% %', case when ok then 'OK   ' else 'FALLA' end, t; end $$;
+insert into storage.objects (bucket_id,name) values ('tickets','00000000-0000-0000-0000-0000000000d3/venta-1.jpg');
+insert into productos (id,empresa_id,nombre) overriding system value values (1200,1,'Caja C12'),(1201,2,'Caja C12b') on conflict do nothing;
+insert into ordenes_compra (id,empresa_id,proveedor_id,total) overriding system value values (1200,1,1,100),(1201,2,1,100),(1202,1,1,100);
+update ordenes_compra set remito_path='x/rem1200.jpg' where id in (1200,1201,1202);
+insert into mov_stock (producto_id,empresa_id,tipo,cantidad,oc_id) values (1200,1,'entrada',5,1200),(1201,2,'entrada',5,1201),(1200,1,'entrada',2,1202);
+insert into mov_stock (producto_id,empresa_id,tipo,cantidad) values (1200,1,'salida',6);
+begin; set local role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-0000000000d3',true);
+do $$ begin insert into facturas_venta (id,empresa_id,cliente_id,tipo,punto_venta,numero,neto,iva,total,foto_path) values ('72100000-0000-0000-0000-000000000001',1,700,'Factura B',12,1,100,0,100,'00000000-0000-0000-0000-0000000000d3/venta-1.jpg');
+  perform pg_temp.r('Ventas guarda la foto de la factura (foto_por = quien la sube)', (select foto_por from facturas_venta where id='72100000-0000-0000-0000-000000000001')='00000000-0000-0000-0000-0000000000d3'); end $$;
+do $$ begin insert into facturas_venta (empresa_id,cliente_id,tipo,punto_venta,numero,neto,iva,total,foto_path) values (1,700,'Factura B',12,2,100,0,100,'00000000-0000-0000-0000-0000000000e2/secret2.jpg');
+  perform pg_temp.r('No se cuelga la foto de otro en una factura de venta', false); exception when others then perform pg_temp.r('No se cuelga la foto de otro en una factura de venta', true); end $$;
+do $$ begin update facturas_venta set foto_path='00000000-0000-0000-0000-0000000000e2/secret2.jpg' where id='72100000-0000-0000-0000-000000000001';
+  perform pg_temp.r('La foto original de la factura no se cambia', (select foto_path from facturas_venta where id='72100000-0000-0000-0000-000000000001') like '%d3/venta-1.jpg'); end $$;
+do $$ begin perform pg_temp.r('La foto ajena sigue invisible', (select count(*) from storage.objects where name like '%e2/secret2.jpg')=0); end $$;
+do $$ begin perform pg_temp.r('Ventas ve la foto de su factura', (select count(*) from storage.objects where name like '%d3/venta-1.jpg')=1); end $$;
+do $$ begin perform quitar_remito_oc(1200); perform pg_temp.r('Ventas no saca remitos de OC', false); exception when others then perform pg_temp.r('Ventas no saca remitos de OC', true); end $$;
+commit;
+begin; set local role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-0000000000e1',true);
+do $$ begin perform pg_temp.r('Empleado no ve la foto de la factura de venta', (select count(*) from storage.objects where name like '%d3/venta-1.jpg')=0); end $$;
+do $$ begin perform quitar_remito_oc(1202); perform pg_temp.r('Empleado no saca remitos', false); exception when others then perform pg_temp.r('Empleado no saca remitos', true); end $$;
+rollback;
+begin; set local role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-0000000000d1',true);
+do $$ begin perform quitar_remito_oc(1201); perform pg_temp.r('Compras no saca remitos de otra empresa', false); exception when others then perform pg_temp.r('Compras no saca remitos de otra empresa', true); end $$;
+do $$ begin perform quitar_remito_oc(1200); perform pg_temp.r('No se saca un remito si el stock queda negativo', false); exception when others then perform pg_temp.r('No se saca un remito si el stock queda negativo', true); end $$;
+commit;
+do $$ begin perform pg_temp.r('El stock de la OC 1200 sigue entero', (select count(*) from mov_stock where oc_id=1200)=1 and (select remito_path from ordenes_compra where id=1200) is not null); end $$;
+begin; set local role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-0000000000d1',true);
+do $$ begin delete from mov_stock where producto_id=1200 and tipo='salida'; end $$;
+commit;
+delete from mov_stock where producto_id=1200 and tipo='salida';
+begin; set local role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-0000000000d1',true);
+do $$ begin perform quitar_remito_oc(1202);
+  perform pg_temp.r('Compras saca el remito: stock deshecho y OC vuelve a emitida', (select count(*) from mov_stock where oc_id=1202)=0 and (select remito_path is null and estado='emitida' from ordenes_compra where id=1202)); end $$;
+commit;
