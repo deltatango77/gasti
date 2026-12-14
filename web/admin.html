@@ -149,6 +149,7 @@ async function cargarGastos() {
   const enArs = (m, mon, cot) => (mon || "ARS") === "ARS" ? Number(m) || 0 : (Number(m) || 0) * (Number(cot) || 0);
   vcMes = {
     ventas: rv.error ? null : (rv.data || []).filter((f) => f.estado !== "anulada").reduce((t, f) => t + (String(f.tipo || "").startsWith("Nota de crédito") ? -1 : 1) * enArs(f.total, f.moneda, f.cotizacion), 0),
+    ncs: rv.error ? 0 : (rv.data || []).filter((f) => f.estado !== "anulada" && String(f.tipo || "").startsWith("Nota de crédito")).reduce((t, f) => t + enArs(f.total, f.moneda, f.cotizacion), 0),
     compras: rc.error ? null : (rc.data || []).filter((f) => f.estado !== "rechazada" && (f.moneda || "ARS") === "ARS").reduce((t, f) => t + Number(f.monto || 0), 0),
     comprasOtra: rc.error ? 0 : (rc.data || []).filter((f) => f.estado !== "rechazada" && (f.moneda || "ARS") !== "ARS").length,
     conStock: null,
@@ -211,7 +212,7 @@ function resumenMes(vivos) {
   const caja = (t, n, sub, col) => `<div class="kpi"${col ? ` style="border-top:4px solid ${col}"` : ""}>${t}<b>${n == null ? '<span class="mut" style="font-size:15px">—</span>' : esc(pesos(n))}</b>${sub ? `<div class="mut" style="font-size:12px">${sub}</div>` : ""}</div>`;
   return `<div class="card" style="margin-bottom:14px"><h2 style="font-size:20px;margin:0 0 10px">📊 Resumen del mes${F.empresa ? " · " + esc(nomEmp(F.empresa)) : " · todas las empresas"} <span class="mut" style="font-size:13px;font-weight:400">(en pesos)</span></h2>
    <style>.rm .kpi b{font-size:clamp(18px,2.2vw,24px);word-break:break-word}</style><div class="kpis rm" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));margin:0">
-   ${caja("💰 Ventas (ingresos)", v, v == null ? "sin datos de Ventas" : "facturas emitidas, menos notas de crédito", "#1e8e3e")}
+   ${caja("💰 Ventas (ingresos)", v, v == null ? "sin datos de Ventas" : vcMes.ncs ? `facturas ${esc(pesos(v + vcMes.ncs))} − notas de crédito ${esc(pesos(vcMes.ncs))}` : "facturas emitidas", "#1e8e3e")}
    ${caja("🏭 Compras (proveedores)", c, (vcMes.conStock != null && c ? `📦 con stock ${esc(pesos(vcMes.conStock))} · sin stock ${esc(pesos(c - vcMes.conStock))}` : "facturas de proveedores") + (vcMes.comprasOtra ? ` · + ${vcMes.comprasOtra} en otra moneda` : ""), "#e8710a")}
    ${caja("🧾 Gastos rendidos", gas, "tickets de empleados", "#1f5fd6")}
    ${caja("👥 Sueldos y honorarios", sue, "categoría Sueldos y honorarios", "#7b3fbf")}
@@ -281,11 +282,12 @@ async function autoRevisar() {
   const ya = new Set(revisados());
   const { data } = await sb.from("gastos").select("*").neq("estado", "rechazado").not("foto_path", "is", null).order("fecha", { ascending: false }).limit(3000);
   // Candidatos: comprobantes de nuestras empresas, Facturas A, montos grandes o categorías dudosas. Un café o un taxi no se relee.
+  const r = { ventas: 0, compras: 0, sueldos: 0, ncFix: 0 };
+  await revisarNC(data || [], r);
   const l = (data || []).filter((g) => !ya.has(g.id) && g.categoria !== "Sueldos y honorarios" && g.categoria !== "Kilometraje" && (cuitNuestra(g) || /\bA\b/.test(g.tipo_comprobante || "") || Number(g.monto_ars ?? g.monto) >= 300000 || ["Otros", "Insumos"].includes(g.categoria)));
-  if (!l.length) return;
+  if (!l.length) { if (r.ncFix) { toast(`✅ Gasti corrigió ${r.ncFix} venta${r.ncFix === 1 ? "" : "s"} que había quedado como nota de crédito.`, 7000); if (tab === "gastos") { await cargarGastos(); resultados(); } } return; }
   localStorage.setItem("gasti-rev-lock", String(Date.now()));
   toast(`🔎 Gasti está revisando ${l.length} comprobante${l.length === 1 ? "" : "s"} cargado${l.length === 1 ? "" : "s"} como gasto…`, 5000);
-  const r = { ventas: 0, compras: 0, sueldos: 0 };
   const [cl, pr, pd] = await Promise.all([sb.from("clientes").select("id,nombre,cuit"), sb.from("proveedores").select("id,nombre,cuit"), sb.from("productos").select("id,empresa_id,nombre,codigo")]);
   const clis = cl.data || [], provsL = pr.data || [], prods = pd.data || [];
   const marcar = (id) => { const v = revisados(); v.push(id); localStorage.setItem("gasti-gastos-revisados", JSON.stringify(v.slice(-5000))); };
@@ -329,9 +331,27 @@ async function autoRevisar() {
     } catch { marcar(g.id); }
   }
   localStorage.removeItem("gasti-rev-lock");
-  const t = [r.ventas && `${r.ventas} a Ventas`, r.compras && `${r.compras} a Proveedores`, r.sueldos && `${r.sueldos} a Sueldos`].filter(Boolean);
+  const t = [r.ncFix && `${r.ncFix} nota${r.ncFix === 1 ? "" : "s"} de crédito corregida${r.ncFix === 1 ? "" : "s"} a factura`, r.ventas && `${r.ventas} a Ventas`, r.compras && `${r.compras} a Proveedores`, r.sueldos && `${r.sueldos} a Sueldos`].filter(Boolean);
   toast(t.length ? `✅ Gasti reordenó lo cargado: ${t.join(", ")}. El resto eran gastos de verdad.` : "✅ Gasti revisó lo cargado: todo eran gastos de verdad.", 8000);
   if (t.length && tab === "gastos") { await cargarGastos(); resultados(); }
+}
+/* Ventas que quedaron como nota de crédito al pasarlas desde un gasto: se relee la foto y, si dice FACTURA, se corrige */
+async function revisarNC(_, r) {
+  const { data: ncs } = await sb.from("facturas_venta").select("id,empresa_id,tipo,fecha,total,cae").like("tipo", "Nota de crédito%").is("cae", null);
+  if (!ncs || !ncs.length) return;
+  const hechas = new Set((() => { try { return JSON.parse(localStorage.getItem("gasti-nc-revisadas") || "[]"); } catch { return []; } })());
+  const { data: rech } = await sb.from("gastos").select("id,fecha,monto,foto_path,motivo").eq("estado", "rechazado").like("motivo", "%pasó a Ventas%");
+  for (const f of ncs) {
+    if (hechas.has(f.id)) continue; hechas.add(f.id);
+    const g = (rech || []).find((x) => x.foto_path && x.fecha === f.fecha && Math.abs(Number(x.monto) - Number(f.total)) < 1); if (!g) continue;
+    try {
+      const d = await sb.storage.from("tickets").download(g.foto_path); if (d.error) continue;
+      const x = await gxLeerFactura(await gxImagenJpeg(d.data, g.foto_path), empresas);
+      const t = String(x.tipo || "");
+      if (/^factura/i.test(t)) { const tipo = ["Factura A", "Factura B", "Factura C", "Factura E"].find((k) => k.toLowerCase() === t.toLowerCase()) || "Factura " + f.tipo.slice(-1); const u = await sb.from("facturas_venta").update({ tipo }).eq("id", f.id); if (!u.error) r.ncFix++; }
+    } catch {}
+  }
+  localStorage.setItem("gasti-nc-revisadas", JSON.stringify([...hechas].slice(-3000)));
 }
 const cuitNuestra = (g) => { const c = soloDig(g.cuit); return c ? empresas.find((e) => soloDig(e.cuit) === c) : null; };
 /* Un comprobante cargado como gasto que en realidad es una venta nuestra o una factura de proveedor: se lee de nuevo y se pasa al lugar correcto */
