@@ -108,6 +108,7 @@ async function iniciar() {
   F.empresa = empresaGuardada(misEmpresas());
   render();
   barraEmpresa(misEmpresas(), (v) => { F.empresa = v; render(); });
+  if (esAdmin()) autoRevisar().catch(() => localStorage.removeItem("gasti-rev-lock"));
 }
 async function cargarBase() {
   const [e, p] = await Promise.all([sb.from("empresas").select("*").order("nombre"), sb.from("perfiles").select("*").order("nombre")]);
@@ -142,7 +143,7 @@ async function cargarGastos() {
   // Ventas y compras del mismo mes y empresa, para mostrar todo discriminado
   const d1 = F.mes + "-01", d2 = F.mes + "-" + String(fin).padStart(2, "0");
   let qv = sb.from("facturas_venta").select("tipo,total,moneda,cotizacion,estado,empresa_id").gte("fecha", d1).lte("fecha", d2);
-  let qc = sb.from("facturas_prov").select("monto,moneda,estado,empresa_id").gte("fecha", d1).lte("fecha", d2);
+  let qc = sb.from("facturas_prov").select("id,monto,moneda,estado,empresa_id").gte("fecha", d1).lte("fecha", d2);
   if (F.empresa) { qv = qv.eq("empresa_id", Number(F.empresa)); qc = qc.eq("empresa_id", Number(F.empresa)); }
   const [rv, rc] = await Promise.all([qv, qc]);
   const enArs = (m, mon, cot) => (mon || "ARS") === "ARS" ? Number(m) || 0 : (Number(m) || 0) * (Number(cot) || 0);
@@ -150,7 +151,11 @@ async function cargarGastos() {
     ventas: rv.error ? null : (rv.data || []).filter((f) => f.estado !== "anulada").reduce((t, f) => t + (String(f.tipo || "").startsWith("Nota de crédito") ? -1 : 1) * enArs(f.total, f.moneda, f.cotizacion), 0),
     compras: rc.error ? null : (rc.data || []).filter((f) => f.estado !== "rechazada" && (f.moneda || "ARS") === "ARS").reduce((t, f) => t + Number(f.monto || 0), 0),
     comprasOtra: rc.error ? 0 : (rc.data || []).filter((f) => f.estado !== "rechazada" && (f.moneda || "ARS") !== "ARS").length,
+    conStock: null,
   };
+  const ids = (rc.data || []).filter((f) => f.estado !== "rechazada" && (f.moneda || "ARS") === "ARS").map((f) => f.id);
+  if (ids.length) { const it = await sb.from("factura_items").select("factura_prov_id,producto_id").in("factura_prov_id", ids); if (!it.error) { const con = new Set((it.data || []).filter((i) => i.producto_id).map((i) => i.factura_prov_id)); vcMes.conStock = (rc.data || []).filter((f) => con.has(f.id)).reduce((t, f) => t + Number(f.monto || 0), 0); } }
+  else vcMes.conStock = 0;
   gastos = data; sel.clear();
   const nc = (x) => String(x || "").toLowerCase().normalize("NFD").replace(/[^a-z0-9]/g, "").slice(0, 6), vistos = {};
   gastos.forEach((g) => { if (g.estado === "rechazado") return; const k = g.fecha + "|" + Number(g.monto) + "|" + nc(g.comercio); (vistos[k] = vistos[k] || []).push(g); });
@@ -207,7 +212,7 @@ function resumenMes(vivos) {
   return `<div class="card" style="margin-bottom:14px"><h2 style="font-size:20px;margin:0 0 10px">📊 Resumen del mes${F.empresa ? " · " + esc(nomEmp(F.empresa)) : " · todas las empresas"} <span class="mut" style="font-size:13px;font-weight:400">(en pesos)</span></h2>
    <style>.rm .kpi b{font-size:clamp(18px,2.2vw,24px);word-break:break-word}</style><div class="kpis rm" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));margin:0">
    ${caja("💰 Ventas (ingresos)", v, v == null ? "sin datos de Ventas" : "facturas emitidas, menos notas de crédito", "#1e8e3e")}
-   ${caja("🏭 Compras (proveedores)", c, vcMes.comprasOtra ? `+ ${vcMes.comprasOtra} en otra moneda` : "facturas de proveedores", "#e8710a")}
+   ${caja("🏭 Compras (proveedores)", c, (vcMes.conStock != null && c ? `📦 con stock ${esc(pesos(vcMes.conStock))} · sin stock ${esc(pesos(c - vcMes.conStock))}` : "facturas de proveedores") + (vcMes.comprasOtra ? ` · + ${vcMes.comprasOtra} en otra moneda` : ""), "#e8710a")}
    ${caja("🧾 Gastos rendidos", gas, "tickets de empleados", "#1f5fd6")}
    ${caja("👥 Sueldos y honorarios", sue, "categoría Sueldos y honorarios", "#7b3fbf")}
    <div class="kpi main">Resultado<b>${esc(pesos(res))}</b><div style="font-size:12px;opacity:.85">ventas − compras − gastos − sueldos</div></div></div></div>`;
@@ -268,6 +273,65 @@ async function historial(id) {
    `<ul class="hlist">${data.map((h) => `<li><b>${esc(h.accion)}</b> · ${esc(h.actor || "")}<span class="mut"> · ${esc(new Date(h.creado).toLocaleString("es-AR", { dateStyle: "short", timeStyle: "short" }))}</span>${h.cambios ? `<div class="mut">${Object.entries(h.cambios).map(([k, [a, b]]) => `${esc(NOM[k] || k)}: ${esc(val(k, a))} → ${esc(val(k, b))}`).join("<br>")}</div>` : ""}</li>`).join("")}</ul>`}</div>`;
   ov.onclick = (e) => { if (e.target === ov || e.target.dataset.x) ov.remove(); };
   document.body.appendChild(ov);
+}
+/* Revisión automática de lo ya cargado como gasto: ventas nuestras → Ventas, facturas de proveedores → Proveedores, recibos de sueldo → Sueldos y honorarios */
+const revisados = () => { try { return JSON.parse(localStorage.getItem("gasti-gastos-revisados") || "[]"); } catch { return []; } };
+async function autoRevisar() {
+  const lock = Number(localStorage.getItem("gasti-rev-lock") || 0); if (Date.now() - lock < 10 * 60e3) return;
+  const ya = new Set(revisados());
+  const { data } = await sb.from("gastos").select("*").neq("estado", "rechazado").not("foto_path", "is", null).order("fecha", { ascending: false }).limit(3000);
+  // Candidatos: comprobantes de nuestras empresas, Facturas A, montos grandes o categorías dudosas. Un café o un taxi no se relee.
+  const l = (data || []).filter((g) => !ya.has(g.id) && g.categoria !== "Sueldos y honorarios" && g.categoria !== "Kilometraje" && (cuitNuestra(g) || /\bA\b/.test(g.tipo_comprobante || "") || Number(g.monto_ars ?? g.monto) >= 300000 || ["Otros", "Insumos"].includes(g.categoria)));
+  if (!l.length) return;
+  localStorage.setItem("gasti-rev-lock", String(Date.now()));
+  toast(`🔎 Gasti está revisando ${l.length} comprobante${l.length === 1 ? "" : "s"} cargado${l.length === 1 ? "" : "s"} como gasto…`, 5000);
+  const r = { ventas: 0, compras: 0, sueldos: 0 };
+  const [cl, pr, pd] = await Promise.all([sb.from("clientes").select("id,nombre,cuit"), sb.from("proveedores").select("id,nombre,cuit"), sb.from("productos").select("id,empresa_id,nombre,codigo")]);
+  const clis = cl.data || [], provsL = pr.data || [], prods = pd.data || [];
+  const marcar = (id) => { const v = revisados(); v.push(id); localStorage.setItem("gasti-gastos-revisados", JSON.stringify(v.slice(-5000))); };
+  for (const g of l) {
+    try {
+      const d = await sb.storage.from("tickets").download(g.foto_path); if (d.error) { marcar(g.id); continue; }
+      const jpg = await gxImagenJpeg(d.data, g.foto_path), x = await gxLeerFactura(jpg, empresas);
+      const nu = facturaEsNuestra(x, empresas) || cuitNuestra(g) || (x.clase === "venta_nuestra" ? facturaEsNuestra({ ...x, emitida_por_grupo: true }, empresas) : null);
+      const items = (Array.isArray(x.items) ? x.items : []).filter((i) => Number(i.cantidad) > 0 && (i.descripcion || i.codigo));
+      const total = Number(x.monto) || Number(g.monto) || 0, iva = Math.min(Number(x.iva) || 0, total), neto = Math.min(Number(x.neto) || total - iva, total - iva);
+      const pv = String(x.numero || g.nro_comprobante || "").split("-");
+      if (nu && total > 0) {
+        // VENTA nuestra
+        const cc = soloDig(x.receptor_cuit); let cli = clis.find((c) => cc && soloDig(c.cuit) === cc) || clis.find((c) => x.receptor && c.nombre.toLowerCase() === x.receptor.toLowerCase());
+        if (!cli) { const n = await sb.from("clientes").insert({ nombre: x.receptor || "Cliente sin nombre", cuit: x.receptor_cuit || null, condicion_iva: x.receptor_condicion_iva || null }).select().single(); if (n.error) throw n.error; cli = n.data; clis.push(cli); }
+        const tipos = ["Factura A", "Factura B", "Factura C", "Factura E", "Nota de crédito A", "Nota de crédito B", "Nota de crédito C", "Nota de débito A", "Nota de débito B", "Nota de débito C"];
+        const tipo = tipos.find((t) => t.toLowerCase() === String(x.tipo || g.tipo_comprobante || "").toLowerCase()) || "Factura A";
+        const fv = await sb.from("facturas_venta").insert({ empresa_id: nu.id, cliente_id: cli.id, tipo, punto_venta: pv.length > 1 ? Number(soloDig(pv[0])) || null : null, numero: Number(soloDig(pv.length > 1 ? pv[1] : pv[0])) || null, fecha: x.fecha || g.fecha, moneda: x.moneda || g.moneda || "ARS", neto, iva, otros: Math.max(0, Math.round((total - neto - iva) * 100) / 100), total, concepto: x.concepto || g.comercio || null }).select().single();
+        if (fv.error) throw fv.error;
+        for (const i of items) {
+          const p = prods.find((q) => q.empresa_id === nu.id && ((i.codigo && q.codigo && q.codigo.toLowerCase() === String(i.codigo).toLowerCase()) || q.nombre.toLowerCase() === String(i.descripcion || "").toLowerCase()));
+          const fila = { factura_venta_id: fv.data.id, cantidad: Number(i.cantidad), precio_unit: Number(i.precio_unit) || 0 };
+          let e = p ? (await sb.from("factura_items").insert({ ...fila, producto_id: p.id })).error : "sin producto";
+          if (e) await sb.from("factura_items").insert({ ...fila, descripcion: String(i.descripcion || i.codigo).slice(0, 200) });
+        }
+        await sb.from("gastos").update({ estado: "rechazado", motivo: "No es un gasto: Gasti lo pasó a Ventas (" + nu.nombre + ")", revisado_por: ses.user.id, revisado_en: new Date().toISOString() }).eq("id", g.id);
+        r.ventas++;
+      } else if (x.clase === "sueldo") {
+        await sb.from("gastos").update({ categoria: "Sueldos y honorarios" }).eq("id", g.id); r.sueldos++;
+      } else if (x.clase === "factura_proveedor" && total > 0 && /^A$|Factura A/i.test(x.tipo || g.tipo_comprobante || "")) {
+        // COMPRA a un proveedor (Factura A a nombre de la empresa)
+        const c2 = soloDig(x.cuit || g.cuit); let pv2 = provsL.find((q) => c2 && soloDig(q.cuit) === c2) || provsL.find((q) => x.proveedor && q.nombre.toLowerCase() === x.proveedor.toLowerCase());
+        if (!pv2) { const n = await sb.from("proveedores").insert({ nombre: x.proveedor || g.comercio || "Proveedor", cuit: x.cuit || g.cuit || null, condicion_iva: x.condicion_iva || null }).select().single(); if (n.error) throw n.error; pv2 = n.data; provsL.push(pv2); }
+        const fp = await sb.from("facturas_prov").insert({ proveedor_id: pv2.id, empresa_id: g.empresa_id, tipo: x.tipo || g.tipo_comprobante || null, numero: x.numero || g.nro_comprobante || null, fecha: x.fecha || g.fecha, vencimiento: x.vencimiento || null, monto: total, moneda: x.moneda || g.moneda || "ARS", iva: iva || null, concepto: x.concepto || null, foto_path: g.foto_path }).select().single();
+        if (fp.error) throw fp.error;
+        if (items.length) await sb.from("factura_items").insert(items.map((i) => ({ factura_prov_id: fp.data.id, producto_id: null, descripcion: String(i.descripcion || i.codigo).slice(0, 200), codigo: i.codigo || null, unidad: i.unidad || null, cantidad: Number(i.cantidad), precio_unit: Number(i.precio_unit) || 0, nuevo: true })));
+        await sb.from("gastos").update({ estado: "rechazado", motivo: "No es un gasto: Gasti lo pasó a Proveedores (" + pv2.nombre + ")", revisado_por: ses.user.id, revisado_en: new Date().toISOString() }).eq("id", g.id);
+        r.compras++;
+      }
+      marcar(g.id);
+    } catch { marcar(g.id); }
+  }
+  localStorage.removeItem("gasti-rev-lock");
+  const t = [r.ventas && `${r.ventas} a Ventas`, r.compras && `${r.compras} a Proveedores`, r.sueldos && `${r.sueldos} a Sueldos`].filter(Boolean);
+  toast(t.length ? `✅ Gasti reordenó lo cargado: ${t.join(", ")}. El resto eran gastos de verdad.` : "✅ Gasti revisó lo cargado: todo eran gastos de verdad.", 8000);
+  if (t.length && tab === "gastos") { await cargarGastos(); resultados(); }
 }
 const cuitNuestra = (g) => { const c = soloDig(g.cuit); return c ? empresas.find((e) => soloDig(e.cuit) === c) : null; };
 /* Un comprobante cargado como gasto que en realidad es una venta nuestra o una factura de proveedor: se lee de nuevo y se pasa al lugar correcto */
