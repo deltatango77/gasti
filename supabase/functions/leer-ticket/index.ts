@@ -18,9 +18,10 @@ const CATEGORIAS = ["Comida", "Transporte", "Alojamiento", "Combustible", "Peaje
 const esquema = {
   type: "object",
   additionalProperties: false,
-  required: ["es_comprobante", "fecha", "comercio", "cuit", "tipo_comprobante", "nro_comprobante", "iva", "categoria", "monto", "moneda", "empresa", "nota", "legible", "observaciones"],
+  required: ["es_comprobante", "clase", "fecha", "comercio", "cuit", "tipo_comprobante", "nro_comprobante", "iva", "categoria", "monto", "moneda", "empresa", "nota", "legible", "observaciones"],
   properties: {
     es_comprobante: { type: "boolean", description: "true si la imagen es un ticket, factura o comprobante de pago" },
+    clase: { type: "string", enum: ["gasto", "factura_proveedor", "remito", "otro"], description: "gasto: consumo de una persona para rendir (comida, café, taxi, Uber, combustible, peaje, estacionamiento, hotel, pasaje, insumos chicos pagados por el empleado). factura_proveedor: factura de un proveedor a la empresa por mercadería, materiales en cantidad, servicios o alquileres, a pagar en cuenta corriente (suele ser Factura A a nombre de la empresa, con vencimiento o CBU). remito: remito o nota de entrega de mercadería. otro: no es un comprobante." },
     fecha: { type: "string", description: "Fecha del comprobante en formato AAAA-MM-DD, o vacío si no se lee" },
     comercio: { type: "string", description: "Nombre del comercio o razón social" },
     cuit: { type: "string", description: "CUIT del emisor si aparece, o vacío" },
@@ -242,7 +243,7 @@ async function serie(b: { casa?: string }) {
 /* ---------------- Factura de proveedor ---------------- */
 const esquemaFactura = {
   type: "object", additionalProperties: false,
-  required: ["proveedor", "cuit", "condicion_iva", "receptor", "receptor_cuit", "receptor_condicion_iva", "emitida_por_grupo", "tipo", "numero", "fecha", "vencimiento", "moneda", "monto", "neto", "iva", "concepto", "empresa", "cbu", "observaciones", "items"],
+  required: ["proveedor", "cuit", "condicion_iva", "receptor", "receptor_cuit", "receptor_condicion_iva", "emitida_por_grupo", "clase", "tipo", "numero", "fecha", "vencimiento", "moneda", "monto", "neto", "iva", "concepto", "empresa", "cbu", "observaciones", "items"],
   properties: {
     proveedor: { type: "string", description: "Razón social del EMISOR de la factura" },
     cuit: { type: "string", description: "CUIT del emisor, formato 30-12345678-9, o vacío" },
@@ -251,6 +252,7 @@ const esquemaFactura = {
     receptor_cuit: { type: "string", description: "CUIT del receptor, formato 30-12345678-9, o vacío" },
     receptor_condicion_iva: { type: "string", description: "Condición frente al IVA del receptor (Responsable Inscripto, Monotributo, Exento, Consumidor final) o vacío" },
     emitida_por_grupo: { type: "boolean", description: "true si el EMISOR es una de las empresas del grupo (es una factura de venta nuestra); false si la emitió un proveedor" },
+    clase: { type: "string", enum: ["factura_proveedor", "venta_nuestra", "remito", "gasto_personal", "otro"], description: "factura_proveedor: factura de un proveedor a la empresa (mercadería, servicios, alquiler). venta_nuestra: la emitió una empresa del grupo. remito: remito o nota de entrega de mercadería (no es factura, no tiene IVA ni total a pagar). gasto_personal: ticket o factura de consumo de una persona para rendir (comida, café, taxi, Uber, combustible, peaje, estacionamiento, hotel, pasaje), normalmente Factura B/C o ticket a consumidor final. otro: no es ninguno de esos." },
     tipo: { type: "string", description: "Factura A, Factura B, Factura C, Nota de crédito A/B/C, Recibo, o vacío" },
     numero: { type: "string", description: "Punto de venta y número, formato 0001-00012345" },
     fecha: { type: "string", description: "Fecha de emisión AAAA-MM-DD" },
@@ -290,7 +292,7 @@ async function facturaProv(b: { imagen?: string; tipo?: string; empresas?: strin
     output_config: { effort: "low", format: { type: "json_schema", schema: esquemaFactura } },
     messages: [{ role: "user", content: [
       { type: "image", source: { type: "base64", media_type: tipo, data: imagen } },
-      { type: "text", text: "Es una factura argentina. Puede ser de un PROVEEDOR a una empresa del grupo (compra) o EMITIDA por una empresa del grupo a un cliente (venta nuestra). " +
+      { type: "text", text: "Es un comprobante argentino (factura, remito o ticket). Si es factura, puede ser de un PROVEEDOR a una empresa del grupo (compra) o EMITIDA por una empresa del grupo a un cliente (venta nuestra). " +
         "En proveedor/cuit/condicion_iva van los datos del EMISOR; en receptor/receptor_cuit los del cliente. Marcá emitida_por_grupo si el emisor es del grupo. " +
         (empresas.length ? `Empresas del grupo: ${empresas.join(", ")}. ` : "") + (cuits.length ? `CUIT de las empresas del grupo: ${cuits.join(", ")}. ` : "") +
         "Fechas en AAAA-MM-DD. En items copiá cada renglón del detalle con su cantidad y precio unitario neto (sin IVA). " +

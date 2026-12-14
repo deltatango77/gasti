@@ -67,6 +67,7 @@ async function iniciar() {
   $("quien").textContent = [perfil.nombre, perfil.cargo, emp && emp.nombre].filter(Boolean).join(" · ");
   const comp = await tomarCompartido(false);
   if (!comp) return inicio();
+  if (new URLSearchParams(location.search).has("gasto")) { await tomarCompartido(); return nuevaFoto(comp, true); }
   if (!["admin", "gerente", "compras"].includes(perfil.rol)) { await tomarCompartido(); return nuevaFoto(comp); }
   main.innerHTML = `<div class="hola">${GASTI_SVG}<div class="globo">Me llegó <b>${esc(comp.name)}</b>. ¿Qué es?</div></div>
    <div class="hero"><button class="btn pri" id="cGas" type="button">🧾 Un gasto mío</button><button class="btn" id="cFac" type="button">🏭 Factura de un proveedor</button></div>
@@ -175,7 +176,7 @@ async function pdfPagina(f) {
 }
 const aBase64 = (b) => new Promise((r) => { const f = new FileReader(); f.onload = () => r(String(f.result).split(",")[1]); f.readAsDataURL(b); });
 
-async function nuevaFoto(f) {
+async function nuevaFoto(f, esGasto = false) {
   if (!f) return;
   main.innerHTML = '<div class="leyendo"><span class="spin"></span>Preparando la foto…</div>';
   try { foto = await escanear(/pdf$/i.test(f.type) || /\.pdf$/i.test(f.name) ? await pdfPagina(f) : await cargarImg(f)); } catch { toast("No pude abrir esa imagen."); return inicio(); }
@@ -186,6 +187,7 @@ async function nuevaFoto(f) {
     const { data, error } = await sb.functions.invoke("leer-ticket", { body: { imagen: await aBase64(foto), tipo: "image/jpeg", empresas: misEmp().map((x) => x.nombre) } });
     if (error || !data?.datos) throw error || new Error("sin datos");
     datos = conEmpresa(data.datos);
+    if (!esGasto && !editando && ["factura_proveedor", "remito"].includes(data.datos.clase) && !(await esGastoIgual(data.datos.clase, datos, foto))) return;
     if (!datos.es_comprobante) aviso = "Esto no parece un comprobante. Revisá la foto o completá los datos a mano.";
     else if (!datos.legible || datos.observaciones) aviso = datos.observaciones || "Algunos datos no se leyeron bien. Revisalos antes de guardar.";
   } catch (e) {
@@ -195,6 +197,19 @@ async function nuevaFoto(f) {
   }
   if (editando) { const base = { ...editando }; for (const k of ["fecha", "comercio", "cuit", "tipo_comprobante", "nro_comprobante", "iva", "categoria", "monto", "moneda", "empresa_id"]) if (datos[k]) base[k] = datos[k]; datos = base; }
   formulario(datos, aviso, url);
+}
+// Gasti cree que no es un gasto para rendir sino una factura de proveedor o un remito
+function esGastoIgual(clase, d, img) {
+  return new Promise((ok) => {
+    const compras = ["admin", "gerente", "compras"].includes(perfil.rol), que = clase === "remito" ? "un remito (entrega de mercadería)" : "una factura de un proveedor a la empresa";
+    main.innerHTML = `<div class="hola">${GASTI_SVG}<div class="globo">Ojo: esto parece <b>${que}</b>${d.comercio ? " de " + esc(d.comercio) : ""}, no un gasto tuyo para rendir.</div></div>
+     <p class="mut">${compras ? (clase === "remito" ? "Los remitos se adjuntan a la orden de compra y la mercadería entra al stock." : "Las facturas de proveedores van a Proveedores: suman a pagar y entran al stock.") : "Las facturas de proveedores y los remitos los carga Compras. Si es un gasto que pagaste vos, seguí igual."}</p>
+     <div class="hero">${compras ? `<button class="btn pri" id="gxP" type="button">🏭 Llevarlo a Proveedores</button>` : ""}<button class="btn${compras ? "" : " pri"}" id="gxG" type="button">🧾 Es un gasto mío igual</button></div>
+     <button class="btn sm" id="gxN" type="button" style="margin-top:10px">Cancelar</button>`;
+    if ($("gxP")) $("gxP").onclick = () => { pasarArchivo(img, "comprobante.jpg", "proveedores.html"); ok(false); };
+    $("gxG").onclick = () => ok(true);
+    $("gxN").onclick = () => { inicio(); ok(false); };
+  });
 }
 $("cam").onchange = (e) => { nuevaFoto(e.target.files[0]); e.target.value = ""; };
 $("gal").onchange = (e) => { nuevaFoto(e.target.files[0]); e.target.value = ""; };

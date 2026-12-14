@@ -289,3 +289,11 @@ function guardarVentaEscaneada(x, empresa) {
     cliente: { nombre: x.receptor || "", cuit: x.receptor_cuit || "", condicion_iva: x.receptor_condicion_iva || "" },
     items: (Array.isArray(x.items) ? x.items : []).filter((r) => Number(r.cantidad) > 0 && (r.descripcion || r.codigo)).map((r) => ({ descripcion: r.descripcion || r.codigo, codigo: r.codigo || "", unidad: r.unidad || "", cantidad: r.cantidad, precio_unit: r.precio_unit || "", buscar: true })) }));
 }
+// Lleva una foto o PDF a otra pantalla de Gasti (la recibe con tomarCompartido)
+async function pasarArchivo(blob, nombre, destino) {
+  try {
+    const c = await caches.open("gasti-compartido");
+    await c.put("archivo", new Response(blob, { headers: { "Content-Type": blob.type || "image/jpeg", "X-Nombre": encodeURIComponent(nombre || "comprobante.jpg") } }));
+    location.href = destino + (destino.includes("?") ? "&" : "?") + "compartido=1"; return true;
+  } catch { toast("No pude pasar el archivo: abrí " + destino.replace(/\.html.*/, "") + " y subilo ahí.", 6000); return false; }
+}

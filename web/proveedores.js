@@ -161,7 +161,7 @@ function vistaFacturas() {
   const abiertas = facts.filter((f) => ["pendiente", "aprobada"].includes(f.estado) && (!F.empresa || String(f.empresa_id) === F.empresa));
   const vencidas = abiertas.filter((f) => f.vencimiento && diasA(f.vencimiento) < 0), semana = abiertas.filter((f) => f.vencimiento && diasA(f.vencimiento) >= 0 && diasA(f.vencimiento) <= 7);
   const l = filtradas();
-  T.innerHTML = `${cargar ? `<div class="hero" style="margin-bottom:12px"><button class="btn pri" id="bCam" type="button">📷 Escanear factura</button><button class="btn" id="bGal" type="button">Subir PDF o foto</button></div><div style="margin-bottom:14px"><button class="btn sm" id="bMan" type="button">Cargar factura a mano</button></div>` : ""}
+  T.innerHTML = `${cargar ? `<div class="hero" style="margin-bottom:12px"><button class="btn pri" id="bCam" type="button">📷 Escanear factura</button><button class="btn" id="bGal" type="button">Subir PDF o foto</button></div><div style="margin-bottom:14px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" id="bMan" type="button">Cargar factura a mano</button><button class="btn sm" id="bRem" type="button">🚚 Subir remito de un proveedor</button></div>` : ""}
    <div class="kpis"><div class="kpi main">A pagar<b>${esc(sumaPorMon(abiertas, saldo))}</b></div><div class="kpi">Vencido<b style="color:${vencidas.length ? "#c0260a" : "inherit"}">${esc(sumaPorMon(vencidas, saldo))}</b></div><div class="kpi">Vence en 7 días<b>${esc(sumaPorMon(semana, saldo))}</b></div></div>
    <div class="filt card" style="grid-template-columns:repeat(2,minmax(0,1fr)) auto">
     <div><label for="qEmp">Empresa</label><select id="qEmp"><option value="">Todas</option>${misEmpresas().map((e) => `<option value="${e.id}"${String(e.id) === F.empresa ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div>
@@ -184,7 +184,7 @@ function vistaFacturas() {
   $("qEmp").onchange = () => { F.empresa = $("qEmp").value; vistaFacturas(); };
   $("qEst").onchange = () => { F.estado = $("qEst").value; vistaFacturas(); };
   $("xls").onclick = excel;
-  if (cargar) { $("bCam").onclick = () => $("pCam").click(); $("bGal").onclick = () => $("pGal").click(); $("bMan").onclick = () => formFactura({}); }
+  if (cargar) { $("bCam").onclick = () => $("pCam").click(); $("bGal").onclick = () => $("pGal").click(); $("bMan").onclick = () => formFactura({}); $("bRem").onclick = () => $("pGal").click(); }
   const tb = T.querySelector("tbody"); if (!tb) return;
   tb.onclick = async (e) => {
     const z = e.target.closest("[data-z]"); if (z) return zoom(z.dataset.z);
@@ -257,8 +257,10 @@ async function nuevaFactura(file) {
     const { data, error } = await sb.functions.invoke("leer-ticket", { body: { modo: "factura", imagen: await aB64(foto), tipo: "image/jpeg", empresas: empresas.map((e) => e.nombre), cuits: empresas.map((e) => e.cuit).filter(Boolean) } });
     if (error || !data?.datos) throw error || new Error("sin datos");
     const x = data.datos; aviso = x.observaciones || "";
-    const nuestra = facturaEsNuestra(x, empresas);
+    const nuestra = facturaEsNuestra(x, empresas) || (x.clase === "venta_nuestra" ? facturaEsNuestra({ ...x, emitida_por_grupo: true }, empresas) : null);
     if (nuestra && !(await esCompraIgual(nuestra, x))) return;
+    if (x.clase === "remito") return remitoEscaneado(x, foto);
+    if (x.clase === "gasto_personal" && !(await esCompraNoGasto(x, foto))) return;
     const cuit = (x.cuit || "").replace(/\D/g, ""), pr = provs.find((p) => cuit && (p.cuit || "").replace(/\D/g, "") === cuit) || provs.find((p) => x.proveedor && p.nombre.toLowerCase() === x.proveedor.toLowerCase());
     const n = (x.empresa || "").toLowerCase(), em = n && empresas.find((e) => e.nombre.toLowerCase() === n || e.nombre.toLowerCase().includes(n) || n.includes(e.nombre.toLowerCase().split(" ").pop()));
     d = { proveedor_id: pr?.id, _nuevo: pr ? null : { nombre: x.proveedor, cuit: x.cuit, condicion_iva: x.condicion_iva, cbu: x.cbu }, empresa_id: em?.id, tipo: x.tipo, numero: x.numero, fecha: x.fecha, vencimiento: x.vencimiento, moneda: x.moneda || "ARS", monto: x.monto, iva: x.iva, concepto: x.concepto };
@@ -280,6 +282,58 @@ function esCompraIgual(emp, x) {
     $("vxC").onclick = () => ok(true);
     $("vxN").onclick = () => { vistaFacturas(); ok(false); };
   });
+}
+// Parece un gasto para rendir (comida, taxi…), no la factura de un proveedor
+function esCompraNoGasto(x, img) {
+  return new Promise((ok) => {
+    $("tab").innerHTML = `<div class="card" style="max-width:640px"><h2 style="font-size:22px">Esto parece un gasto para rendir</h2>
+     <p><b>${esc(x.proveedor || "El comprobante")}</b>${x.concepto ? " · " + esc(x.concepto) : ""} parece un <b>gasto personal</b> (comida, taxi, combustible, hotel…), que se rinde como gasto en Gasti, no una factura de proveedor a pagar.</p>
+     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px"><button class="btn pri" id="gxG" type="button" style="flex:1">🧾 Cargarlo como gasto</button><button class="btn" id="gxP" type="button">No, es de un proveedor</button><button class="btn" id="gxN" type="button">Cancelar</button></div></div>`;
+    $("gxG").onclick = () => { pasarArchivo(img, "gasto.jpg", "index.html?gasto=1"); ok(false); };
+    $("gxP").onclick = () => ok(true);
+    $("gxN").onclick = () => { vistaFacturas(); ok(false); };
+  });
+}
+// Remito de un proveedor: se adjunta a su orden de compra (o se crea una) y la mercadería entra al stock
+function remitoEscaneado(x, img) {
+  const emps = misEmpresas().filter((e) => puedeCompras(e.id));
+  if (!emps.length) { toast("No tenés permiso para cargar remitos."); return vistaFacturas(); }
+  const cuit = soloDig(x.cuit), pr = provs.find((p) => cuit && soloDig(p.cuit) === cuit) || provs.find((p) => x.proveedor && p.nombre.toLowerCase() === String(x.proveedor).toLowerCase());
+  const n = String(x.empresa || x.receptor || "").toLowerCase(), em = emps.find((e) => n && (e.nombre.toLowerCase() === n || e.nombre.toLowerCase().includes(n) || n.includes(e.nombre.toLowerCase().split(" ").pop())));
+  const items = (Array.isArray(x.items) ? x.items : []).filter((r) => Number(r.cantidad) > 0 && (r.descripcion || r.codigo));
+  const abiertas = () => ocs.filter((o) => ["emitida", "facturada"].includes(o.estado) && !o.remito_path && emps.some((e) => e.id === o.empresa_id) && (!$("rxProv") || !$("rxProv").value || String(o.proveedor_id) === $("rxProv").value));
+  const nomP = (id) => provs.find((p) => p.id === id)?.nombre || "";
+  $("tab").innerHTML = `<div class="card" style="max-width:760px"><h2 style="font-size:22px">🚚 Remito de ${esc(x.proveedor || "un proveedor")}</h2>
+   <img class="prev" src="${URL.createObjectURL(img)}" alt="Remito" style="max-height:260px">
+   <p class="mut">Es un remito (entrega de mercadería), no una factura. Se adjunta a la orden de compra y la mercadería entra sola al stock.</p>
+   ${items.length ? `<div class="scroll"><table class="items"><thead><tr><th>Producto</th><th>Código</th><th>Cantidad</th></tr></thead><tbody>${items.map((r) => `<tr><td>${esc(r.descripcion || "")}</td><td>${esc(r.codigo || "")}</td><td>${esc(String(r.cantidad).replace(".", ","))} ${esc(r.unidad || "")}</td></tr>`).join("")}</tbody></table></div>` : '<p class="mut">No pude leer los productos del remito.</p>'}
+   <div class="grid2"><div><label for="rxProv">Proveedor</label><select id="rxProv"><option value="">Elegí…</option>${provs.map((p) => `<option value="${p.id}"${pr && pr.id === p.id ? " selected" : ""}>${esc(p.nombre)}</option>`).join("")}</select></div>
+   <div><label for="rxNro">N° de remito</label><input id="rxNro" value="${esc(x.numero || "")}"></div>
+   <div><label for="rxOc">¿De qué orden de compra es?</label><select id="rxOc"></select></div>
+   <div id="rxEmpBox"><label for="rxEmp">Empresa que recibe</label><select id="rxEmp">${emps.map((e) => `<option value="${e.id}"${em && em.id === e.id ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div></div>
+   ${pr ? "" : '<p class="mut">Si el proveedor no está en la lista, dalo de alta primero (botón Nuevo proveedor).</p>'}
+   <div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap"><button class="btn pri" id="rxOk" type="button" style="flex:1">Subir remito (entra al stock)</button><button class="btn" id="rxNo" type="button">Cancelar</button></div><p class="err" id="rxErr"></p></div>`;
+  const opts = () => { const l = abiertas(); $("rxOc").innerHTML = l.map((o) => `<option value="${o.id}">${esc(o.numero)} · ${esc(nomP(o.proveedor_id))} · ${esc(nomEmp(o.empresa_id))}</option>`).join("") + `<option value="nueva"${l.length ? "" : " selected"}>➕ No tiene orden de compra: crearla con este remito</option>`; $("rxEmpBox").classList.toggle("hide", $("rxOc").value !== "nueva"); };
+  opts(); $("rxProv").onchange = opts; $("rxOc").onchange = () => $("rxEmpBox").classList.toggle("hide", $("rxOc").value !== "nueva");
+  $("rxNo").onclick = () => vistaFacturas();
+  $("rxOk").onclick = async () => {
+    const err = (t) => { $("rxErr").textContent = t; $("rxOk").disabled = false; };
+    const proveedor_id = Number($("rxProv").value); if (!proveedor_id) return err("Elegí el proveedor.");
+    $("rxOk").disabled = true;
+    try {
+      let ocId = Number($("rxOc").value) || null;
+      if (!ocId) {
+        if (!items.length) return err("No pude leer los productos: creá la orden de compra a mano en Órdenes de compra y subí ahí el remito.");
+        const it = items.map((r) => ({ d: r.descripcion || r.codigo, c: Number(r.cantidad), p: Number(r.precio_unit) || 0, codigo: r.codigo || "", u: r.unidad || "" }));
+        const { data, error } = await sb.from("ordenes_compra").insert({ empresa_id: Number($("rxEmp").value), proveedor_id, moneda: "ARS", condiciones: "Creada desde el remito " + ($("rxNro").value.trim() || ""), items: it, total: it.reduce((t, r) => t + r.c * r.p, 0) }).select().single();
+        if (error) throw error; ocId = data.id;
+      }
+      const path = ses.user.id + "/remito-" + crypto.randomUUID() + ".jpg";
+      const up = await sb.storage.from("tickets").upload(path, img, { contentType: "image/jpeg" }); if (up.error) throw up.error;
+      const { error } = await sb.from("ordenes_compra").update({ remito_path: path, remito_nro: $("rxNro").value.trim() || null, remito_fecha: x.fecha || hoy() }).eq("id", ocId); if (error) throw error;
+      toast("🚚 Remito cargado. La mercadería entró al stock.", 5000); await cargar(); tab = "compras"; render();
+    } catch (e) { err("No se pudo subir el remito: " + String(e.message || e).replace(/^.*?: /, "")); }
+  };
 }
 $("pCam").onchange = (e) => { nuevaFactura(e.target.files[0]); e.target.value = ""; };
 $("pGal").onchange = (e) => { nuevaFactura(e.target.files[0]); e.target.value = ""; };
