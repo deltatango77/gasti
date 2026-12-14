@@ -282,10 +282,11 @@ async function autoRevisar() {
   const ya = new Set(revisados());
   const { data } = await sb.from("gastos").select("*").neq("estado", "rechazado").not("foto_path", "is", null).order("fecha", { ascending: false }).limit(3000);
   // Candidatos: comprobantes de nuestras empresas, Facturas A, montos grandes o categorías dudosas. Un café o un taxi no se relee.
-  const r = { ventas: 0, compras: 0, sueldos: 0, ncFix: 0 };
+  const r = { ventas: 0, compras: 0, sueldos: 0, ncFix: 0, provAVentas: 0 };
   await revisarNC(data || [], r);
+  await revisarProvEmitidas(r);
   const l = (data || []).filter((g) => !ya.has(g.id) && g.categoria !== "Sueldos y honorarios" && g.categoria !== "Kilometraje" && (cuitNuestra(g) || /\bA\b/.test(g.tipo_comprobante || "") || Number(g.monto_ars ?? g.monto) >= 300000 || ["Otros", "Insumos"].includes(g.categoria)));
-  if (!l.length) { if (r.ncFix) { toast(`✅ Gasti corrigió ${r.ncFix} venta${r.ncFix === 1 ? "" : "s"} que había quedado como nota de crédito.`, 7000); if (tab === "gastos") { await cargarGastos(); resultados(); } } return; }
+  if (!l.length) { if (r.ncFix || r.provAVentas) { toast(`✅ Gasti corrigió ${r.ncFix} venta${r.ncFix === 1 ? "" : "s"} que había quedado como nota de crédito.`, 7000); if (tab === "gastos") { await cargarGastos(); resultados(); } } return; }
   localStorage.setItem("gasti-rev-lock", String(Date.now()));
   toast(`🔎 Gasti está revisando ${l.length} comprobante${l.length === 1 ? "" : "s"} cargado${l.length === 1 ? "" : "s"} como gasto…`, 5000);
   const [cl, pr, pd] = await Promise.all([sb.from("clientes").select("id,nombre,cuit"), sb.from("proveedores").select("id,nombre,cuit"), sb.from("productos").select("id,empresa_id,nombre,codigo")]);
@@ -331,9 +332,44 @@ async function autoRevisar() {
     } catch { marcar(g.id); }
   }
   localStorage.removeItem("gasti-rev-lock");
-  const t = [r.ncFix && `${r.ncFix} nota${r.ncFix === 1 ? "" : "s"} de crédito corregida${r.ncFix === 1 ? "" : "s"} a factura`, r.ventas && `${r.ventas} a Ventas`, r.compras && `${r.compras} a Proveedores`, r.sueldos && `${r.sueldos} a Sueldos`].filter(Boolean);
+  const t = [r.provAVentas && `${r.provAVentas} factura${r.provAVentas === 1 ? "" : "s"} emitida${r.provAVentas === 1 ? "" : "s"} por nosotros sacada${r.provAVentas === 1 ? "" : "s"} de Proveedores y pasada${r.provAVentas === 1 ? "" : "s"} a Ventas`, r.ncFix && `${r.ncFix} nota${r.ncFix === 1 ? "" : "s"} de crédito corregida${r.ncFix === 1 ? "" : "s"} a factura`, r.ventas && `${r.ventas} a Ventas`, r.compras && `${r.compras} a Proveedores`, r.sueldos && `${r.sueldos} a Sueldos`].filter(Boolean);
   toast(t.length ? `✅ Gasti reordenó lo cargado: ${t.join(", ")}. El resto eran gastos de verdad.` : "✅ Gasti revisó lo cargado: todo eran gastos de verdad.", 8000);
   if (t.length && tab === "gastos") { await cargarGastos(); resultados(); }
+}
+/* Facturas cargadas en Proveedores que en realidad EMITIÓ una de nuestras empresas (el "proveedor" tiene el CUIT de la misma empresa):
+   son ventas. Se crea la venta (con el cliente que figura en la factura) y la de Proveedores queda rechazada, así se deshace el stock y no queda a pagar. */
+async function revisarProvEmitidas(r) {
+  const nuestras = empresas.filter((e) => soloDig(e.cuit)); if (!nuestras.length) return;
+  const [fp, pv, cl] = await Promise.all([sb.from("facturas_prov").select("*").neq("estado", "rechazada").limit(5000), sb.from("proveedores").select("id,nombre,cuit"), sb.from("clientes").select("id,nombre,cuit")]);
+  if (fp.error) return;
+  const provs = pv.data || [], clis = cl.data || [];
+  const tipos = ["Factura A", "Factura B", "Factura C", "Factura E", "Nota de crédito A", "Nota de crédito B", "Nota de crédito C", "Nota de débito A", "Nota de débito B", "Nota de débito C"];
+  for (const f of fp.data || []) {
+    const pr = provs.find((p) => p.id === f.proveedor_id), emisora = pr && nuestras.find((e) => soloDig(e.cuit) === soloDig(pr.cuit));
+    if (!emisora) continue;
+    // Si la recibió OTRA empresa del grupo es una compra entre empresas: está bien en Proveedores
+    if (emisora.id !== f.empresa_id) continue;
+    if (Number(f.pagado) > 0) continue; // ya tiene pagos: no se toca sola
+    try {
+      let x = {};
+      if (f.foto_path) { try { const d = await sb.storage.from("tickets").download(f.foto_path); if (!d.error) x = await gxLeerFactura(await gxImagenJpeg(d.data, f.foto_path), empresas); } catch {} }
+      const cc = soloDig(x.receptor_cuit); let cli = clis.find((c) => cc && soloDig(c.cuit) === cc) || clis.find((c) => x.receptor && c.nombre.toLowerCase() === String(x.receptor).toLowerCase());
+      if (!cli) { const n = await sb.from("clientes").insert({ nombre: x.receptor || "Cliente a identificar", cuit: x.receptor_cuit || null, condicion_iva: x.receptor_condicion_iva || null }).select().single(); if (n.error) throw n.error; cli = n.data; clis.push(cli); }
+      const total = Number(f.monto) || 0, iva = Math.min(Number(f.iva) || Number(x.iva) || 0, total), neto = Math.min(Number(x.neto) || total - iva, total - iva);
+      const num = String(f.numero || x.numero || "").split("-");
+      const tipo = tipos.find((t) => t.toLowerCase() === String(x.tipo || f.tipo || "").toLowerCase()) || tipos.find((t) => t.toLowerCase() === String(f.tipo || "").toLowerCase()) || "Factura A";
+      const fv = await sb.from("facturas_venta").insert({ empresa_id: emisora.id, cliente_id: cli.id, tipo, punto_venta: num.length > 1 ? Number(soloDig(num[0])) || null : null, numero: Number(soloDig(num.length > 1 ? num[1] : num[0])) || null, fecha: f.fecha, vencimiento: f.vencimiento || null, moneda: f.moneda || "ARS", neto, iva, otros: Math.max(0, Math.round((total - neto - iva) * 100) / 100), total, concepto: f.concepto || x.concepto || null }).select().single();
+      if (fv.error) throw fv.error;
+      const its = await sb.from("factura_items").select("*").eq("factura_prov_id", f.id);
+      await sb.from("facturas_prov").update({ estado: "rechazada", motivo: "Era una factura EMITIDA por " + emisora.nombre + ": Gasti la pasó a Ventas" }).eq("id", f.id);
+      for (const i of its.data || []) {
+        const fila = { factura_venta_id: fv.data.id, cantidad: Number(i.cantidad), precio_unit: Number(i.precio_unit) || 0 };
+        const e = i.producto_id ? (await sb.from("factura_items").insert({ ...fila, producto_id: i.producto_id })).error : "sin producto";
+        if (e) await sb.from("factura_items").insert({ ...fila, descripcion: i.descripcion || "Producto" });
+      }
+      r.provAVentas++;
+    } catch {}
+  }
 }
 /* Ventas que quedaron como nota de crédito al pasarlas desde un gasto: se relee la foto y, si dice FACTURA, se corrige */
 async function revisarNC(_, r) {
