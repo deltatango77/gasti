@@ -139,6 +139,18 @@ async function cargarGastos() {
   if (F.empleado) q = q.eq("usuario_id", F.empleado);
   if (F.estado) q = q.eq("estado", F.estado);
   const { data, error } = await q; if (error) { toast("No se pudieron cargar los gastos."); gastos = []; return; }
+  // Ventas y compras del mismo mes y empresa, para mostrar todo discriminado
+  const d1 = F.mes + "-01", d2 = F.mes + "-" + String(fin).padStart(2, "0");
+  let qv = sb.from("facturas_venta").select("tipo,total,moneda,cotizacion,estado,empresa_id").gte("fecha", d1).lte("fecha", d2);
+  let qc = sb.from("facturas_prov").select("monto,moneda,estado,empresa_id").gte("fecha", d1).lte("fecha", d2);
+  if (F.empresa) { qv = qv.eq("empresa_id", Number(F.empresa)); qc = qc.eq("empresa_id", Number(F.empresa)); }
+  const [rv, rc] = await Promise.all([qv, qc]);
+  const enArs = (m, mon, cot) => (mon || "ARS") === "ARS" ? Number(m) || 0 : (Number(m) || 0) * (Number(cot) || 0);
+  vcMes = {
+    ventas: rv.error ? null : (rv.data || []).filter((f) => f.estado !== "anulada").reduce((t, f) => t + (String(f.tipo || "").startsWith("Nota de crédito") ? -1 : 1) * enArs(f.total, f.moneda, f.cotizacion), 0),
+    compras: rc.error ? null : (rc.data || []).filter((f) => f.estado !== "rechazada" && (f.moneda || "ARS") === "ARS").reduce((t, f) => t + Number(f.monto || 0), 0),
+    comprasOtra: rc.error ? 0 : (rc.data || []).filter((f) => f.estado !== "rechazada" && (f.moneda || "ARS") !== "ARS").length,
+  };
   gastos = data; sel.clear();
   const nc = (x) => String(x || "").toLowerCase().normalize("NFD").replace(/[^a-z0-9]/g, "").slice(0, 6), vistos = {};
   gastos.forEach((g) => { if (g.estado === "rechazado") return; const k = g.fecha + "|" + Number(g.monto) + "|" + nc(g.comercio); (vistos[k] = vistos[k] || []).push(g); });
@@ -185,9 +197,24 @@ function barras(list, key, nombre) {
   const arr = Object.entries(t).sort((a, b) => b[1] - a[1]); const mx = Math.max(1, ...arr.map((x) => x[1]));
   return arr.length ? arr.map(([k, v]) => `<div class="bar2"><span>${esc(nombre(key === "empresa_id" ? Number(k) : k))}</span><i style="width:${(v / mx * 100).toFixed(1)}%"></i><span class="num">${esc(fmtM(v))}</span></div>`).join("") : '<p class="mut">Sin datos.</p>';
 }
+let vcMes = { ventas: null, compras: null, comprasOtra: 0 };
+const esSueldo = (g) => g.categoria === "Sueldos y honorarios";
+function resumenMes(vivos) {
+  const ars = (l) => l.reduce((t, g) => t + (Number(g.monto_ars ?? (g.moneda === "ARS" ? g.monto : 0)) || 0), 0);
+  const sue = ars(vivos.filter(esSueldo)), gas = ars(vivos.filter((g) => !esSueldo(g))), v = vcMes.ventas, c = vcMes.compras;
+  const res = (v || 0) - (c || 0) - gas - sue, pesos = (n) => fmt(n, "ARS");
+  const caja = (t, n, sub, col) => `<div class="kpi"${col ? ` style="border-top:4px solid ${col}"` : ""}>${t}<b>${n == null ? '<span class="mut" style="font-size:15px">—</span>' : esc(pesos(n))}</b>${sub ? `<div class="mut" style="font-size:12px">${sub}</div>` : ""}</div>`;
+  return `<div class="card" style="margin-bottom:14px"><h2 style="font-size:20px;margin:0 0 10px">📊 Resumen del mes${F.empresa ? " · " + esc(nomEmp(F.empresa)) : " · todas las empresas"} <span class="mut" style="font-size:13px;font-weight:400">(en pesos)</span></h2>
+   <style>.rm .kpi b{font-size:clamp(18px,2.2vw,24px);word-break:break-word}</style><div class="kpis rm" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));margin:0">
+   ${caja("💰 Ventas (ingresos)", v, v == null ? "sin datos de Ventas" : "facturas emitidas, menos notas de crédito", "#1e8e3e")}
+   ${caja("🏭 Compras (proveedores)", c, vcMes.comprasOtra ? `+ ${vcMes.comprasOtra} en otra moneda` : "facturas de proveedores", "#e8710a")}
+   ${caja("🧾 Gastos rendidos", gas, "tickets de empleados", "#1f5fd6")}
+   ${caja("👥 Sueldos y honorarios", sue, "categoría Sueldos y honorarios", "#7b3fbf")}
+   <div class="kpi main">Resultado<b>${esc(pesos(res))}</b><div style="font-size:12px;opacity:.85">ventas − compras − gastos − sueldos</div></div></div></div>`;
+}
 function resultados() {
   const vivos = gastos.filter((g) => g.estado !== "rechazado"), pend = gastos.filter((g) => g.estado === "pendiente"), apr = gastos.filter((g) => g.estado === "aprobado");
-  $("res").innerHTML = `<div class="kpis"><div class="kpi main">Total del mes (sin rechazados)<b>${esc(sumar(vivos))}</b></div>
+  $("res").innerHTML = `${resumenMes(vivos)}<div class="kpis"><div class="kpi main">Gastos del mes (sin rechazados)<b>${esc(sumar(vivos))}</b></div>
    <div class="kpi">Aprobado<b>${esc(sumar(apr))}</b></div><div class="kpi">Pendientes de revisar<b>${pend.length}</b></div></div>
    <div class="cols"><div class="card"><h2 style="font-size:20px;margin-bottom:8px">Por empresa</h2>${barras(vivos, "empresa_id", nomEmp)}</div>
    <div class="card"><h2 style="font-size:20px;margin-bottom:8px">Por empleado</h2>${barras(vivos, "usuario_id", nomPer)}</div></div>
@@ -196,20 +223,27 @@ function resultados() {
    ${gastos.map((g) => `<tr data-id="${esc(g.id)}"><td>${g.estado === "pendiente" && puedeAprobar(g) ? `<input type="checkbox" class="ck" aria-label="Seleccionar">` : ""}</td>
     <td>${g.foto_path && urls[g.foto_path] ? `<img class="thumb" src="${esc(urls[g.foto_path])}" data-z="${esc(urls[g.foto_path])}" alt="Ticket">` : '<span class="mut">Sin foto</span>'}</td>
     <td>${esc(fechaLinda(g.fecha))}</td><td>${esc(nomPer(g.usuario_id))}${carPer(g.usuario_id) ? `<div class="mut">${esc(carPer(g.usuario_id))}</div>` : ""}</td><td>${esc(nomEmp(g.empresa_id))}</td>
-    <td>${esc(g.comercio || "")}${g.nota ? `<div class="mut">${esc(g.nota)}</div>` : ""}${g.cuit || g.tipo_comprobante ? `<div class="mut">${esc([g.tipo_comprobante, g.cuit && "CUIT " + g.cuit, g.iva && "IVA " + fmt(g.iva)].filter(Boolean).join(" · "))}</div>` : ""}</td><td>${esc(g.categoria)}</td>
+    <td>${esc(g.comercio || "")}${g.nota ? `<div class="mut">${esc(g.nota)}</div>` : ""}${g.cuit || g.tipo_comprobante ? `<div class="mut">${esc([g.tipo_comprobante, g.cuit && "CUIT " + g.cuit, g.iva && "IVA " + fmt(g.iva)].filter(Boolean).join(" · "))}</div>` : ""}</td><td>${esAdmin() ? `<select data-cat aria-label="Categoría" style="min-height:36px;max-width:170px">${[...new Set([...CATEGORIAS, g.categoria].filter(Boolean))].map((c) => `<option${c === g.categoria ? " selected" : ""}>${esc(c)}</option>`).join("")}</select>` : esc(g.categoria)}</td>
     <td class="num">${esc(fmt(g.monto, g.moneda))}${g.moneda !== "ARS" ? `<div class="mut">${g.monto_ars != null ? esc(fmt(g.monto_ars)) + " (a " + esc(String(g.cotizacion)) + ")" : "sin cotización"}</div>` : ""}${g.medio_pago && g.medio_pago !== "propio" ? `<div class="mut">${esc(MEDIO[g.medio_pago])}</div>` : ""}</td><td>${badge(g.estado)}${g._dup ? '<div class="dup" title="Mismo comercio, fecha y monto que otro gasto">⚠️ Posible duplicado</div>' : ""}${g._tope ? `<div class="dup">⚠️ ${esc(g._tope)}</div>` : ""}${g.km ? `<div class="mut">${esc(String(g.km))} km</div>` : ""}${g.viaje_id ? `<div class="mut">✈️ ${esc(nomViaje(g.viaje_id))}</div>` : ""}${g.motivo ? `<div class="mut">${esc(g.motivo)}</div>` : ""}</td>
-    <td class="wide"><button class="btn sm hist" data-a="hist" type="button" title="Ver historial">🕘</button>${!puedeAprobar(g) ? '<span class="mut">Solo lectura</span>' : `<div class="acc">${g.estado !== "aprobado" ? '<button class="btn sm" data-a="aprobado">Aprobar</button>' : ""}${g.estado !== "observado" && g.estado !== "aprobado" ? '<button class="btn sm" data-a="observar">Falta ticket</button>' : ""}${g.estado !== "rechazado" ? '<button class="btn sm" data-a="rechazar">Rechazar</button>' : ""}${g.estado !== "pendiente" ? '<button class="btn sm" data-a="pendiente">Deshacer</button>' : ""}</div>`}</td></tr>`).join("")}
+    <td class="wide"><button class="btn sm hist" data-a="hist" type="button" title="Ver historial">🕘</button>${!puedeAprobar(g) ? '<span class="mut">Solo lectura</span>' : `<div class="acc">${g.estado !== "aprobado" ? '<button class="btn sm" data-a="aprobado">Aprobar</button>' : ""}${g.estado !== "observado" && g.estado !== "aprobado" ? '<button class="btn sm" data-a="observar">Falta ticket</button>' : ""}${g.estado !== "rechazado" ? '<button class="btn sm" data-a="rechazar">Rechazar</button>' : ""}${g.estado !== "pendiente" ? '<button class="btn sm" data-a="pendiente">Deshacer</button>' : ""}${g.foto_path && g.estado !== "rechazado" ? '<button class="btn sm" data-a="mover" title="Es una factura de venta o de un proveedor, no un gasto">↔️ No es un gasto</button>' : ""}</div>`}${cuitNuestra(g) ? `<div class="dup">⚠️ Factura de ${esc(cuitNuestra(g).nombre)}: es una venta</div>` : ""}</td></tr>`).join("")}
    </tbody></table></div>` : '<p class="mut">No hay comprobantes con estos filtros.</p>'}`;
   const tb = $("res").querySelector("tbody"); if (!tb) return;
   const upd = () => { $("apSel").disabled = !sel.size; $("apSel").textContent = sel.size ? `Aprobar seleccionados (${sel.size})` : "Aprobar seleccionados"; };
   $("all").onchange = (e) => { tb.querySelectorAll(".ck").forEach((c) => { c.checked = e.target.checked; const id = c.closest("tr").dataset.id; e.target.checked ? sel.add(id) : sel.delete(id); }); upd(); };
   $("apSel").onclick = async () => { await cambiar([...sel], "aprobado"); };
+  tb.onchange = async (e) => {
+    if (!e.target.matches("[data-cat]")) return;
+    const id = e.target.closest("tr").dataset.id, { error } = await sb.from("gastos").update({ categoria: e.target.value }).eq("id", id);
+    if (error) return toast("No se pudo cambiar la categoría: " + error.message);
+    const g = gastos.find((x) => x.id === id); if (g) g.categoria = e.target.value; toast("Categoría cambiada."); resultados();
+  };
   tb.onclick = async (e) => {
     const z = e.target.closest("[data-z]"); if (z) return zoom(z.dataset.z);
     const tr = e.target.closest("tr"); const id = tr?.dataset.id;
     if (e.target.classList.contains("ck")) { e.target.checked ? sel.add(id) : sel.delete(id); return upd(); }
     const a = e.target.dataset.a; if (!a) return;
     if (a === "hist") return historial(id);
+    if (a === "mover") return moverGasto(gastos.find((g) => g.id === id), e.target);
     if (a === "rechazar" || a === "observar") {
       tr.querySelector(".rech")?.remove();
       const obs = a === "observar", est = obs ? "observado" : "rechazado";
@@ -234,6 +268,30 @@ async function historial(id) {
    `<ul class="hlist">${data.map((h) => `<li><b>${esc(h.accion)}</b> · ${esc(h.actor || "")}<span class="mut"> · ${esc(new Date(h.creado).toLocaleString("es-AR", { dateStyle: "short", timeStyle: "short" }))}</span>${h.cambios ? `<div class="mut">${Object.entries(h.cambios).map(([k, [a, b]]) => `${esc(NOM[k] || k)}: ${esc(val(k, a))} → ${esc(val(k, b))}`).join("<br>")}</div>` : ""}</li>`).join("")}</ul>`}</div>`;
   ov.onclick = (e) => { if (e.target === ov || e.target.dataset.x) ov.remove(); };
   document.body.appendChild(ov);
+}
+const cuitNuestra = (g) => { const c = soloDig(g.cuit); return c ? empresas.find((e) => soloDig(e.cuit) === c) : null; };
+/* Un comprobante cargado como gasto que en realidad es una venta nuestra o una factura de proveedor: se lee de nuevo y se pasa al lugar correcto */
+async function moverGasto(g, btn) {
+  if (!g) return; btn.disabled = true; btn.textContent = "Leyendo…";
+  let x, jpg;
+  try {
+    const d = await sb.storage.from("tickets").download(g.foto_path); if (d.error) throw d.error;
+    jpg = await gxImagenJpeg(d.data, g.foto_path); x = await gxLeerFactura(jpg, empresas);
+  } catch { btn.disabled = false; btn.textContent = "↔️ No es un gasto"; return toast("No pude leer el comprobante.", 4000); }
+  const nu = facturaEsNuestra(x, empresas) || cuitNuestra(g) || (x.clase === "venta_nuestra" ? facturaEsNuestra({ ...x, emitida_por_grupo: true }, empresas) : null);
+  const ov = document.createElement("div"); ov.className = "prevx";
+  ov.innerHTML = `<div class="prevbox" style="max-width:560px"><h2 style="font-size:22px;margin-top:0">¿Qué es este comprobante?</h2>
+   <p>${nu ? `Lo emitió <b>${esc(nu.nombre)}</b>: es una <b>venta</b> nuestra${x.receptor ? " a " + esc(x.receptor) : ""}.` : `Lo emitió <b>${esc(x.proveedor || g.comercio || "otra empresa")}</b>${x.clase === "gasto_personal" ? ": parece un gasto, pero podés pasarlo a Proveedores si es una compra." : ": es una <b>factura de proveedor</b> (compra)."}`}</p>
+   <p class="mut">El gasto queda rechazado con la nota "No es un gasto" para que no sume en los gastos, y se abre la carga en el lugar correcto con los datos ya leídos.</p>
+   <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn${nu ? " pri" : ""}" data-x="v" type="button">💰 Pasar a Ventas</button><button class="btn${nu ? "" : " pri"}" data-x="c" type="button">🏭 Pasar a Proveedores</button><button class="btn" data-x="n" type="button">Cancelar</button></div></div>`;
+  document.body.appendChild(ov);
+  ov.onclick = async (e) => {
+    const k = e.target.dataset?.x; if (!k && e.target !== ov) return;
+    if (!k || k === "n") { ov.remove(); btn.disabled = false; btn.textContent = "↔️ No es un gasto"; return; }
+    await cambiar([g.id], "rechazado", k === "v" ? "No es un gasto: se pasó a Ventas" : "No es un gasto: se pasó a Proveedores");
+    if (k === "v") { guardarVentaEscaneada(x, nu || empresas.find((m) => m.id === g.empresa_id) || empresas[0]); location.href = "ventas.html?escaneada=1"; }
+    else pasarArchivo(jpg, "factura.jpg", "proveedores.html");
+  };
 }
 async function cambiar(ids, estado, motivo = null) {
   if (!ids.length) return;
