@@ -81,6 +81,6 @@ do $$ declare n int; begin update ordenes_compra set remito_path='x' where id=90
 do $$ begin insert into facturas_prov(proveedor_id,empresa_id,monto) values(2,2,10); perform pg_temp.r('Proveedor no carga factura a nombre de otro', false); exception when others then perform pg_temp.r('Proveedor no carga factura a nombre de otro', true); end $$;
 do $$ begin insert into facturas_prov(proveedor_id,empresa_id,monto,estado,pagado) values(1,1,10,'pagada',10); perform pg_temp.r('Factura de proveedor entra pendiente', (select estado from facturas_prov where proveedor_id=1 and monto=10)='pendiente'); end $$;
 do $$ declare n int; begin update proveedores set cbu='OTRO' where id=1; get diagnostics n=row_count; perform pg_temp.r('Proveedor no cambia su propio CBU', n=0); end $$;
-do $$ begin insert into facturas_prov(proveedor_id,empresa_id,monto,foto_path) values(1,1,11,'00000000-0000-0000-0000-0000000000e2/secret2.jpg');
+do $$ begin begin insert into facturas_prov(proveedor_id,empresa_id,monto,foto_path) values(1,1,11,'00000000-0000-0000-0000-0000000000e2/secret2.jpg'); exception when others then null; end;
   perform pg_temp.r('Proveedor NO puede ver ticket de empleado apuntando su factura a esa ruta', (select count(*) from storage.objects where name like '%e2/secret2.jpg')=0); end $$;
 rollback;
