@@ -295,10 +295,10 @@ async function procesarRemitoAuto(r, jpg, yo) {
       const cuit = soloDig(r.emisor_cuit), pv = await sb.from("proveedores").select("id,nombre,cuit");
       let prov = (pv.data || []).find((p) => cuit && soloDig(p.cuit) === cuit) || (pv.data || []).find((p) => r.emisor && limpio(p.nombre) === limpio(r.emisor)), provNuevo = false;
       if (!prov) { if (!r.emisor) return nada("No pude leer quién hizo el remito."); const n = await sb.from("proveedores").insert({ nombre: r.emisor, cuit: r.emisor_cuit || null }).select().single(); if (n.error) return nada("No pude dar de alta al proveedor: " + n.error.message); prov = n.data; provNuevo = true; }
-      const oc = await sb.from("ordenes_compra").select("id,numero,items,estado,remito_path").eq("empresa_id", emp.id).eq("proveedor_id", prov.id).in("estado", ["emitida", "facturada"]).is("remito_path", null);
+      const oc = await sb.from("ordenes_compra").select("id,numero,items,estado,remito_path,factura_id").eq("empresa_id", emp.id).eq("proveedor_id", prov.id).in("estado", ["emitida", "facturada"]).is("remito_path", null);
       let abiertas = oc.data || [], ocId = null, ocNum = "", nueva = false;
       if (abiertas.length > 1) { const pal = new Set(r.items.flatMap((i) => limpio(i.descripcion).split(" ").filter((w) => w.length > 3))); const pun = abiertas.map((o) => ({ o, n: (o.items || []).filter((i) => limpio(i.d).split(" ").some((w) => pal.has(w))).length })).sort((a, b) => b.n - a.n); abiertas = pun[0].n > 0 && pun[0].n > pun[1].n ? [pun[0].o] : abiertas; }
-      if (abiertas.length === 1) { ocId = abiertas[0].id; ocNum = abiertas[0].numero; }
+      let ocAnt = null; if (abiertas.length === 1) { ocId = abiertas[0].id; ocNum = abiertas[0].numero; ocAnt = abiertas[0]; }
       else if (!abiertas.length) {
         const it = r.items.map((i) => ({ d: i.descripcion || i.codigo, c: Number(i.cantidad), p: 0, codigo: i.codigo || "", u: i.unidad || "" }));
         const n = await sb.from("ordenes_compra").insert({ empresa_id: emp.id, proveedor_id: prov.id, moneda: "ARS", condiciones: "Creada sola desde el remito " + (r.numero || ""), items: it, total: 0 }).select().single();
@@ -307,7 +307,17 @@ async function procesarRemitoAuto(r, jpg, yo) {
       const path = await subir("remito");
       const u = await sb.from("ordenes_compra").update({ remito_path: path, remito_nro: r.numero || null, remito_fecha: r.fecha || hoy() }).eq("id", ocId);
       if (u.error) return nada("No pude adjuntar el remito: " + u.error.message.replace(/^.*?: /, ""));
-      return { ok: true, html: `<b>📥 Remito de ENTRADA cargado solo.</b> Lo hizo <b>${esc(prov.nombre)}</b>${provNuevo ? " (proveedor nuevo, dado de alta)" : ""} y lo recibió <b>${esc(emp.nombre)}</b>. Quedó en la orden de compra <b>${esc(ocNum || "")}</b>${nueva ? " (creada sola)" : ""} y <b>entró al stock</b>:<ul style="margin:6px 0 0 18px;padding:0">${lista}</ul>` };
+      // Gasti compara lo que llegó contra la factura (o la orden de compra) y cuenta si salió la orden de pago
+      let ctl = "", dif = [];
+      if (ocAnt) {
+        const fi = ocAnt.factura_id ? (await sb.from("factura_items").select("descripcion,codigo,cantidad,precio_unit").eq("factura_prov_id", ocAnt.factura_id)).data || [] : [];
+        const contra = fi.length ? fi : ocAnt.items, nom = fi.length ? "la factura" : "la orden de compra";
+        dif = gxComparar(r.items, contra, "el remito", nom); ctl = htmlControl(dif, "El remito y " + nom);
+        await sb.from("ordenes_compra").update({ control: dif.length ? "Remito vs " + nom + ": " + dif.join(" · ") : "Remito coincide con " + nom }).eq("id", ocId);
+      }
+      const op = (await sb.from("ordenes_compra").select("op_numero,op_aprobada").eq("id", ocId).maybeSingle()).data;
+      const pago = op?.op_numero ? `<div style="margin-top:8px">💸 Con la entrega salió la <b>orden de pago ${esc(op.op_numero)}</b>${op.op_aprobada ? "" : ": queda para aprobar"}.</div>` : ocAnt?.factura_id ? "" : `<div style="margin-top:8px" class="mut">Cuando llegue la factura, Gasti la engancha a esta orden y sale la orden de pago.</div>`;
+      return { ok: true, html: `<b>📥 Remito de ENTRADA cargado solo.</b> Lo hizo <b>${esc(prov.nombre)}</b>${provNuevo ? " (proveedor nuevo, dado de alta)" : ""} y lo recibió <b>${esc(emp.nombre)}</b>. Quedó en la orden de compra <b>${esc(ocNum || "")}</b>${nueva ? " (creada sola)" : ""} y <b>entró al stock</b>:<ul style="margin:6px 0 0 18px;padding:0">${lista}</ul>${ctl}${pago}` };
     }
     // SALIDA
     if (!puedeArea(yo, emp.id, "ventas")) return nada(`Los remitos de entrega de ${emp.nombre} los carga Ventas.`);
@@ -412,6 +422,25 @@ function barraEmpresa(visibles, alCambiar) {
   if (!window.__barEmpSync) { window.__barEmpSync = true; document.addEventListener("change", (ev) => { if (ev.target.id === "qEmp") { localStorage.setItem("gasti-empresa", ev.target.value); pinta(); } }); }
 }
 
+/* ---------- Gasti compara los papeles: factura vs orden de compra vs remito (cantidades y precios) ---------- */
+function gxComparar(a, b, nA, nB) {
+  const norm = (l) => (Array.isArray(l) ? l : []).map((i) => ({ d: String(i.descripcion ?? i.d ?? i.codigo ?? ""), cod: gxLimpio(i.codigo || ""), c: Number(i.cantidad ?? i.c) || 0, p: Number(i.precio_unit ?? i.p) || 0 })).filter((i) => i.d && i.c > 0);
+  const A = norm(a), B = norm(b), usados = new Set(), dif = [];
+  if (!A.length || !B.length) return dif;
+  const pal = (t) => new Set(gxLimpio(t).split(" ").filter((w) => w.length > 3));
+  for (const x of A) {
+    const px = pal(x.d); let mejor = -1, pts = 0;
+    B.forEach((y, k) => { if (usados.has(k)) return; const n = (x.cod && x.cod === y.cod ? 10 : 0) + [...pal(y.d)].filter((w) => px.has(w)).length; if (n > pts) { pts = n; mejor = k; } });
+    if (mejor < 0) { dif.push(`"${x.d}" está en ${nA} y no en ${nB}`); continue; }
+    usados.add(mejor); const y = B[mejor];
+    if (Math.abs(x.c - y.c) > 0.001) dif.push(`${x.d}: ${nA} dice ${String(x.c).replace(".", ",")}, ${nB} dice ${String(y.c).replace(".", ",")}`);
+    if (x.p > 0 && y.p > 0 && Math.abs(x.p - y.p) > Math.max(1, y.p * 0.02)) dif.push(`${x.d}: precio ${fmt(x.p)} en ${nA} y ${fmt(y.p)} en ${nB}`);
+  }
+  B.forEach((y, k) => { if (!usados.has(k)) dif.push(`"${y.d}" está en ${nB} y no en ${nA}`); });
+  return dif;
+}
+const htmlControl = (dif, que) => dif.length ? `<div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:#fff4e0"><b>⚠️ ${esc(que)} no coinciden:</b><ul style="margin:4px 0 0 18px;padding:0">${dif.map((d) => `<li>${esc(d)}</li>`).join("")}</ul></div>` : `<div style="margin-top:8px">✅ ${esc(que)} coinciden.</div>`;
+
 /* ---------- Un solo botón: cada comprobante se carga solo en su lugar ---------- */
 const TIPOS_VENTA = ["Factura A", "Factura B", "Factura C", "Factura E", "Nota de crédito A", "Nota de crédito B", "Nota de crédito C", "Nota de débito A", "Nota de débito B", "Nota de débito C"];
 const gxLimpio = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
@@ -470,7 +499,16 @@ async function crearCompraAuto(x, emp, jpg, yo) {
     if (fp.error) return nada("No pude cargarla en Proveedores: " + fp.error.message.replace(/^.*?: /, ""));
     const its = (Array.isArray(x.items) ? x.items : []).filter((i) => Number(i.cantidad) > 0 && (i.descripcion || i.codigo));
     let enStock = 0; if (its.length) { const e = await sb.from("factura_items").insert(its.map((i) => ({ factura_prov_id: fp.data.id, producto_id: null, descripcion: String(i.descripcion || i.codigo).slice(0, 200), codigo: i.codigo || null, unidad: i.unidad || null, cantidad: Number(i.cantidad), precio_unit: Number(i.precio_unit) || 0, nuevo: true }))); if (!e.error) enStock = its.length; }
-    return { ok: true, id: fp.data.id, html: `<b>🏭 Factura RECIBIDA — cargada sola en Proveedores.</b> La hizo <b>${esc(prov.nombre)}</b>${provNuevo ? " (proveedor nuevo, dado de alta)" : ""} a <b>${esc(emp.nombre)}</b>: ${esc(x.tipo || "")} ${esc(x.numero || "")} por <b>${esc(fmt(total, x.moneda || "ARS"))}</b>. Quedó para pagar${x.vencimiento ? " (vence " + esc(fechaLinda(x.vencimiento)) + ")" : ""} y suma al crédito de IVA.${enStock ? ` ${enStock} producto${enStock === 1 ? " entró" : "s entraron"} al stock.` : ""}` };
+    const f2 = (await sb.from("facturas_prov").select("oc_id").eq("id", fp.data.id).maybeSingle()).data;
+    const oc = f2?.oc_id ? (await sb.from("ordenes_compra").select("id,numero,items,remito_path,op_numero,op_aprobada,origen,condiciones").eq("id", f2.oc_id).maybeSingle()).data : null;
+    let ctl = "", stockTxt = enStock ? ` ${enStock} producto${enStock === 1 ? " entró" : "s entraron"} al stock.` : "";
+    if (oc) {
+      const delRemito = oc.remito_path && oc.origen !== "factura";
+      if (delRemito && enStock) stockTxt = " La mercadería ya había entrado al stock con el remito (no se duplica).";
+      if (oc.origen !== "factura") { const dif = gxComparar(its, oc.items, "la factura", delRemito ? "el remito" : "la orden de compra"); ctl = htmlControl(dif, "La factura y " + (delRemito ? "el remito" : "la orden de compra")); await sb.from("ordenes_compra").update({ control: dif.length ? "Factura vs " + (delRemito ? "remito" : "OC") + ": " + dif.join(" · ") : "Factura coincide con " + (delRemito ? "el remito" : "la OC") }).eq("id", oc.id); }
+    }
+    const pago = oc?.op_numero ? `💸 Como la mercadería ya llegó, salió la <b>orden de pago ${esc(oc.op_numero)}</b>${oc.op_aprobada ? "" : " para aprobar"}.` : oc && its.length ? `🚚 Todavía no llegó la mercadería: <b>el pago se habilita cuando llegue el remito</b> (sale la orden de pago sola).` : "Quedó para pagar.";
+    return { ok: true, id: fp.data.id, html: `<b>🏭 Factura RECIBIDA — cargada sola en Proveedores.</b> La hizo <b>${esc(prov.nombre)}</b>${provNuevo ? " (proveedor nuevo, dado de alta)" : ""} a <b>${esc(emp.nombre)}</b>: ${esc(x.tipo || "")} ${esc(x.numero || "")} por <b>${esc(fmt(total, x.moneda || "ARS"))}</b>${oc ? `, en la orden de compra <b>${esc(oc.numero)}</b>` : ""}${x.vencimiento ? " (vence " + esc(fechaLinda(x.vencimiento)) + ")" : ""}. Suma al crédito de IVA.${stockTxt}<div style="margin-top:8px">${pago}</div>${ctl}` };
   } catch (e) { return nada("Algo falló: " + String(e.message || e)); }
 }
 // ¿A cuál de nuestras empresas le facturaron? (CUIT del receptor, si no por nombre)
