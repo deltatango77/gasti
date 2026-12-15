@@ -299,8 +299,8 @@ const esquemaRemito = {
     transporte: { type: "string" },
     firmado: { type: "boolean", description: "true si tiene firma o aclaración de quien recibió" },
     sentido: { type: "string", enum: ["salida", "entrada", "no_se"], description: "salida = lo hizo una empresa del grupo para entregar a un cliente; entrada = lo hizo un proveedor y la mercadería la recibe una empresa del grupo" },
-    items: { type: "array", items: { type: "object", additionalProperties: false, required: ["descripcion", "codigo", "cantidad", "unidad"], properties: {
-      descripcion: { type: "string" }, codigo: { type: "string" }, cantidad: { type: "number" }, unidad: { type: "string" } } } },
+    items: { type: "array", items: { type: "object", additionalProperties: false, required: ["descripcion", "codigo", "cantidad", "unidad", "precio_unit"], properties: {
+      descripcion: { type: "string" }, codigo: { type: "string" }, cantidad: { type: "number" }, unidad: { type: "string" }, precio_unit: { type: "number", description: "Precio unitario si el remito lo muestra (sin IVA); 0 si no tiene precios" } } } },
     observaciones: { type: "string" },
   },
 };

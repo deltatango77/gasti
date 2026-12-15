@@ -334,7 +334,7 @@ async function procesarRemitoAuto(r, jpg, yo) {
     }
     if (!r.items.length) return nada("No pude leer los productos del remito.");
     const prods = (pr.data || []).filter((p) => p.activo !== false), sinProd = [];
-    const items = r.items.map((i) => { const c = limpio(i.codigo), d = limpio(i.descripcion); const p = prods.find((q) => c && limpio(q.codigo) === c) || prods.find((q) => d && limpio(q.nombre) === d) || prods.find((q) => d && (limpio(q.nombre).includes(d) || d.includes(limpio(q.nombre)))); if (!p) sinProd.push(i.descripcion || i.codigo); return p ? { producto_id: p.id, cantidad: Number(i.cantidad), precio_unit: 0 } : null; });
+    const items = r.items.map((i) => { const c = limpio(i.codigo), d = limpio(i.descripcion); const p = prods.find((q) => c && limpio(q.codigo) === c) || prods.find((q) => d && limpio(q.nombre) === d) || prods.find((q) => d && (limpio(q.nombre).includes(d) || d.includes(limpio(q.nombre)))); if (!p) sinProd.push(i.descripcion || i.codigo); return p ? { producto_id: p.id, cantidad: Number(i.cantidad), precio_unit: Number(i.precio_unit) || 0 } : null; });
     if (sinProd.length) return nada(`Estos productos no están en el stock de ${emp.nombre}: ${sinProd.join(", ")}. Elegí cuál es cada uno.`);
     if (!cli) { if (!r.destinatario) return nada("No pude leer a qué cliente se entregó."); const n = await sb.from("clientes").insert({ nombre: r.destinatario, cuit: r.destinatario_cuit || null }).select().single(); if (n.error) return nada("No pude dar de alta al cliente: " + n.error.message); cli = n.data; }
     const ins = await sb.from("remitos_venta").insert({ empresa_id: emp.id, cliente_id: cli.id, fecha: r.fecha || hoy(), direccion: r.direccion_entrega || null, transporte: r.transporte || null, nota: r.numero ? "Remito en papel Nº " + r.numero : null }).select().single();
@@ -342,7 +342,9 @@ async function procesarRemitoAuto(r, jpg, yo) {
     const e2 = await guardarItems("remito_venta_id", ins.data.id, items);
     if (e2) { await sb.from("remitos_venta").delete().eq("id", ins.data.id); return nada("No pude bajar el stock: " + e2.message.replace(/^.*?: /, "")); }
     try { const path = await subir("remito-firmado"); await sb.from("remitos_venta").update({ firmado_path: path, ...(r.numero ? { nro_papel: String(r.numero) } : {}) }).eq("id", ins.data.id); } catch {}
-    return { ok: true, html: `<b>📤 Remito de SALIDA cargado solo.</b> Lo hizo <b>${esc(emp.nombre)}</b> para <b>${esc(cli.nombre)}</b>. Quedó como <b>R-${String(ins.data.numero).padStart(8, "0")}</b> en Ventas › Remitos de entrega y la mercadería <b>salió del stock</b>:<ul style="margin:6px 0 0 18px;padding:0">${lista}</ul>` };
+    const ac = (await sb.from("facturas_venta").select("total").eq("remito_venta_id", ins.data.id).eq("tipo", "Remito").neq("estado", "anulada").maybeSingle()).data;
+    const cobrar = ac ? `<div style="margin-top:8px">💰 Con la entrega quedó <b>a cobrar ${esc(fmt(ac.total))}</b> (precio de lista + IVA). Cuando hagas la factura, la reemplaza.</div>` : `<div style="margin-top:8px" class="mut">No quedó nada a cobrar porque estos productos no tienen precio de lista: cargalo en Stock › Productos.</div>`;
+    return { ok: true, html: `<b>📤 Remito de SALIDA cargado solo.</b> Lo hizo <b>${esc(emp.nombre)}</b> para <b>${esc(cli.nombre)}</b>. Quedó como <b>R-${String(ins.data.numero).padStart(8, "0")}</b> en Ventas › Remitos de entrega y la mercadería <b>salió del stock</b>:<ul style="margin:6px 0 0 18px;padding:0">${lista}</ul>${cobrar}` };
   } catch (e) { return nada("Algo falló: " + String(e.message || e)); }
 }
 // Pasa el remito leído al formato que usan las pantallas de Proveedores y Ventas
@@ -480,7 +482,12 @@ async function crearVentaAuto(x, emp, jpg, yo) {
         if (e) await sb.from("factura_items").insert({ ...base, descripcion: String(i.descripcion || i.codigo).slice(0, 200) }); else enStock++;
       }
     }
-    return { ok: true, id: fv.data.id, html: `<b>💰 ${nc ? "Nota de crédito EMITIDA" : "Factura EMITIDA"} — cargada sola en Ventas.</b> La hizo <b>${esc(emp.nombre)}</b> a <b>${esc(cli.nombre)}</b>${cliNuevo ? " (cliente nuevo, dado de alta)" : ""}: ${esc(tipo)} ${esc(x.numero || "")} por <b>${esc(fmt(total, fila.moneda))}</b>. ${nc ? "Resta de lo facturado y de lo que te deben." : "Quedó para cobrar."}${enStock ? ` ${enStock} producto${enStock === 1 ? (nc ? " volvió al" : " salió del") : (nc ? "s volvieron al" : "s salieron del")} stock.` : ""}` };
+    let ctl = ""; try {
+      const v2 = (await sb.from("facturas_venta").select("control").eq("id", fv.data.id).maybeSingle()).data, rv = (await sb.from("remitos_venta").select("id,numero").eq("factura_id", fv.data.id).limit(1)).data?.[0];
+      if (rv) { const ri = (await sb.from("factura_items").select("cantidad,precio_unit,producto_id,productos(nombre,codigo)").eq("remito_venta_id", rv.id)).data || []; enStock = 0; const dif = gxComparar(its, ri.map((i) => ({ descripcion: i.productos?.nombre || "", codigo: i.productos?.codigo || "", cantidad: i.cantidad, precio_unit: i.precio_unit })), "la factura", "el remito"); ctl = `<div style="margin-top:8px">🔗 Es la factura de la entrega <b>R-${String(rv.numero).padStart(8, "0")}</b>: reemplaza lo que había quedado a cobrar (los cobros pasaron a esta factura y el stock no se descuenta dos veces).</div>` + htmlControl(dif, "La factura y el remito"); }
+      if (v2?.control && !/^Coincide/.test(v2.control)) ctl += `<div style="margin-top:6px;padding:8px 10px;border-radius:8px;background:#fff4e0">⚠️ ${esc(v2.control)}</div>`;
+    } catch {}
+    return { ok: true, id: fv.data.id, html: `<b>💰 ${nc ? "Nota de crédito EMITIDA" : "Factura EMITIDA"} — cargada sola en Ventas.</b> La hizo <b>${esc(emp.nombre)}</b> a <b>${esc(cli.nombre)}</b>${cliNuevo ? " (cliente nuevo, dado de alta)" : ""}: ${esc(tipo)} ${esc(x.numero || "")} por <b>${esc(fmt(total, fila.moneda))}</b>. ${nc ? "Resta de lo facturado y de lo que te deben." : "Quedó para cobrar."}${enStock ? ` ${enStock} producto${enStock === 1 ? (nc ? " volvió al" : " salió del") : (nc ? "s volvieron al" : "s salieron del")} stock.` : ""}${ctl}` };
   } catch (e) { return nada("Algo falló: " + String(e.message || e)); }
 }
 // Factura RECIBIDA de un proveedor → Proveedores (a pagar, con detalle que entra al stock)
