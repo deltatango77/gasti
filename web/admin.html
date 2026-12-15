@@ -445,7 +445,7 @@ async function revisarVentasRemito(r) {
   const hechas = new Set((() => { try { return JSON.parse(localStorage.getItem("gasti-ventas-remito") || "[]"); } catch { return []; } })());
   const { data: rech } = await sb.from("gastos").select("id,fecha,monto,foto_path,motivo").eq("estado", "rechazado").like("motivo", "%pasó a Ventas%");
   for (const f of fvs) {
-    if (hechas.has(f.id) || Number(f.cobrado) > 0) continue;
+    if (hechas.has(f.id) || Number(f.cobrado) > 0 || f.tipo === "Remito") continue;
     const g = f.foto_path ? null : (rech || []).find((x) => x.foto_path && Math.abs((new Date(x.fecha) - new Date(f.fecha)) / 864e5) <= 7 && Math.abs(Number(x.monto) - Number(f.total)) < 1);
     const foto = f.foto_path || g?.foto_path; if (!foto) continue;
     try {

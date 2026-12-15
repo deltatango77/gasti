@@ -35,6 +35,11 @@ class Tecnico extends Error {}   // ARCA caído o mal configurado: no es culpa d
 const parser = new XMLParser({ ignoreAttributes: true, removeNSPrefix: true, parseTagValue: false, trimValues: true, isArray: (n) => ["impuesto", "actividad", "error", "caracterizacion", "actividadMonotributista"].includes(n) });
 
 export const soloDigitos = (s: unknown) => String(s ?? "").replace(/\D/g, "");
+// Seguridad: el link del mail solo puede llevar a Gasti (si no, quien invita podría mandar el link a una página falsa)
+function sitioGasti(req: Request) {
+  try { const o = new URL(req.headers.get("origin") || ""); if (o.origin === "https://gasti-web.vercel.app" || /^http:\/\/localhost(:\d+)?$/.test(o.origin)) return o.origin + "/"; } catch { /* sin origin */ }
+  return "https://gasti-web.vercel.app/";
+}
 export function cuitValido(c: string) {
   if (!/^\d{11}$/.test(c)) return false;
   const m = [5, 4, 3, 2, 7, 6, 5, 4, 3, 2];
@@ -252,7 +257,7 @@ Deno.serve(async (req) => {
       }
       const au = await adm.from("autorizados").upsert({ email, nombre: prov.nombre, rol: "proveedor", proveedor_id: prov.id, empresas_ver: empresas, empresa_id: null });
       if (au.error) return json({ error: "No se pudo habilitar el mail: " + au.error.message }, 500);
-      const sitio = (() => { try { const o = new URL(req.headers.get("origin") || ""); return o.origin + "/"; } catch { return "https://gasti-web.vercel.app/"; } })();
+      const sitio = sitioGasti(req);
       const { data: existe } = await adm.from("perfiles").select("id").eq("email", email).maybeSingle();
       const env = existe
         ? await adm.auth.signInWithOtp({ email, options: { shouldCreateUser: false, emailRedirectTo: sitio } })
@@ -285,7 +290,7 @@ Deno.serve(async (req) => {
       };
       const [rolTexto, tareas] = NIV[a.rol] || [a.rol, ""];
       const empresa = a.rol === "proveedor" ? "" : a.rol === "admin" ? "todas las empresas del grupo" : nomEmp(a.empresa_id) || (a.empresas_ver || []).map(nomEmp).filter(Boolean).join(", ");
-      const sitio = (() => { try { const o = new URL(req.headers.get("origin") || ""); return o.origin + "/"; } catch { return "https://gasti-web.vercel.app/"; } })();
+      const sitio = sitioGasti(req);
       const datos = a.rol === "proveedor" ? { proveedor: a.nombre, nombre: a.nombre } : { nombre: a.nombre, rol_texto: rolTexto, tareas, empresa };
       const { data: existe } = await adm.from("perfiles").select("id").eq("email", email).maybeSingle();
       let env = existe ? null : await adm.auth.admin.inviteUserByEmail(email, { redirectTo: sitio, data: datos });
