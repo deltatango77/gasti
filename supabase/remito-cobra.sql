@@ -100,6 +100,27 @@ begin
   return new;
 end $$;
 
+-- Blindaje: la venta "a cobrar por entrega" (tipo Remito), su vínculo y el control los pone SOLO Gasti, nunca un usuario
+create or replace function public.fventa_remito_blindaje() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is null or pg_trigger_depth() > 1 then return new; end if;
+  if tg_op = 'INSERT' then
+    if new.tipo = 'Remito' then raise exception 'Lo que queda a cobrar por una entrega lo genera Gasti con el remito.'; end if;
+    new.remito_venta_id := null; new.control := null;
+  else
+    if (old.tipo = 'Remito') <> (new.tipo = 'Remito') then raise exception 'Lo que queda a cobrar por una entrega lo genera Gasti con el remito.'; end if;
+    if old.tipo = 'Remito' and (new.empresa_id, new.cliente_id, new.numero, new.fecha, new.moneda, new.neto, new.iva, new.otros, new.total)
+       is distinct from (old.empresa_id, old.cliente_id, old.numero, old.fecha, old.moneda, old.neto, old.iva, old.otros, old.total) then
+      raise exception 'Lo que queda a cobrar por una entrega no se edita: anulá el remito o cargá la factura.';
+    end if;
+    new.remito_venta_id := old.remito_venta_id; new.control := old.control;
+  end if;
+  return new;
+end $$;
+drop trigger if exists fventa_remito_blindaje on public.facturas_venta;
+create trigger fventa_remito_blindaje before insert or update on public.facturas_venta for each row execute function public.fventa_remito_blindaje();
+
 -- Lo ya cargado: remitos de entrega sin factura quedan a cobrar
 do $$
 declare r record;
