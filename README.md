@@ -5,7 +5,7 @@ para revisar todo por empresa, empleado y mes, y bajar el Excel para la contador
 
 - `web/index.html` – app del empleado (entrar con código al mail, escanear/subir ticket, ver sus gastos)
 - `web/admin.html` – central (filtros, aprobar/rechazar, Excel, empleados y empresas)
-- `web/chat.html` – chats estilo WhatsApp con 6 asesores (Leyes, Economía, IA, Robótica, Turismo, Moda); solo administradores
+- `web/asesores.html` – asesores privados del dueño (chat tipo WhatsApp con historial en la nube, adjuntos y archivos)
 - `supabase/schema.sql` – base de datos, permisos y carpeta privada de fotos
 - `supabase/functions/leer-ticket` – lee el ticket con Claude (necesita el secreto `ANTHROPIC_API_KEY`;
   opcional `MODELO`, por defecto `claude-opus-5-5`)
@@ -22,11 +22,12 @@ para revisar todo por empresa, empleado y mes, y bajar el Excel para la contador
    `update public.perfiles set rol = 'admin' where email = 'TU_MAIL';`
 7. La central queda en `<link>/admin.html`. A los empleados se les manda `<link>`.
 
-## Chats con asesores
+## Asesores privados
 
-En Supabase → Edge Functions → *Deploy a new function* → *Via Editor*, nombre `agentes`, pegar
-`supabase/functions/agentes/index.ts` y *Deploy*. Usa el mismo secreto `ANTHROPIC_API_KEY`. Se entra desde la central (botón 💬 Chats) o en `<link>/chat.html`.
-El historial de cada chat se guarda en el dispositivo.
+Página `asesores.html`, solo para el dueño (el mail cargado en la tabla `asesores_acceso`).
+1. SQL Editor: correr `supabase/asesores.sql` (o `asesores-celu.sql`, sin comentarios). Habilita al primer usuario de la app y muestra su mail.
+2. Edge Functions: función `agentes` con `supabase/functions/agentes/index.ts` (usa `ANTHROPIC_API_KEY`; opcionales `MODELO`, `MODELO_RAPIDO`).
+El historial queda en la base (`asesores_mensajes`), los asesores propios en `asesores_propios` y los adjuntos en el bucket privado `asesores`.
 
 ## App en Google Play (Android)
 
