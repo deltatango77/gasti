@@ -25,11 +25,71 @@ window.portalProveedor = async function ({ main, perfil, empresas, ses, comparti
     const x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height); await pg.render({ canvasContext: x, viewport: v }).promise; return c;
   }
 
+  /* Constancia de inscripción de ARCA: sin una vigente no se puede subir una factura */
+  const CONST = "Constancia de inscripción del proveedor";
+  let constVence = null, constCond = "";
+  const soloDig = (x) => String(x || "").replace(/\D/g, "");
+  async function cargarConstancia() {
+    const [v, d] = await Promise.all([sb.rpc("constancia_vigente", { p: perfil.proveedor_id }), sb.from("docs_proveedor").select("datos,vence,estado").eq("proveedor_id", perfil.proveedor_id).eq("nombre", CONST).neq("estado", "rechazado").order("id", { ascending: false }).limit(1)]);
+    constVence = v.error ? "sin-instalar" : v.data || null; constCond = d.data?.[0]?.datos?.condicion_iva || "";
+  }
+  const diasA = (f) => Math.round((new Date(f + "T12:00:00") - new Date(hoy() + "T12:00:00")) / 864e5);
+  function htmlConstancia() {
+    if (constVence === "sin-instalar") return "";
+    if (!constVence) return `<div class="aviso">📄 Para subir facturas necesitás tu <b>constancia de inscripción de ARCA</b> vigente. <button class="btn sm pri" data-const type="button">Subir constancia</button></div>`;
+    const d = diasA(constVence);
+    return d <= 7 ? `<div class="aviso">📄 Tu constancia de ARCA vence ${d <= 0 ? "hoy" : "el " + esc(fechaLinda(constVence))}. Subí una nueva para seguir facturando. <button class="btn sm pri" data-const type="button">Subir constancia nueva</button></div>`
+      : `<p class="mut">📄 Constancia de ARCA vigente hasta el ${esc(fechaLinda(constVence))}.</p>`;
+  }
+  function pedirConstancia(pendiente, motivo = "") {
+    main.innerHTML = `<div class="card"><h2>Antes de la factura: tu constancia de ARCA</h2>
+      <p>${constVence ? "" : "No tenemos una constancia de inscripción vigente tuya. "}Adjuntala una vez y no te la volvemos a pedir hasta que venza.</p>
+      <p class="mut">La descargás de ARCA con tu CUIT: <a href="https://seti.afip.gob.ar/padron-puc-constancia-internet/ConsultaConstanciaAction.do" target="_blank" rel="noopener">Constancia de inscripción</a>.</p>
+      ${motivo ? `<div class="aviso">${motivo}</div>` : ""}
+      <div class="hero"><button class="btn pri" id="kGal" type="button">Subir PDF o foto</button><button class="btn" id="kCam" type="button">📷 Sacar foto</button></div>
+      <button class="btn" id="kNo" type="button" style="margin-top:12px">Volver</button></div>`;
+    const elegir = (cam) => { const i = document.createElement("input"); i.type = "file"; i.accept = cam ? "image/*" : "image/*,application/pdf"; if (cam) i.setAttribute("capture", "environment"); i.onchange = () => i.files[0] && leerConstancia(i.files[0], pendiente); i.click(); };
+    $("kGal").onclick = () => elegir(false); $("kCam").onclick = () => elegir(true); $("kNo").onclick = () => { ocSel = null; inicio(); };
+  }
+  async function leerConstancia(file, pendiente) {
+    main.innerHTML = '<div class="leyendo"><span class="spin"></span>Gasti está revisando la constancia…</div>';
+    let img;
+    try { img = await aJpeg(/pdf$/i.test(file.type) || /\.pdf$/i.test(file.name) ? await pdfPagina(file) : await cargarImg(file)); } catch { return pedirConstancia(pendiente, "No pude abrir ese archivo."); }
+    let d;
+    try { const { data, error } = await sb.functions.invoke("leer-ticket", { body: { modo: "constancia", imagen: await aB64(img), tipo: "image/jpeg" } }); if (error || !data?.datos) throw 0; d = data.datos; }
+    catch { return pedirConstancia(pendiente, "No pude leer la constancia. Probá con el PDF que descargás de ARCA."); }
+    const iso = (x) => /^\d{4}-\d{2}-\d{2}$/.test(x || "");
+    const vence = iso(d.vence) ? d.vence : iso(d.fecha_emision) ? new Date(new Date(d.fecha_emision + "T12:00:00").getTime() + 30 * 864e5).toISOString().slice(0, 10) : null;
+    const mal = !d.es_constancia ? "Eso no parece una constancia de inscripción de ARCA."
+      : prov?.cuit && soloDig(d.cuit) && soloDig(d.cuit) !== soloDig(prov.cuit) ? `La constancia es del CUIT ${esc(d.cuit)}, pero tu empresa figura con el ${esc(prov.cuit)}.`
+      : !soloDig(d.cuit) ? "No se lee el CUIT en la constancia."
+      : !d.activo ? "La constancia dice que el CUIT no está activo en ARCA. Así no podés facturar."
+      : !vence ? "No se lee la fecha de la constancia. Descargá una nueva de ARCA."
+      : vence < hoy() ? "Esa constancia ya está vencida. Descargá una nueva de ARCA." : "";
+    if (mal) return pedirConstancia(pendiente, "❌ " + mal);
+    const path = ses.user.id + "/constancia-" + crypto.randomUUID() + ".jpg";
+    const up = await sb.storage.from("tickets").upload(path, img, { contentType: "image/jpeg" });
+    if (up.error) return pedirConstancia(pendiente, "No se pudo subir: " + esc(up.error.message));
+    const datos = { cuit: d.cuit, razon_social: d.razon_social, condicion_iva: d.condicion_iva, fecha_emision: d.fecha_emision };
+    const { data: ins, error } = await sb.from("docs_proveedor").insert({ proveedor_id: perfil.proveedor_id, nombre: CONST, path, archivo: file.name, vence, datos }).select("vence").single();
+    if (error) { sb.storage.from("tickets").remove([path]); return pedirConstancia(pendiente, "❌ " + esc(error.message)); }
+    constVence = ins?.vence || vence; constCond = d.condicion_iva || "";
+    toast(`✅ Constancia OK (${d.condicion_iva || "inscripto"}). Vale hasta el ${fechaLinda(constVence)}.`, 5000);
+    if (pendiente) nueva(pendiente); else inicio();
+  }
+  /* La letra de la factura tiene que coincidir con la condición de IVA de la constancia */
+  function letraMal(tipo) {
+    const l = (String(tipo || "").trim().match(/\b([ABCM])$/i) || [])[1]?.toUpperCase(); if (!l || !constCond) return "";
+    if (constCond === "Responsable Inscripto" && l === "C") return "Según tu constancia sos Responsable Inscripto: la factura tiene que ser A.";
+    if (["Monotributo", "Exento"].includes(constCond) && l !== "C") return `Según tu constancia sos ${constCond}: la factura tiene que ser C.`;
+    return "";
+  }
+
   async function inicio() {
     const [p, f] = await Promise.all([sb.from("proveedores").select("*").eq("id", perfil.proveedor_id).maybeSingle(), sb.from("facturas_prov").select("*").eq("proveedor_id", perfil.proveedor_id).order("fecha", { ascending: false }).limit(200)]);
     prov = p.data; facts = f.data || [];
     const [rq, dc] = await Promise.all([sb.from("docs_requeridos").select("*").eq("activo", true).order("orden"), sb.from("docs_proveedor").select("*").eq("proveedor_id", perfil.proveedor_id).order("id", { ascending: false })]);
-    reqs = rq.data || []; docs = dc.data || [];
+    reqs = rq.data || []; docs = dc.data || []; await cargarConstancia();
     const o = await sb.from("ordenes_compra").select("*").eq("proveedor_id", perfil.proveedor_id).order("id", { ascending: false }).limit(100);
     ocs = o.data || [];
     const abiertas = facts.filter((x) => ["pendiente", "aprobada"].includes(x.estado));
@@ -38,7 +98,7 @@ window.portalProveedor = async function ({ main, perfil, empresas, ses, comparti
     main.innerHTML = `<div class="hola">${GASTI_SVG}<div class="globo">¡Hola${nom ? " " + esc(nom) : ""}! Subí tus facturas para ${esc(misEmp.map((e) => e.nombre).join(", "))} y seguí acá su estado y los pagos.</div></div>
      <div class="tot"><span>${esc(prov?.nombre || "Tu empresa")} · pendiente de cobro</span><b>${Object.keys(t).length ? esc(Object.entries(t).map(([m, v]) => fmt(v, m)).join(" + ")) : esc(fmt(0))}</b></div>
      <div class="hero"><button class="btn pri" id="vCam" type="button">📷 Escanear factura</button><button class="btn" id="vGal" type="button">Subir PDF o foto</button></div>
-     <div id="notis"></div>
+     ${htmlConstancia()}<div id="notis"></div>
      ${reqs.length ? (() => { const ult = (r) => docs.find((d) => d.doc_id === r.id); const falta = reqs.filter((r) => r.obligatorio && !["aprobado", "pendiente"].includes(ult(r)?.estado)).length;
        return `<h2 style="margin-top:22px">Documentación de tu empresa</h2>${falta ? `<div class="aviso">Te falta subir ${falta} documento${falta > 1 ? "s" : ""} obligatorio${falta > 1 ? "s" : ""}.</div>` : '<p class="mut">¡Gracias! Ya subiste todo lo obligatorio.</p>'}
        ${reqs.map((r) => { const d = ult(r), est = d ? { pendiente: ["En revisión", "b-pendiente"], aprobado: ["Aprobado", "b-aprobado"], rechazado: ["Rechazado", "b-rechazado"] }[d.estado] : null;
@@ -61,6 +121,7 @@ window.portalProveedor = async function ({ main, perfil, empresas, ses, comparti
       $("notis").onclick = async (e) => { const b = e.target.closest("[data-av]"); if (!b) return; b.closest(".noti").remove(); await sb.from("avisos").update({ leido: true }).eq("id", Number(b.dataset.av)); };
     });
     main.onclick = async (e) => {
+      if (e.target.closest("[data-const]")) return pedirConstancia(null);
       const sd = e.target.closest("[data-sdoc]");
       if (sd) {
         const r = reqs.find((x) => x.id === Number(sd.closest("[data-req]").dataset.req));
@@ -111,6 +172,8 @@ window.portalProveedor = async function ({ main, perfil, empresas, ses, comparti
 
   async function nueva(file) {
     if (!file) return;
+    await cargarConstancia();
+    if (!constVence) return pedirConstancia(file);
     main.innerHTML = '<div class="leyendo"><span class="spin"></span>Preparando la factura…</div>';
     try { foto = await aJpeg(/pdf$/i.test(file.type) || /\.pdf$/i.test(file.name) ? await pdfPagina(file) : await cargarImg(file)); } catch { toast("No pude abrir ese archivo."); return inicio(); }
     const url = URL.createObjectURL(foto);
@@ -139,6 +202,7 @@ window.portalProveedor = async function ({ main, perfil, empresas, ses, comparti
     $("pOk").onclick = async () => {
       const monto = numero($("pMonto").value); if (monto <= 0) return ($("pErr").textContent = "Poné el total.");
       if (!$("pNum").value.trim()) return ($("pErr").textContent = "Poné el número de la factura.");
+      const lm = letraMal($("pTipo").value); if (lm) return ($("pErr").textContent = lm);
       if (facts.some((x) => x.numero === $("pNum").value.trim() && x.estado !== "rechazada")) return ($("pErr").textContent = "Ya enviaste una factura con ese número.");
       $("pOk").disabled = true; $("pOk").textContent = "Enviando…";
       const foto_path = ses.user.id + "/prov-" + crypto.randomUUID() + ".jpg";

@@ -13,7 +13,7 @@ const cors = {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
 
-const CATEGORIAS = ["Comida", "Transporte", "Alojamiento", "Combustible", "Peajes y estacionamiento", "Insumos", "Sueldos y honorarios", "Otros"];
+const CATEGORIAS = ["Comida", "Supermercado", "Transporte", "Alojamiento", "Combustible", "Peajes y estacionamiento", "Insumos", "Sueldos y honorarios", "Otros"];
 
 const esquema = {
   type: "object",
@@ -21,7 +21,7 @@ const esquema = {
   required: ["es_comprobante", "clase", "fecha", "comercio", "cuit", "tipo_comprobante", "nro_comprobante", "iva", "categoria", "monto", "moneda", "empresa", "nota", "legible", "observaciones"],
   properties: {
     es_comprobante: { type: "boolean", description: "true si la imagen es un ticket, factura o comprobante de pago" },
-    clase: { type: "string", enum: ["gasto", "factura_proveedor", "remito", "cobro", "otro"], description: "gasto: consumo de una persona para rendir (comida, café, taxi, Uber, combustible, peaje, estacionamiento, hotel, pasaje, insumos chicos pagados por el empleado). factura_proveedor: factura de un proveedor a la empresa por mercadería, materiales en cantidad, servicios o alquileres, a pagar en cuenta corriente (suele ser Factura A a nombre de la empresa, con vencimiento o CBU). remito: remito o nota de entrega de mercadería (dice REMITO, letra R o código 91, o 'no válido como factura'; es remito aunque tenga precios). cobro: cheque, e-cheq, comprobante de transferencia o depósito bancario, o recibo de un pago recibido (no es factura ni ticket de consumo). otro: no es un comprobante." },
+    clase: { type: "string", enum: ["gasto", "factura_proveedor", "remito", "cobro", "otro"], description: "gasto: consumo de una persona para rendir (comida, café, taxi, Uber, combustible, peaje, estacionamiento, hotel, pasaje, insumos chicos pagados por el empleado); también una compra de SUPERMERCADO o COMBUSTIBLE pagada en el comercio, aunque sea Factura A a nombre de la empresa). factura_proveedor: factura de un proveedor a la empresa por mercadería, materiales en cantidad, servicios o alquileres, a pagar en cuenta corriente (suele ser Factura A a nombre de la empresa, con vencimiento o CBU). remito: remito o nota de entrega de mercadería (dice REMITO, letra R o código 91, o 'no válido como factura'; es remito aunque tenga precios). cobro: cheque, e-cheq, comprobante de transferencia o depósito bancario, o recibo de un pago recibido (no es factura ni ticket de consumo). otro: no es un comprobante." },
     fecha: { type: "string", description: "Fecha del comprobante en formato AAAA-MM-DD, o vacío si no se lee" },
     comercio: { type: "string", description: "Nombre del comercio o razón social" },
     cuit: { type: "string", description: "CUIT del emisor si aparece, o vacío" },
@@ -56,6 +56,7 @@ Deno.serve(async (req) => {
   if (body.modo === "serie") return serie(body);
   if (body.modo === "factura") return conClaude(() => facturaProv(body));
   if (body.modo === "cobro") return conClaude(() => cobro(body));
+  if (body.modo === "constancia") return conClaude(() => constancia(body));
   if (body.modo === "remito") return conClaude(() => remito(body));
   if (body.modo === "resumen") return conClaude(() => resumen(body));
   if (body.modo === "pregunta") return conClaude(() => pregunta(body, sb));
@@ -381,5 +382,38 @@ async function facturaProv(b: { imagen?: string; tipo?: string; empresas?: strin
     ] }],
   } as any);
   if (r.stop_reason === "refusal") return json({ error: "No se pudo leer la factura" }, 422);
+  return json({ datos: JSON.parse(textoDe(r)) });
+}
+
+/* ---------------- Constancia de inscripción de ARCA (la adjunta el proveedor) ---------------- */
+const esquemaConstancia = {
+  type: "object", additionalProperties: false,
+  required: ["es_constancia", "cuit", "razon_social", "activo", "condicion_iva", "fecha_emision", "vence", "observaciones"],
+  properties: {
+    es_constancia: { type: "boolean", description: "true solo si es una constancia de inscripción (o de opción de monotributo) emitida por ARCA/AFIP" },
+    cuit: { type: "string", description: "CUIT del contribuyente, formato 30-12345678-9" },
+    razon_social: { type: "string" },
+    activo: { type: "boolean", description: "false si figura como inactivo, dado de baja, con baja de oficio o con CUIT limitada" },
+    condicion_iva: { type: "string", enum: ["Responsable Inscripto", "Monotributo", "Exento", "Otro", ""] },
+    fecha_emision: { type: "string", description: "Fecha de emisión/consulta de la constancia, AAAA-MM-DD" },
+    vence: { type: "string", description: "Fecha hasta la que vale la constancia si la constancia la indica (validez, vigencia, válida hasta), AAAA-MM-DD; vacío si no figura" },
+    observaciones: { type: "string" },
+  },
+};
+async function constancia(b: { imagen?: string; tipo?: string }) {
+  const imagen = b.imagen ?? "";
+  if (!imagen || imagen.length > 8_000_000) return json({ error: "Falta la imagen o es muy grande" }, 400);
+  const tipo = ["image/jpeg", "image/png", "image/webp"].includes(b.tipo ?? "") ? b.tipo! : "image/jpeg";
+  const r: any = await cliente().messages.create({
+    model: modelo(), max_tokens: 3000,
+    output_config: { effort: "low", format: { type: "json_schema", schema: esquemaConstancia } },
+    messages: [{ role: "user", content: [
+      { type: "image", source: { type: "base64", media_type: tipo, data: imagen } },
+      { type: "text", text: "Es (o debería ser) la constancia de inscripción de ARCA (ex AFIP) de un proveedor argentino. " +
+        "Leé el CUIT, la razón social, si está activo, la condición frente al IVA (Responsable Inscripto, Monotributo o Exento), la fecha de emisión y, si figura, hasta cuándo vale. " +
+        "Fechas en AAAA-MM-DD. Si no es una constancia de ARCA, es_constancia = false. Si algo no se lee, dejalo vacío y avisalo en observaciones." },
+    ] }],
+  } as any);
+  if (r.stop_reason === "refusal") return json({ error: "No se pudo leer la constancia" }, 422);
   return json({ datos: JSON.parse(textoDe(r)) });
 }

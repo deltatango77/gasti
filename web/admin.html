@@ -68,7 +68,7 @@ const cv = (g) => MON === "ARS" ? ars(g) : g.moneda === "USD" ? Number(g.monto) 
 const fmtM = (v) => fmt(v, MON);
 const monSel = () => `<div class="monsel" role="group" aria-label="Ver totales en"><span class="mut">Totales en</span><button type="button" data-mon="ARS" class="${MON === "ARS" ? "on" : ""}">Pesos</button><button type="button" data-mon="USD" class="${MON === "USD" ? "on" : ""}">Dólares</button></div>`;
 async function ponerMon(m) { if (m === "USD" && !(await cargarDolar())) return false; MON = m; localStorage.setItem("gasti-mon", m); return true; }
-const MEDIO = { propio: "Plata propia", anticipo: "Anticipo", tarjeta: "Tarjeta corporativa" };
+const MEDIO = { propio: "Plata propia", anticipo: "Anticipo", tarjeta: "Tarjeta corporativa", beneficio_iva: "Compra del empleado (mitad del IVA)" };
 let viajes = [];
 const nomViaje = (id) => viajes.find((v) => v.id === id)?.nombre || "";
 const F = { mes: mesActual(), empresa: "", empleado: "", estado: "" };
@@ -649,7 +649,7 @@ async function vistaCuentas() {
   const T = $("tab"); T.innerHTML = '<p class="mut">Cargando…</p>';
   const [m, g, v] = await Promise.all([
     sb.from("movimientos").select("*").order("fecha", { ascending: false }),
-    sb.from("gastos").select("id,usuario_id,empresa_id,fecha,comercio,categoria,monto,moneda,monto_ars,estado,medio_pago,viaje_id").neq("estado", "rechazado").limit(20000),
+    sb.from("gastos").select("id,usuario_id,empresa_id,fecha,comercio,categoria,monto,moneda,monto_ars,estado,medio_pago,viaje_id,beneficio,creado").neq("estado", "rechazado").limit(20000),
     sb.from("viajes").select("*").order("creado", { ascending: false }),
   ]);
   if (m.error) { T.innerHTML = '<div class="card"><p class="err">Falta instalar las mejoras 2 en Supabase.</p></div>'; return; }
@@ -658,12 +658,16 @@ async function vistaCuentas() {
   const ids = [...new Set([...movs.map((x) => x.usuario_id), ...gs.map((x) => x.usuario_id)])];
   const filas = ids.map((u) => {
     const rec = movs.filter((x) => x.usuario_id === u).reduce((a, x) => a + (x.tipo === "devolucion" ? -1 : 1) * Number(x.monto), 0);
-    const ren = gs.filter((x) => x.usuario_id === u && x.medio_pago !== "tarjeta").reduce((a, x) => a + ars(x), 0);
+    const ren = gs.filter((x) => x.usuario_id === u && x.medio_pago !== "tarjeta").reduce((a, x) => a + (x.medio_pago === "beneficio_iva" ? Number(x.beneficio || 0) : ars(x)), 0);
     return { u, rec, ren, saldo: Math.round((rec - ren) * 100) / 100 };
   }).sort((a, b) => Math.abs(b.saldo) - Math.abs(a.saldo));
   const pEmp = (u) => perfiles.find((p) => p.id === u)?.empresa_id;
   const puedeCargar = (u) => esAdmin() || (u !== yo.id && ((yo.rol === "gerente" && (yo.empresas_ver || []).includes(pEmp(u))) || (yo.rol === "jefe" && esDeMiEquipo(u))));
   const saldoTxt = (s) => s > 0 ? `<span class="b-observado badge">Debe rendir o devolver ${esc(fmt(s))}</span>` : s < 0 ? `<span class="b-pendiente badge">A reintegrarle ${esc(fmt(-s))}</span>` : '<span class="b-aprobado badge">En cero</span>';
+  /* Mitad del IVA (supermercado y combustible a nombre de la empresa): lo subido en un mes se paga el 25 del mes siguiente */
+  const benG = {}; gs.filter((x) => x.medio_pago === "beneficio_iva").forEach((x) => { const mes = String(x.creado).slice(0, 7); ((benG[mes] ||= {})[x.usuario_id] ||= { n: 0, t: 0 }); benG[mes][x.usuario_id].n++; benG[mes][x.usuario_id].t += Number(x.beneficio || 0); });
+  const pago25 = (mes) => { const [a, m] = mes.split("-").map(Number); return new Date(a, m, 25).toLocaleDateString("es-AR", { day: "numeric", month: "long", year: "numeric" }); };
+  const benHtml = Object.keys(benG).sort().reverse().slice(0, 6).map((mes) => `<h3 style="margin:12px 0 4px">Subido en ${esc(new Date(mes + "-15").toLocaleDateString("es-AR", { month: "long", year: "numeric" }))} · se paga el ${esc(pago25(mes))}</h3><table><tbody>${Object.entries(benG[mes]).map(([u, v]) => `<tr><td>${esc(nomPer(u))}</td><td class="num">${v.n} factura${v.n > 1 ? "s" : ""}</td><td class="num"><b>${esc(fmt(Math.round(v.t * 100) / 100))}</b></td></tr>`).join("")}</tbody></table>`).join("");
   const vt = viajes.map((x) => { const l = gs.filter((y) => y.viaje_id === x.id); const f = l.map((y) => y.fecha).sort(); return { ...x, l, total: l.reduce((a, y) => a + cv(y), 0), ini: f[0], fin: f[f.length - 1] }; });
   T.innerHTML = `<div class="card" style="margin-bottom:16px"><h2 style="font-size:20px">Cuenta de cada empleado</h2>
     <p class="mut">Recibido = anticipos y reintegros que le diste, menos lo que devolvió. Rendido = gastos pagados con plata propia o con anticipo (no cuenta la tarjeta corporativa ni lo rechazado).</p>
@@ -671,6 +675,7 @@ async function vistaCuentas() {
     ${filas.map((f) => `<tr data-u="${esc(f.u)}"><td>${esc(nomPer(f.u))}<div class="mut">${esc(nomEmp(pEmp(f.u)))}</div></td><td class="num">${esc(fmt(f.rec))}</td><td class="num">${esc(fmt(f.ren))}</td><td>${saldoTxt(f.saldo)}</td><td class="wide">${puedeCargar(f.u) ? '<button class="btn sm" data-reg="1" type="button">Registrar plata</button>' : ""}</td></tr>`).join("")}
     </tbody></table></div>` : '<p class="mut">Todavía no hay datos.</p>'}
     <details style="margin-top:12px"><summary>Últimos movimientos (${movs.length})</summary>${movs.length ? `<table><thead><tr><th>Fecha</th><th>Empleado</th><th>Tipo</th><th class="num">Monto</th><th>Motivo</th></tr></thead><tbody>${movs.slice(0, 50).map((x) => `<tr><td>${esc(fechaLinda(x.fecha))}</td><td>${esc(nomPer(x.usuario_id))}</td><td>${esc(TIPOS_MOV[x.tipo])}</td><td class="num">${esc(fmt(x.monto))}</td><td>${esc(x.motivo || "")}</td></tr>`).join("")}</tbody></table>` : '<p class="mut">Sin movimientos.</p>'}</details></div>
+   ${benHtml ? `<div class="card" style="margin-bottom:16px"><h2 style="font-size:20px">💰 Mitad del IVA para empleados</h2><p class="mut">Compras de supermercado y combustible con factura A a nombre de la empresa. No se reintegra la compra: se le paga al empleado la mitad del IVA. Ya está sumado en su saldo; pagalo con "Registrar plata" → Reintegro.</p>${benHtml}</div>` : ""}
    <div class="card"><h2 style="font-size:20px">✈️ Viajes</h2><p class="mut">Los empleados agrupan sus gastos en un viaje al cargarlos.</p>
     ${vt.length ? `<div class="scroll"><table><thead><tr><th>Viaje</th><th>Empleado</th><th>Fechas</th><th class="num">Gastos</th><th class="num">Total</th><th></th></tr></thead><tbody>${vt.map((x) => `<tr><td>${esc(x.nombre)}</td><td>${esc(nomPer(x.usuario_id))}</td><td>${x.ini ? esc(fechaLinda(x.ini)) + (x.fin !== x.ini ? " al " + esc(fechaLinda(x.fin)) : "") : "—"}</td><td class="num">${x.l.length}</td><td class="num"><b>${esc(fmtM(x.total))}</b></td><td><button class="btn sm" data-vj="${x.id}" type="button">Ver</button></td></tr><tr class="hide" id="vj${x.id}"><td colspan="6">${x.l.map((y) => `${esc(fechaLinda(y.fecha))} · ${esc(y.comercio || "")} · ${esc(y.categoria)} · <b>${esc(fmt(y.monto, y.moneda))}</b> ${badge(y.estado)}`).join("<br>") || "Sin gastos"}</td></tr>`).join("")}</tbody></table></div>` : '<p class="mut">Todavía no hay viajes.</p>'}</div>`;
   T.onclick = async (e) => {

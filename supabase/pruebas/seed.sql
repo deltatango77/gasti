@@ -25,3 +25,4 @@ insert into storage.objects (bucket_id,name) values ('tickets','00000000-0000-00
 insert into facturas_prov (id,proveedor_id,empresa_id,monto,numero) values ('30000000-0000-0000-0000-000000000003',2,2,9999,'F-DOS');
 insert into arca_config (id,cuit,clave_privada) values (1,'20123','-----SECRET KEY-----');
 select id,email,rol,activo from perfiles order by email;
+insert into docs_proveedor (proveedor_id,nombre,path,estado,vence) values (1,'Constancia de inscripción ARCA','00000000-0000-0000-0000-0000000000f1/constancia-seed.jpg','aprobado',current_date+60);

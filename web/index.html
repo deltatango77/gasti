@@ -129,11 +129,13 @@ let misGastos = [];
 const misEmp = () => perfil.rol === "admin" ? empresas : empresas.filter((e) => e.id === perfil.empresa_id || (perfil.empresas_ver || []).includes(e.id));
 /* Cuenta corriente: anticipos y reintegros recibidos menos lo gastado con plata propia o anticipo */
 async function mostrarSaldo() {
-  const [m, g] = await Promise.all([sb.from("movimientos").select("tipo,monto").eq("usuario_id", ses.user.id), sb.from("gastos").select("monto_ars,medio_pago,estado").eq("usuario_id", ses.user.id).neq("estado", "rechazado").neq("medio_pago", "tarjeta")]);
-  if (m.error || !(m.data || []).length || !$("saldo")) return;
-  const recibido = m.data.reduce((a, x) => a + (x.tipo === "devolucion" ? -1 : 1) * Number(x.monto), 0);
-  const gastado = (g.data || []).reduce((a, x) => a + Number(x.monto_ars || 0), 0), saldo = Math.round((recibido - gastado) * 100) / 100;
-  $("saldo").innerHTML = `<div class="card saldo"><span>${saldo > 0 ? "Anticipo sin rendir (tenés que rendir o devolver)" : saldo < 0 ? "La empresa te tiene que reintegrar" : "Tu cuenta está en cero"}</span><b>${esc(fmt(Math.abs(saldo)))}</b><small class="mut">Recibiste ${esc(fmt(recibido))} · Rendiste ${esc(fmt(gastado))}</small></div>`;
+  const [m, g] = await Promise.all([sb.from("movimientos").select("tipo,monto").eq("usuario_id", ses.user.id), sb.from("gastos").select("monto_ars,medio_pago,estado,beneficio,creado").eq("usuario_id", ses.user.id).neq("estado", "rechazado").neq("medio_pago", "tarjeta")]);
+  const bens = (g.data || []).filter((x) => x.medio_pago === "beneficio_iva");
+  if (m.error || (!(m.data || []).length && !bens.length) || !$("saldo")) return;
+  const recibido = (m.data || []).reduce((a, x) => a + (x.tipo === "devolucion" ? -1 : 1) * Number(x.monto), 0);
+  const gastado = (g.data || []).reduce((a, x) => a + Number(x.medio_pago === "beneficio_iva" ? x.beneficio || 0 : x.monto_ars || 0), 0), saldo = Math.round((recibido - gastado) * 100) / 100;
+  const mesAct = hoy().slice(0, 7), benMes = bens.filter((x) => String(x.creado).slice(0, 7) === mesAct).reduce((a, x) => a + Number(x.beneficio || 0), 0);
+  $("saldo").innerHTML = `<div class="card saldo"><span>${saldo > 0 ? "Anticipo sin rendir (tenés que rendir o devolver)" : saldo < 0 ? "La empresa te tiene que reintegrar" : "Tu cuenta está en cero"}</span><b>${esc(fmt(Math.abs(saldo)))}</b><small class="mut">Recibiste ${esc(fmt(recibido))} · Rendiste ${esc(fmt(gastado))}</small>${benMes ? `<small class="mut">💰 Mitad del IVA de este mes: <b>${esc(fmt(benMes))}</b> · se paga el ${esc(diaPagoBenef())}</small>` : ""}</div>`;
 }
 /* Corregir un gasto que administración observó o rechazó */
 async function corregir(id) {
@@ -387,6 +389,19 @@ function formulario(d, aviso = "", url = "") {
   if (editando) { $("fCam").onclick = () => $("cam").click(); $("fGal").onclick = () => $("gal").click(); }
   $("fOk").onclick = guardar;
   activarViaje("fViaje");
+  const benef = () => {
+    const ok = CAT_BENEF.includes($("fCat").value) && esFacturaA($("fTipo").value) && numero($("fIva").value) > 0;
+    if (ok && !d.medio_pago && !benef.tocado) $("fPago").value = "beneficio_iva";
+    let b = $("fBen"); if (!b) { b = document.createElement("p"); b.id = "fBen"; b.className = "aviso info"; $("fPago").closest(".grid2").after(b); }
+    if ($("fPago").value !== "beneficio_iva") { b.classList.add("hide"); return; }
+    b.classList.remove("hide");
+    const c = $("fMon").value === "ARS" ? 1 : numero($("fCot").value);
+    b.innerHTML = ok ? `💰 Es una compra tuya con factura a nombre de la empresa: no se te reintegra la compra, pero te devolvemos la <b>mitad del IVA: ${esc(fmt(Math.round(numero($("fIva").value) * (c || 0) / 2 * 100) / 100))}</b>. Se paga el ${esc(diaPagoBenef())}.`
+      : "Para devolverte la mitad del IVA tiene que ser <b>Factura A</b> a nombre de la empresa, de <b>supermercado o combustible</b>, con el IVA cargado.";
+  };
+  $("fPago").addEventListener("change", () => { benef.tocado = true; benef(); });
+  ["fCat", "fTipo", "fIva", "fCot", "fMon"].forEach((i) => $(i).addEventListener(i === "fCat" || i === "fMon" ? "change" : "input", benef));
+  benef();
   const recalc = () => { const m = numero($("fMonto").value), c = numero($("fCot").value); $("enArs").textContent = m && c ? fmt(Math.round(m * c * 100) / 100) : "—"; };
   const buscar = async () => {
     const mon = $("fMon").value; $("cotBox").classList.toggle("hide", mon === "ARS"); $("cotMon").textContent = mon; if (mon === "ARS") return;
@@ -399,7 +414,11 @@ function formulario(d, aviso = "", url = "") {
   $("fMonto").addEventListener("input", recalc); $("fCot").oninput = recalc;
   if ($("fMon").value !== "ARS") { $("cotBox").classList.remove("hide"); $("cotMon").textContent = $("fMon").value; if (!numero($("fCot").value)) buscar(); else recalc(); }
 }
-const MEDIOS = { propio: "Con mi plata (me lo reintegran)", anticipo: "Con un anticipo que me dieron", tarjeta: "Con la tarjeta corporativa" };
+const MEDIOS = { propio: "Con mi plata (me lo reintegran)", anticipo: "Con un anticipo que me dieron", tarjeta: "Con la tarjeta corporativa", beneficio_iva: "Compra mía: me devuelven la mitad del IVA" };
+/* Supermercado y combustible con factura A a nombre de la empresa: compra personal, se devuelve la mitad del IVA el 25 del mes siguiente */
+const CAT_BENEF = ["Supermercado", "Combustible"];
+const esFacturaA = (t) => /factura a$/i.test(String(t || "").trim());
+function diaPagoBenef(f) { const d = f ? new Date(f) : new Date(); const n = new Date(d.getFullYear(), d.getMonth() + 1, 25); return n.toLocaleDateString("es-AR", { day: "numeric", month: "long" }); }
 async function cargarViajes() { const { data } = await sb.from("viajes").select("*").eq("usuario_id", ses.user.id).order("creado", { ascending: false }); viajes = data || []; }
 const opViajes = (sel) => '<option value="">Ninguno</option>' + viajes.map((v) => `<option value="${v.id}"${Number(sel) === v.id ? " selected" : ""}>${esc(v.nombre)}</option>`).join("") + '<option value="nuevo">➕ Nuevo viaje…</option>';
 function activarViaje(id) {
@@ -436,6 +455,10 @@ async function guardar() {
   if (!topeOk) {
     const msg = await revisarTope($("fCat").value, $("fFecha").value || hoy(), cot ? monto * cot : monto);
     if (msg) { topeOk = true; $("fOk").disabled = false; $("fOk").textContent = "Guardar igual"; return ($("fErr").innerHTML = msg); }
+  }
+  if ($("fPago").value === "beneficio_iva" && !(CAT_BENEF.includes($("fCat").value) && esFacturaA($("fTipo").value) && numero($("fIva").value) > 0)) {
+    $("fOk").disabled = false; $("fOk").textContent = editando ? "Reenviar a administración" : "Guardar gasto";
+    return ($("fErr").textContent = "La mitad del IVA se devuelve solo con Factura A de supermercado o combustible, con el IVA cargado.");
   }
   let foto_path = null;
   if (foto) {
