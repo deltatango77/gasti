@@ -27,15 +27,16 @@ window.portalProveedor = async function ({ main, perfil, empresas, ses, comparti
 
   /* Constancia de inscripción de ARCA: sin una vigente no se puede subir una factura */
   const CONST = "Constancia de inscripción del proveedor";
-  let constVence = null, constCond = "";
+  let constVence = null, constCond = "", constPend = false;
   const soloDig = (x) => String(x || "").replace(/\D/g, "");
   async function cargarConstancia() {
     const [v, d] = await Promise.all([sb.rpc("constancia_vigente", { p: perfil.proveedor_id }), sb.from("docs_proveedor").select("datos,vence,estado").eq("proveedor_id", perfil.proveedor_id).eq("nombre", CONST).neq("estado", "rechazado").order("id", { ascending: false }).limit(1)]);
-    constVence = v.error ? "sin-instalar" : v.data || null; constCond = d.data?.[0]?.datos?.condicion_iva || "";
+    constVence = v.error ? "sin-instalar" : v.data || null; constCond = d.data?.[0]?.datos?.condicion_iva || ""; constPend = d.data?.[0]?.estado === "pendiente";
   }
   const diasA = (f) => Math.round((new Date(f + "T12:00:00") - new Date(hoy() + "T12:00:00")) / 864e5);
   function htmlConstancia() {
     if (constVence === "sin-instalar") return "";
+    if (!constVence && constPend) return `<div class="aviso">⏳ Tu constancia de ARCA está <b>en revisión</b>. Cuando la empresa la apruebe vas a poder subir facturas (te llega un aviso).</div>`;
     if (!constVence) return `<div class="aviso">📄 Para subir facturas necesitás tu <b>constancia de inscripción de ARCA</b> vigente. <button class="btn sm pri" data-const type="button">Subir constancia</button></div>`;
     const d = diasA(constVence);
     return d <= 7 ? `<div class="aviso">📄 Tu constancia de ARCA vence ${d <= 0 ? "hoy" : "el " + esc(fechaLinda(constVence))}. Subí una nueva para seguir facturando. <button class="btn sm pri" data-const type="button">Subir constancia nueva</button></div>`
@@ -73,9 +74,9 @@ window.portalProveedor = async function ({ main, perfil, empresas, ses, comparti
     const datos = { cuit: d.cuit, razon_social: d.razon_social, condicion_iva: d.condicion_iva, fecha_emision: d.fecha_emision };
     const { data: ins, error } = await sb.from("docs_proveedor").insert({ proveedor_id: perfil.proveedor_id, nombre: CONST, path, archivo: file.name, vence, datos }).select("vence").single();
     if (error) { sb.storage.from("tickets").remove([path]); return pedirConstancia(pendiente, "❌ " + esc(error.message)); }
-    constVence = ins?.vence || vence; constCond = d.condicion_iva || "";
-    toast(`✅ Constancia OK (${d.condicion_iva || "inscripto"}). Vale hasta el ${fechaLinda(constVence)}.`, 5000);
-    if (pendiente) nueva(pendiente); else inicio();
+    await cargarConstancia(); if (!constVence) constPend = true; constCond = constCond || d.condicion_iva || "";
+    toast(constVence ? `✅ Constancia OK. Vale hasta el ${fechaLinda(constVence)}.` : "✅ Constancia enviada. La empresa la revisa y te avisamos cuando puedas subir facturas.", 6000);
+    if (pendiente && constVence) nueva(pendiente); else inicio();
   }
   /* La letra de la factura tiene que coincidir con la condición de IVA de la constancia */
   function letraMal(tipo) {
@@ -173,6 +174,7 @@ window.portalProveedor = async function ({ main, perfil, empresas, ses, comparti
   async function nueva(file) {
     if (!file) return;
     await cargarConstancia();
+    if (!constVence && constPend) { toast("⏳ Tu constancia está en revisión. Cuando la empresa la apruebe vas a poder subir facturas.", 6000); return inicio(); }
     if (!constVence) return pedirConstancia(file);
     main.innerHTML = '<div class="leyendo"><span class="spin"></span>Preparando la factura…</div>';
     try { foto = await aJpeg(/pdf$/i.test(file.type) || /\.pdf$/i.test(file.name) ? await pdfPagina(file) : await cargarImg(file)); } catch { toast("No pude abrir ese archivo."); return inicio(); }

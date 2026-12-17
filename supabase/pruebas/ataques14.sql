@@ -31,7 +31,7 @@ do $$ declare v date; begin update docs_proveedor set vence = current_date + 300
   select max(vence) into v from docs_proveedor where proveedor_id = 2;
   perform pg_temp.r('El proveedor no cambia la vigencia después', v <= current_date + 90); end $$;
 do $$ begin insert into facturas_prov (proveedor_id,empresa_id,monto,numero) values (2,2,500,'CON-CONST');
-  perform pg_temp.r('Con constancia vigente, sí sube la factura', true); exception when others then perform pg_temp.r('Con constancia vigente, sí sube la factura: ' || sqlerrm, false); end $$;
+  perform pg_temp.r('Con la constancia sin aprobar todavía no sube la factura (seguridad-4)', false); exception when others then perform pg_temp.r('Con la constancia sin aprobar todavía no sube la factura (seguridad-4)', true); end $$;
 do $$ begin perform pg_temp.r('El proveedor no averigua la constancia de otro', constancia_vigente(1) is null); end $$;
 do $$ begin insert into docs_proveedor (proveedor_id,nombre,path) values (2,'Constancia de inscripción ARCA','00000000-0000-0000-0000-0000000000f2/constancia-a.jpg');
   perform pg_temp.r('El proveedor no hace pasar la suya por la que baja la empresa', false); exception when others then perform pg_temp.r('El proveedor no hace pasar la suya por la que baja la empresa', true); end $$;

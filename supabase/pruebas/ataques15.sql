@@ -13,11 +13,33 @@ do $$ begin insert into docs_proveedor(proveedor_id,doc_id,nombre,path,vence) va
 do $$ begin perform pg_temp.r('Proveedor no se fabrica una "constancia de ARCA" que vence en 2099', constancia_vigente(1) is null or constancia_vigente(1) <= current_date + 90); end $$;
 rollback;
 begin; set local role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-0000000000f1',true);
-do $$ begin insert into docs_proveedor(proveedor_id,nombre,path,vence) values(1,'Constancia de inscripción del proveedor','00000000-0000-0000-0000-0000000000f1/c1.pdf','2099-01-01');
-  perform pg_temp.r('Constancia del proveedor dura como mucho 90 días', constancia_vigente(1) <= current_date + 90); end $$;
-do $$ begin insert into facturas_prov(proveedor_id,empresa_id,monto,numero) values(1,1,10,'P15-1'); perform pg_temp.r('Con constancia vigente sí sube la factura', true); exception when others then perform pg_temp.r('Con constancia vigente sí sube la factura: '||sqlerrm, false); end $$;
+do $$ begin insert into docs_proveedor(id,proveedor_id,nombre,path,vence,estado) overriding system value values(1500,1,'Constancia de inscripción del proveedor','00000000-0000-0000-0000-0000000000f1/c1.pdf','2099-01-01','aprobado');
+  perform pg_temp.r('La constancia que sube el proveedor queda pendiente (no se autoaprueba)', (select estado from docs_proveedor where id=1500)='pendiente' and constancia_vigente(1) is null); end $$;
+do $$ begin insert into facturas_prov(proveedor_id,empresa_id,monto,numero) values(1,1,10,'P15-1'); perform pg_temp.r('Con la constancia pendiente todavía no sube facturas', false); exception when others then perform pg_temp.r('Con la constancia pendiente todavía no sube facturas', true); end $$;
+do $$ declare n int; begin update docs_proveedor set estado='aprobado', vence='2099-01-01' where id=1500; get diagnostics n=row_count; perform pg_temp.r('Proveedor no aprueba su propia constancia', n=0); end $$;
 do $$ begin perform pg_temp.r('Proveedor no consulta la constancia de otro proveedor', constancia_vigente(2) is null); end $$;
+commit;
+begin; set local role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-0000000000e1',true);
+do $$ declare n int; begin update docs_proveedor set estado='aprobado' where id=1500; get diagnostics n=row_count; perform pg_temp.r('Un empleado no aprueba constancias', n=0); end $$;
+rollback;
+begin; set local role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-0000000000c1',true);
+do $$ declare n int; begin update docs_proveedor set estado='aprobado' where id=1500; get diagnostics n=row_count; perform pg_temp.r('La contadora no aprueba constancias', n=0); end $$;
+rollback;
+begin; set local role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-0000000000d1',true);
+do $$ declare n int; begin update docs_proveedor set path='00000000-0000-0000-0000-0000000000e2/secret2.jpg', proveedor_id=2 where id=1500; perform pg_temp.r('Compras no cambia el archivo ni el proveedor de la constancia', (select proveedor_id=1 and path like '%f1/c1.pdf' from docs_proveedor where id=1500)); end $$;
+do $$ begin update docs_proveedor set estado='aprobado', vence=current_date+5000 where id=1500;
+  perform pg_temp.r('Compras aprueba y fija el vencimiento (como mucho un año)', (select estado='aprobado' and vence=current_date+365 and revisado_por='00000000-0000-0000-0000-0000000000d1' from docs_proveedor where id=1500)); end $$;
+do $$ declare n int; begin update docs_proveedor set estado='aprobado' where proveedor_id=1 and nombre<>'Constancia de inscripción del proveedor'; get diagnostics n=row_count; perform pg_temp.r('Compras no aprueba otros documentos (eso sigue siendo del admin)', n=0); end $$;
+commit;
+begin; set local role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-0000000000f1',true);
+do $$ begin insert into facturas_prov(proveedor_id,empresa_id,monto,numero) values(1,1,10,'P15-1'); perform pg_temp.r('Con la constancia aprobada sí sube la factura', true); exception when others then perform pg_temp.r('Con la constancia aprobada sí sube la factura: '||sqlerrm, false); end $$;
 do $$ declare n int; begin update docs_proveedor set vence='2099-01-01' where proveedor_id=1; get diagnostics n=row_count; perform pg_temp.r('Proveedor no estira el vencimiento', n=0); end $$;
+rollback;
+begin; set local role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-0000000000d1',true);
+do $$ begin update docs_proveedor set estado='rechazado', motivo='no se lee' where id=1500; end $$;
+commit;
+begin; set local role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-0000000000f1',true);
+do $$ begin perform pg_temp.r('Constancia rechazada: deja de valer', constancia_vigente(1) is null); end $$;
 rollback;
 
 -- 2) EMPLEADO: mitad del IVA

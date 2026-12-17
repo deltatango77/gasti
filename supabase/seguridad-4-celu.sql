@@ -1,17 +1,53 @@
 create or replace function public.constancia_reglas() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
-  if auth.uid() is null or public.es_admin() then return new; end if;
+  if auth.uid() is null then return new; end if;
   if public.mi_proveedor() is not null and lower(coalesce(new.nombre, '')) like '%constancia%arca%' then
     raise exception 'La constancia de ARCA la carga la empresa. Subí la tuya como "Constancia de inscripción del proveedor".';
   end if;
-  if tg_op = 'UPDATE' then new.vence := old.vence; return new; end if;
   if new.nombre is distinct from 'Constancia de inscripción del proveedor' then return new; end if;
+  if tg_op = 'UPDATE' then
+    if public.mi_proveedor() is not null then new.vence := old.vence; return new; end if;
+    if new.estado = 'aprobado' then
+      new.vence := coalesce(new.vence, old.vence, current_date + 30);
+      if new.vence < current_date then raise exception 'Esa constancia ya está vencida: pedile una nueva al proveedor.'; end if;
+      if new.vence > current_date + 365 then new.vence := current_date + 365; end if;
+    end if;
+    return new;
+  end if;
   if new.vence is not null and new.vence < current_date then raise exception 'Esa constancia ya está vencida. Descargá una nueva de ARCA.'; end if;
   new.vence := least(coalesce(new.vence, current_date + 30), current_date + 90);
   return new;
 end $$;
 revoke execute on function public.constancia_reglas() from public, anon, authenticated;
+create or replace function public.constancia_vigente(p bigint) returns date
+language sql stable security definer set search_path = public as $$
+  select max(coalesce(vence, creado::date + 30)) from public.docs_proveedor
+  where proveedor_id = p and coalesce(vence, creado::date + 30) >= current_date
+    and ((nombre = 'Constancia de inscripción del proveedor' and estado = 'aprobado')
+      or (nombre = 'Constancia de inscripción ARCA' and estado <> 'rechazado'))
+    and (p = public.mi_proveedor() or public.es_revisor() or public.tiene_rol(array['compras']))
+$$;
+revoke execute on function public.constancia_vigente(bigint) from public, anon;
+grant execute on function public.constancia_vigente(bigint) to authenticated;
+drop policy if exists docs_prov_revisar_constancia on public.docs_proveedor;
+create policy docs_prov_revisar_constancia on public.docs_proveedor for update to authenticated
+  using (nombre = 'Constancia de inscripción del proveedor' and public.tiene_rol(array['admin','gerente','compras']))
+  with check (nombre = 'Constancia de inscripción del proveedor' and public.tiene_rol(array['admin','gerente','compras']));
+create or replace function public.constancia_aviso() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if new.nombre = 'Constancia de inscripción del proveedor' and new.estado = 'pendiente' then
+    insert into public.avisos (usuario_id, texto)
+    select id, '📄 ' || coalesce((select nombre from public.proveedores where id = new.proveedor_id), 'Un proveedor') ||
+      ' subió su constancia de ARCA. Revisala y aprobala en Proveedores para que pueda facturar.'
+    from public.perfiles where activo and rol in ('gerente','compras');
+  end if;
+  return null;
+end $$;
+revoke execute on function public.constancia_aviso() from public, anon, authenticated;
+drop trigger if exists constancia_aviso on public.docs_proveedor;
+create trigger constancia_aviso after insert on public.docs_proveedor for each row execute function public.constancia_aviso();
 create or replace function public.nro_factura_clave(nro text) returns text
 language sql immutable set search_path = public as $$
   with p as (select array(select x from regexp_split_to_table(coalesce(nro, ''), '[^0-9]+') x where x <> '') a)
