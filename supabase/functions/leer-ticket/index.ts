@@ -18,14 +18,15 @@ const CATEGORIAS = ["Comida", "Supermercado", "Transporte", "Alojamiento", "Comb
 const esquema = {
   type: "object",
   additionalProperties: false,
-  required: ["es_comprobante", "clase", "fecha", "comercio", "cuit", "tipo_comprobante", "nro_comprobante", "iva", "categoria", "monto", "moneda", "empresa", "nota", "legible", "observaciones"],
+  required: ["es_comprobante", "oficial", "clase", "fecha", "comercio", "cuit", "tipo_comprobante", "nro_comprobante", "iva", "categoria", "monto", "moneda", "empresa", "nota", "legible", "observaciones"],
   properties: {
-    es_comprobante: { type: "boolean", description: "true si la imagen es un ticket, factura o comprobante de pago" },
-    clase: { type: "string", enum: ["gasto", "factura_proveedor", "remito", "cobro", "otro"], description: "gasto: consumo de una persona para rendir (comida, café, taxi, Uber, combustible, peaje, estacionamiento, hotel, pasaje, insumos chicos pagados por el empleado); también una compra de SUPERMERCADO o COMBUSTIBLE pagada en el comercio, aunque sea Factura A a nombre de la empresa). factura_proveedor: factura de un proveedor a la empresa por mercadería, materiales en cantidad, servicios o alquileres, a pagar en cuenta corriente (suele ser Factura A a nombre de la empresa, con vencimiento o CBU). remito: remito o nota de entrega de mercadería (dice REMITO, letra R o código 91, o 'no válido como factura'; es remito aunque tenga precios). cobro: cheque, e-cheq, comprobante de transferencia o depósito bancario, o recibo de un pago recibido (no es factura ni ticket de consumo). otro: no es un comprobante." },
+    es_comprobante: { type: "boolean", description: "true si la imagen es un ticket, factura o comprobante de pago, INCLUIDOS los no oficiales: recibo común o recibo X, carta de pago, vale, nota firmada de que se pagó o se cobró" },
+    oficial: { type: "boolean", description: "true si es un comprobante fiscal válido (factura o ticket con CAE/CAI, controlador fiscal o tique electrónico). false si es un recibo no oficial, recibo X, carta de pago, vale o papel firmado sin datos fiscales" },
+    clase: { type: "string", enum: ["gasto", "factura_proveedor", "remito", "cobro", "pago_hecho", "otro"], description: "pago_hecho: recibo o carta de pago firmada por un proveedor o una persona que dice que RECIBIÓ plata de una empresa del grupo (la empresa pagó una deuda, un servicio, un alquiler, un honorario), oficial o no. gasto: consumo de una persona para rendir (comida, café, taxi, Uber, combustible, peaje, estacionamiento, hotel, pasaje, insumos chicos pagados por el empleado); también una compra de SUPERMERCADO o COMBUSTIBLE pagada en el comercio, aunque sea Factura A a nombre de la empresa). factura_proveedor: factura de un proveedor a la empresa por mercadería, materiales en cantidad, servicios o alquileres, a pagar en cuenta corriente (suele ser Factura A a nombre de la empresa, con vencimiento o CBU). remito: remito o nota de entrega de mercadería (dice REMITO, letra R o código 91, o 'no válido como factura'; es remito aunque tenga precios). cobro: cheque, e-cheq, comprobante de transferencia o depósito bancario, o recibo de un pago recibido (no es factura ni ticket de consumo). otro: no es un comprobante." },
     fecha: { type: "string", description: "Fecha del comprobante en formato AAAA-MM-DD, o vacío si no se lee" },
     comercio: { type: "string", description: "Nombre del comercio o razón social" },
     cuit: { type: "string", description: "CUIT del emisor si aparece, o vacío" },
-    tipo_comprobante: { type: "string", description: "Uno de: Factura A, Factura B, Factura C, Ticket, Ticket factura A, Ticket factura B, Recibo, o vacío" },
+    tipo_comprobante: { type: "string", description: "Uno de: Factura A, Factura B, Factura C, Ticket, Ticket factura A, Ticket factura B, Recibo, Recibo no oficial, Carta de pago, o vacío. Recibo no oficial = recibo común o recibo X sin CAE" },
     nro_comprobante: { type: "string", description: "Punto de venta y número, formato 0001-00012345, o vacío" },
     iva: { type: "number", description: "Monto total de IVA discriminado (sumando todas las alícuotas). 0 si no está discriminado (Factura B/C o ticket común)" },
     categoria: { type: "string", enum: CATEGORIAS },
@@ -87,7 +88,7 @@ Deno.serve(async (req) => {
           `Leé este comprobante argentino de un gasto de un empleado (hoy es ${hoy}). ` +
           `Extraé los datos pedidos. El monto es el TOTAL final. Si la fecha tiene formato DD/MM/AA, convertila a AAAA-MM-DD. ` +
           `Datos fiscales: el CUIT es el del EMISOR (11 dígitos, formato 30-12345678-9), no el del cliente. La letra (A, B o C) suele estar en un recuadro arriba al centro. ` +
-          `El IVA solo se informa si está discriminado en el comprobante. ${listaEmp}` +
+          `El IVA solo se informa si está discriminado en el comprobante. Los papeles NO oficiales (recibo común, recibo X, carta de pago, vale firmado) también son comprobantes: leelos igual (quién firma, a quién, monto, fecha, concepto), con oficial = false, IVA 0 y el que firma como comercio. ${listaEmp}` +
           `Si la factura está a nombre de una de esas empresas, ponela en empresa; si no, vacío. Nota vacía. ` +
           `Categorías: ${CATEGORIAS.join(", ")}. Si no estás seguro de un dato, dejalo vacío y avisalo en observaciones.` },
       ];

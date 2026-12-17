@@ -186,6 +186,7 @@ async function nuevaFoto(f, esGasto = false) {
     const nuestra = (() => { const c = soloDig(data.datos.cuit); return (c && empresas.find((e) => soloDig(e.cuit) === c)) || empresaPorNombre(data.datos.comercio, empresas); })();
     if (!editando && nuestra && !esGasto) return puedeArea(perfil, nuestra.id, "ventas") ? ventaEnApp(foto, nuestra) : esVentaNuestra(nuestra, datos, foto);
     if (!esGasto && !editando && data.datos.clase === "remito") return remitoEnApp(foto);
+    if (!esGasto && !editando && (data.datos.oficial === false || (data.datos.es_comprobante && !soloDig(data.datos.cuit) && /recibo|carta|vale/i.test(String(data.datos.tipo_comprobante || ""))))) return noOficialEnApp(foto, datos, url);
     if (!esGasto && !editando && data.datos.clase === "cobro") return cobroEnApp(foto);
     if (!esGasto && !editando && data.datos.clase === "factura_proveedor" && esErp()) return compraEnApp(foto);
     if (!esGasto && !editando && data.datos.clase === "factura_proveedor" && !(await esGastoIgual(data.datos.clase, datos, foto))) return;
@@ -234,6 +235,61 @@ async function compraEnApp(img) {
   const a = await crearCompraAuto(x, emp, img, perfil);
   if (!a.ok) { toast(a.motivo + " Completala en Proveedores.", 7000); return pasarArchivo(img, "factura.jpg", "proveedores.html"); }
   resultadoComp({ html: a.html, color: a.dup ? "#fff4e0" : "#e3f5ea", link: ["proveedores.html", "🏭 Ver en Proveedores"], borrar: a.dup ? null : ["compra", { id: a.id, pagado: 0 }] });
+}
+// Papel NO oficial (recibo común, recibo X, carta de pago, vale): no tiene CUIT ni CAE. Gasti lo lee, pero se carga A MANO: la persona elige qué es y confirma los datos
+function noOficialEnApp(img, d, url) {
+  const teso = misEmp().filter((e) => puedeArea(perfil, e.id, "tesoreria"));
+  const falta = [!soloDig(d.cuit) && "CUIT", "CAE", !d.nro_comprobante && "número fiscal"].filter(Boolean).join(", ");
+  main.innerHTML = `<img class="prev" src="${url}" alt="Comprobante">
+   <div class="aviso">📝 <b>Comprobante no oficial</b>${d.tipo_comprobante ? " (" + esc(d.tipo_comprobante) + ")" : ""}: no tiene ${esc(falta)}. Gasti lo leyó, pero lo cargás vos a mano. No da crédito de IVA.</div>
+   <div class="card" style="margin-top:10px"><p style="margin:0">Firma: <b>${esc(d.comercio || "no se lee")}</b> · ${d.fecha ? esc(fechaLinda(d.fecha)) : "sin fecha"} · <b>${d.monto ? esc(fmt(d.monto, d.moneda || "ARS")) : "sin monto"}</b>${d.nota ? "<br>" + esc(d.nota) : ""}</p></div>
+   <h2 style="margin-top:16px">¿Qué es?</h2>
+   <div class="hero" style="flex-direction:column;align-items:stretch">
+    <button class="btn pri" id="noGasto" type="button">🧾 Un gasto que pagué yo (para rendir)</button>
+    ${teso.length ? '<button class="btn" id="noPago" type="button">🏭 Un pago que hicimos a un proveedor o a una persona</button><button class="btn" id="noCobro" type="button">💰 Un cobro que recibimos</button>' : ""}
+    <button class="btn" id="noNo" type="button">Cancelar</button></div>`;
+  $("noNo").onclick = () => { foto = null; inicio(); };
+  $("noGasto").onclick = () => formulario({ ...d, iva: null, cuit: d.cuit || "", tipo_comprobante: d.tipo_comprobante || "Recibo no oficial" }, "Comprobante no oficial: revisá y completá los datos a mano. Va sin IVA y administración lo revisa.", url);
+  if (!teso.length) return;
+  $("noCobro").onclick = () => pasarArchivo(img, "cobro.jpg", "ventas.html?tab=cobranzas&cobro=1");
+  $("noPago").onclick = () => pagoNoOficial(img, d, url, teso);
+}
+async function pagoNoOficial(img, d, url, teso) {
+  main.innerHTML = '<div class="leyendo"><span class="spin"></span>Buscando facturas pendientes…</div>';
+  const ids = teso.map((e) => e.id);
+  const [p, f] = await Promise.all([sb.from("proveedores").select("id,nombre,cuit").order("nombre"), sb.from("facturas_prov").select("id,proveedor_id,empresa_id,tipo,numero,fecha,monto,pagado,moneda,estado").in("empresa_id", ids).in("estado", ["pendiente", "aprobada"]).order("fecha")]);
+  const provs = p.data || [], facs = (f.data || []).filter((x) => Number(x.monto) - Number(x.pagado || 0) > 0.005);
+  const n = normCom(d.comercio), c = soloDig(d.cuit);
+  const prov = provs.find((x) => c && soloDig(x.cuit) === c) || provs.find((x) => n && (normCom(x.nombre).includes(n) || n.includes(normCom(x.nombre))));
+  const saldo = (x) => Math.round((Number(x.monto) - Number(x.pagado || 0)) * 100) / 100;
+  const opFac = (pid) => { const l = facs.filter((x) => x.proveedor_id === pid); const igual = l.find((x) => Math.abs(saldo(x) - Number(d.monto || 0)) <= Math.max(1, saldo(x) * 0.01));
+    return l.length ? l.map((x) => `<option value="${x.id}"${x === (igual || l[0]) ? " selected" : ""}>${esc([x.tipo, x.numero].filter(Boolean).join(" ") || "Factura")} · ${esc(fechaLinda(x.fecha))} · ${esc(empresas.find((e) => e.id === x.empresa_id)?.nombre || "")} · saldo ${esc(fmt(saldo(x), x.moneda))}</option>`).join("") : '<option value="">No tiene facturas pendientes</option>'; };
+  main.innerHTML = `<img class="prev" src="${url}" alt="Comprobante"><div class="aviso">📝 Pago con comprobante no oficial: elegí a quién y qué factura cancela. Se carga a mano.</div>
+   <label for="npProv">Proveedor o persona</label><select id="npProv"><option value="">Elegí…</option>${provs.map((x) => `<option value="${x.id}"${x === prov ? " selected" : ""}>${esc(x.nombre)}</option>`).join("")}</select>
+   <label for="npFac">Factura que paga</label><select id="npFac">${prov ? opFac(prov.id) : '<option value="">Elegí el proveedor</option>'}</select>
+   <div class="grid2"><div><label for="npMonto">Monto pagado</label><input id="npMonto" inputmode="decimal" value="${d.monto ? esc(String(d.monto).replace(".", ",")) : ""}"></div><div><label for="npFecha">Fecha</label><input id="npFecha" type="date" value="${esc(/^\d{4}-\d{2}-\d{2}$/.test(d.fecha || "") ? d.fecha : hoy())}"></div></div>
+   <label for="npMed">Cómo se pagó</label><select id="npMed">${["Efectivo", "Transferencia", "Cheque", "E-cheq", "Otro"].map((m) => `<option>${m}</option>`).join("")}</select>
+   <p class="mut">Si no tiene factura cargada, guardalo como gasto o cargá primero la deuda en Proveedores.</p>
+   <div style="display:flex;gap:8px;margin-top:14px"><button class="btn pri" id="npOk" style="flex:1" type="button">Registrar el pago</button><button class="btn" id="npNo" type="button">Volver</button></div><p class="err" id="npErr"></p>`;
+  $("npProv").onchange = () => { $("npFac").innerHTML = $("npProv").value ? opFac(Number($("npProv").value)) : '<option value="">Elegí el proveedor</option>'; };
+  $("npNo").onclick = () => noOficialEnApp(img, d, url);
+  $("npOk").onclick = async () => {
+    const fac = facs.find((x) => x.id === $("npFac").value), monto = numero($("npMonto").value);
+    if (!fac) return ($("npErr").textContent = "Elegí la factura que se paga.");
+    if (!(monto > 0)) return ($("npErr").textContent = "Poné el monto pagado.");
+    if (monto > saldo(fac) + 0.01) return ($("npErr").textContent = "El monto es mayor que el saldo de esa factura (" + fmt(saldo(fac), fac.moneda) + ").");
+    $("npOk").disabled = true; $("npOk").textContent = "Guardando…";
+    const ref = "Comprobante no oficial" + (d.comercio ? " de " + d.comercio : "");
+    const { data: pg, error } = await sb.from("pagos_prov").insert({ factura_id: fac.id, empresa_id: fac.empresa_id, monto, fecha: $("npFecha").value || hoy(), medio: $("npMed").value, referencia: ref.slice(0, 120) }).select("id").single();
+    if (error) { $("npOk").disabled = false; $("npOk").textContent = "Registrar el pago"; return ($("npErr").textContent = "No se pudo registrar: " + error.message); }
+    let guardada = false;
+    try { const path = ses.user.id + "/carta-pago-" + crypto.randomUUID() + ".jpg"; const up = await sb.storage.from("tickets").upload(path, img, { contentType: "image/jpeg" });
+      if (!up.error) { const r = await sb.from("docs_proveedor").insert({ proveedor_id: fac.proveedor_id, nombre: "Carta de pago / recibo no oficial " + ($("npFecha").value || hoy()), path, archivo: "pago " + fmt(monto, fac.moneda) }); guardada = !r.error; if (r.error) sb.storage.from("tickets").remove([path]); } } catch (_) {}
+    foto = null;
+    resultadoComp({ html: `✅ Pago de <b>${esc(fmt(monto, fac.moneda))}</b> registrado en la factura ${esc(fac.numero || "")} (no oficial).${guardada ? " El papel quedó guardado en la ficha del proveedor." : " El papel no se pudo guardar en la ficha."}`, link: ["proveedores.html", "🏭 Ver en Proveedores"] });
+    if ($("rcBorrar")) $("rcBorrar").remove();
+    void pg;
+  };
 }
 // Cheque, e-cheq, transferencia o recibo de pago: va a Cobranzas con la foto ya leída
 function cobroEnApp(img) {
