@@ -203,32 +203,59 @@ async function pregunta(b: { pregunta?: string }, sb: any) {
   const q = String(b.pregunta || "").slice(0, 500).trim();
   if (!q) return json({ error: "Falta la pregunta" }, 400);
   const desde = new Date(Date.now() - 400 * 864e5).toISOString().slice(0, 10);
-  const [g, p, e, v, m] = await Promise.all([
-    sb.from("gastos").select("fecha,empresa_id,usuario_id,comercio,categoria,monto,moneda,monto_ars,estado,km,viaje_id,medio_pago").gte("fecha", desde).order("fecha").limit(6000),
-    sb.from("perfiles").select("id,nombre,cargo"),
-    sb.from("empresas").select("id,nombre"),
-    sb.from("viajes").select("id,nombre"),
-    sb.from("movimientos").select("usuario_id,tipo,fecha,monto"),
+  // Todo se lee con la sesión de la persona: cada uno ve solo lo que ya puede ver (RLS). Lo que no puede leer, no viene.
+  const leer = async (p: any) => { try { const r = await p; return r.error ? [] : r.data || []; } catch (_) { return []; } };
+  const [g, p, e, v, m, pr, st, fv, cl, fp, pv, oc, ct, mt, co, pp, rv] = await Promise.all([
+    leer(sb.from("gastos").select("fecha,empresa_id,usuario_id,comercio,categoria,monto,moneda,monto_ars,estado,km,viaje_id,medio_pago,beneficio").gte("fecha", desde).order("fecha").limit(5000)),
+    leer(sb.from("perfiles").select("id,nombre,cargo")),
+    leer(sb.from("empresas").select("id,nombre")),
+    leer(sb.from("viajes").select("id,nombre")),
+    leer(sb.from("movimientos").select("usuario_id,tipo,fecha,monto")),
+    leer(sb.from("productos").select("id,empresa_id,codigo,nombre,unidad,costo,precio,moneda,stock_min,activo").limit(3000)),
+    leer(sb.from("stock_actual").select("producto_id,cantidad").limit(3000)),
+    leer(sb.from("facturas_venta").select("id,fecha,vencimiento,empresa_id,cliente_id,tipo,punto_venta,numero,moneda,neto,iva,total,cobrado,estado").gte("fecha", desde).order("fecha").limit(3000)),
+    leer(sb.from("clientes").select("id,nombre").limit(3000)),
+    leer(sb.from("facturas_prov").select("fecha,vencimiento,empresa_id,proveedor_id,tipo,numero,moneda,monto,iva,pagado,estado").gte("fecha", desde).order("fecha").limit(3000)),
+    leer(sb.from("proveedores").select("id,nombre").limit(3000)),
+    leer(sb.from("ordenes_compra").select("numero,fecha,empresa_id,proveedor_id,estado,total,moneda,op_numero").gte("fecha", desde).order("fecha").limit(2000)),
+    leer(sb.from("cuentas_tes").select("id,empresa_id,nombre,tipo,moneda,saldo_inicial,activa")),
+    leer(sb.from("mov_tes").select("cuenta_id,fecha,tipo,monto").limit(20000)),
+    leer(sb.from("cobranzas").select("fecha,empresa_id,factura_id,monto,medio").gte("fecha", desde).order("fecha").limit(3000)),
+    leer(sb.from("pagos_prov").select("fecha,empresa_id,monto,medio").gte("fecha", desde).order("fecha").limit(3000)),
+    leer(sb.from("remitos_venta").select("numero,fecha,empresa_id,cliente_id,estado").gte("fecha", desde).order("fecha").limit(2000)),
   ]);
-  if (g.error) return json({ error: "No se pudieron leer los gastos" }, 500);
-  const per = Object.fromEntries((p.data || []).map((x: any) => [x.id, x.nombre]));
-  const emp = Object.fromEntries((e.data || []).map((x: any) => [x.id, x.nombre]));
-  const via = Object.fromEntries((v.data || []).map((x: any) => [x.id, x.nombre]));
-  const filas = (g.data || []).map((x: any) => [x.fecha, emp[x.empresa_id] || "", per[x.usuario_id] || "", (x.comercio || "").replace(/[;\n]/g, " "), x.categoria, x.monto, x.moneda, x.monto_ars ?? "", x.estado, x.medio_pago, x.km ?? "", via[x.viaje_id] || ""].join(";"));
-  const movs = (m.data || []).map((x: any) => [x.fecha, per[x.usuario_id] || "", x.tipo, x.monto].join(";"));
+  const mapa = (l: any[], k = "nombre") => Object.fromEntries(l.map((x: any) => [x.id, x[k]]));
+  const per = mapa(p), emp = mapa(e), via = mapa(v), cli = mapa(cl), prov = mapa(pv), cliFac = mapa(fv, "cliente_id");
+  const L = (x: unknown) => String(x ?? "").replace(/[;\n]/g, " ");
+  const tabla = (nombre: string, cols: string, filas: string[]) => filas.length ? `${nombre} (${cols}):\n${filas.join("\n")}\n\n` : "";
+  const stock = Object.fromEntries(st.map((x: any) => [x.producto_id, x.cantidad]));
+  const saldo: Record<string, number> = {};
+  for (const x of mt) saldo[x.cuenta_id] = (saldo[x.cuenta_id] || 0) + (x.tipo === "ingreso" ? 1 : -1) * Number(x.monto);
+  const datos =
+    tabla("GASTOS DE EMPLEADOS", "fecha;empresa;empleado;comercio;categoria;monto;moneda;monto_ars;estado;medio_pago;km;viaje;mitad_iva_al_empleado", g.map((x: any) => [x.fecha, emp[x.empresa_id], per[x.usuario_id], L(x.comercio), x.categoria, x.monto, x.moneda, x.monto_ars ?? "", x.estado, x.medio_pago, x.km ?? "", via[x.viaje_id], x.beneficio ?? ""].map(L).join(";"))) +
+    tabla("ANTICIPOS Y REINTEGROS A EMPLEADOS", "fecha;empleado;tipo;monto", m.map((x: any) => [x.fecha, per[x.usuario_id], x.tipo, x.monto].map(L).join(";"))) +
+    tabla("STOCK ACTUAL POR PRODUCTO", "empresa;codigo;producto;cantidad;unidad;stock_minimo;costo;precio_venta;moneda;activo", pr.map((x: any) => [emp[x.empresa_id], x.codigo, x.nombre, stock[x.id] ?? 0, x.unidad, x.stock_min, x.costo, x.precio ?? "", x.moneda, x.activo ? "si" : "no"].map(L).join(";"))) +
+    tabla("FACTURAS DE VENTA (tipo Remito = entrega todavía sin facturar)", "fecha;vence;empresa;cliente;tipo;numero;moneda;neto;iva;total;cobrado;estado", fv.map((x: any) => [x.fecha, x.vencimiento ?? "", emp[x.empresa_id], cli[x.cliente_id], x.tipo, [x.punto_venta, x.numero].filter((y) => y != null).join("-"), x.moneda, x.neto, x.iva, x.total, x.cobrado, x.estado].map(L).join(";"))) +
+    tabla("COBRANZAS", "fecha;empresa;cliente;monto;medio", co.map((x: any) => [x.fecha, emp[x.empresa_id], cli[cliFac[x.factura_id]], x.monto, x.medio ?? ""].map(L).join(";"))) +
+    tabla("REMITOS DE ENTREGA", "numero;fecha;empresa;cliente;estado", rv.map((x: any) => [x.numero, x.fecha, emp[x.empresa_id], cli[x.cliente_id], x.estado].map(L).join(";"))) +
+    tabla("FACTURAS DE PROVEEDORES (compras)", "fecha;vence;empresa;proveedor;tipo;numero;moneda;total;iva;pagado;estado", fp.map((x: any) => [x.fecha, x.vencimiento ?? "", emp[x.empresa_id], prov[x.proveedor_id], x.tipo, x.numero, x.moneda, x.monto, x.iva ?? "", x.pagado, x.estado].map(L).join(";"))) +
+    tabla("PAGOS A PROVEEDORES", "fecha;empresa;monto;medio", pp.map((x: any) => [x.fecha, emp[x.empresa_id], x.monto, x.medio ?? ""].map(L).join(";"))) +
+    tabla("ORDENES DE COMPRA", "numero;fecha;empresa;proveedor;estado;total;moneda;orden_de_pago", oc.map((x: any) => [x.numero, x.fecha, emp[x.empresa_id], prov[x.proveedor_id], x.estado, x.total, x.moneda, x.op_numero ?? ""].map(L).join(";"))) +
+    tabla("BANCOS Y CAJAS (saldo hoy)", "empresa;cuenta;tipo;moneda;saldo", ct.filter((x: any) => x.activa).map((x: any) => [emp[x.empresa_id], x.nombre, x.tipo, x.moneda, Math.round((Number(x.saldo_inicial) + (saldo[x.id] || 0)) * 100) / 100].map(L).join(";")));
   const hoy = new Date().toLocaleDateString("sv-SE", { timeZone: "America/Argentina/Buenos_Aires" });
   const r: any = await cliente().messages.create({
     model: modelo(), max_tokens: 3000,
     output_config: { effort: "low" },
-    system: "Sos Gasti, el asistente de rendición de gastos de un grupo de empresas argentinas. Respondés en español rioplatense, breve y claro, con montos en formato $ 1.234.567. " +
-      "Usá SOLO los datos que te paso (son los que esta persona tiene permiso de ver). Si la respuesta no está en los datos, decilo. Sumá en pesos usando monto_ars (los rechazados no cuentan salvo que pregunten por ellos). No inventes.",
-    messages: [{ role: "user", content:
-      `Hoy es ${hoy}. Pregunta: ${q}\n\n` +
-      `GASTOS (fecha;empresa;empleado;comercio;categoria;monto;moneda;monto_ars;estado;medio_pago;km;viaje):\n${filas.join("\n") || "(ninguno)"}\n\n` +
-      `ANTICIPOS/REINTEGROS/DEVOLUCIONES (fecha;empleado;tipo;monto):\n${movs.join("\n") || "(ninguno)"}` }],
+    system: "Sos Gasti, el asistente del sistema de un grupo de empresas argentinas: gastos de empleados, ventas, cobranzas, compras a proveedores, órdenes de compra y de pago, stock, bancos e IVA. " +
+      "Respondés en español rioplatense, corto y directo (es una barra de preguntas rápidas): primero el dato, después, si hace falta, un detalle breve o una lista corta. Montos en formato $ 1.234.567. " +
+      "Usá SOLO los datos que te paso: son los que esta persona tiene permiso de ver. Si algo no está en los datos, decí que no lo tenés a la vista (puede ser que no tenga permiso o que no esté cargado). No inventes. " +
+      "Reglas: lo anulado o rechazado no cuenta salvo que pregunten por eso. A cobrar = total − cobrado de las facturas de venta emitidas; a pagar = total − pagado de las facturas de proveedores no rechazadas. " +
+      "IVA débito = IVA de facturas de venta (no las de tipo Remito; las notas de crédito restan); IVA crédito = IVA de facturas de proveedores y de gastos. " +
+      "Stock: cantidad por producto; avisá si alguno está por debajo del stock mínimo. Si no dicen empresa ni período, respondé por todas las empresas y aclaralo; 'este mes' = mes de hoy.",
+    messages: [{ role: "user", content: `Hoy es ${hoy}. Pregunta: ${q}\n\n${datos || "(no hay datos que esta persona pueda ver)"}` }],
   } as any);
   if (r.stop_reason === "refusal") return json({ error: "No puedo responder eso" }, 422);
-  return json({ respuesta: textoDe(r), filas: filas.length });
+  return json({ respuesta: textoDe(r) });
 }
 
 /* Serie histórica del dólar (para ver totales en dólares) */

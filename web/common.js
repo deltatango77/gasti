@@ -581,3 +581,56 @@ function confirmarEliminar(titulo, tipo) {
   bar.insertBefore(sub, ref);
   if (!/comprobantes\.html/.test(location.pathname)) { const a = document.createElement("a"); a.className = "bcomp"; a.href = "comprobantes.html"; a.innerHTML = '📂<span class="tx">&nbsp;Comprobantes</span>'; bar.insertBefore(a, ref); }
 })();
+
+/* Barra de preguntas rápidas: "¿cuánto stock tengo?", "¿cuánto nos deben?"… Gasti responde con los datos que esta persona puede ver */
+(function barraPreguntas() {
+  const pag = location.pathname;
+  if (/\/proveedor\//.test(pag) || !(/(admin|proveedores|ventas|tesoreria|stock|contabilidad|empresa|comprobantes|index)\.html$/.test(pag) || /\/$/.test(pag))) return;
+  const EJ = ["¿Cuánto stock tengo?", "¿Cuánto nos deben los clientes?", "¿Qué tengo que pagar esta semana?", "¿Cuánta plata hay en los bancos?", "¿Cuánto se gastó este mes?", "¿Cuánto IVA vamos a pagar este mes?"];
+  let intentos = 0;
+  async function poner() {
+    const bar = document.querySelector(".bar");
+    if (!bar) { if (intentos++ < 40) setTimeout(poner, 250); return; }
+    if (document.getElementById("gpreg")) return;
+    try { const { data } = await sb.auth.getSession(); if (!data?.session) { if (intentos++ < 240) setTimeout(poner, 1500); return; } } catch (_) { return; }
+    if (document.body.classList.contains("prov")) return;
+    const st = document.createElement("style");
+    st.textContent = `#gpreg{background:#fff;border-bottom:1px solid #e3e6ee;padding:10px max(4vw,16px);position:relative;z-index:30}
+      #gpreg form{display:flex;gap:8px;max-width:900px;margin:0 auto}
+      #gpreg input{flex:1;min-width:0;font-size:16px;padding:10px 14px;border:1.5px solid #c9cfdc;border-radius:12px;font-family:inherit}
+      #gpreg input:focus{outline:none;border-color:var(--red,#1f5fd6)}
+      #gpreg button{white-space:nowrap}
+      #gpreg .ej{max-width:900px;margin:8px auto 0;display:flex;gap:6px;flex-wrap:wrap}
+      #gpreg .ej button{background:#f1f3f8;border:1px solid #dde2ec;border-radius:999px;padding:5px 11px;font-size:13px;cursor:pointer;font-family:inherit;color:#333}
+      #gpreg .resp{max-width:900px;margin:10px auto 0;background:#f7f9fc;border:1px solid #dde2ec;border-radius:12px;padding:12px 40px 12px 14px;white-space:pre-wrap;line-height:1.45;position:relative;font-size:15px}
+      #gpreg .resp .x{position:absolute;top:6px;right:8px;background:none;border:0;font-size:20px;cursor:pointer;color:#666}
+      #gpreg .resp .q{font-weight:700;margin-bottom:4px;color:#555;font-size:13px}
+      body.prov #gpreg{display:none}`;
+    document.head.appendChild(st);
+    const box = document.createElement("div"); box.id = "gpreg";
+    box.innerHTML = `<form autocomplete="off"><input id="gpregQ" placeholder="💬 Preguntale a Gasti lo que quieras" aria-label="Pregunta para Gasti" maxlength="500"><button class="btn pri" type="submit">Preguntar</button></form>
+      <div class="ej hide">${EJ.map((q) => `<button type="button">${esc(q)}</button>`).join("")}</div><div class="resp hide" aria-live="polite"></div>`;
+    bar.after(box);
+    const inp = box.querySelector("input"), ej = box.querySelector(".ej"), resp = box.querySelector(".resp");
+    inp.onfocus = () => { if (resp.classList.contains("hide")) ej.classList.remove("hide"); };
+    document.addEventListener("click", (e) => { if (!box.contains(e.target)) ej.classList.add("hide"); });
+    ej.onclick = (e) => { const b = e.target.closest("button"); if (!b) return; inp.value = b.textContent; preguntar(); };
+    box.querySelector("form").onsubmit = (e) => { e.preventDefault(); preguntar(); };
+    let ocupado = false;
+    async function preguntar() {
+      const q = inp.value.trim(); if (!q || ocupado) return;
+      ocupado = true; ej.classList.add("hide"); resp.classList.remove("hide");
+      resp.innerHTML = `<div class="q">${esc(q)}</div><span class="spin"></span> Gasti está mirando los números…`;
+      let txt;
+      try {
+        const { data, error } = await sb.functions.invoke("leer-ticket", { body: { modo: "pregunta", pregunta: q } });
+        if (error) { let m = ""; try { m = (await error.context.json()).error; } catch (_) {} throw new Error(m || "No pude responder ahora. Probá de nuevo en un rato."); }
+        txt = data?.respuesta || "No encontré una respuesta.";
+      } catch (x) { txt = "⚠️ " + (x.message || x); }
+      resp.innerHTML = `<button class="x" type="button" aria-label="Cerrar">×</button><div class="q">${esc(q)}</div>${esc(txt).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")}`;
+      resp.querySelector(".x").onclick = () => { resp.classList.add("hide"); inp.value = ""; };
+      ocupado = false;
+    }
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", poner); else poner();
+})();
