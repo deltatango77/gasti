@@ -74,26 +74,28 @@ async function dolarOficial() {
 }
 const dolarDia = (f) => { if (!serieOf) return 0; let lo = 0, hi = serieOf.length - 1, r = 0; while (lo <= hi) { const m = (lo + hi) >> 1; if (serieOf[m].f <= f) { r = serieOf[m].v; lo = m + 1; } else hi = m - 1; } return r || serieOf[0].v; };
 const daCredito = (tipo) => !/(^|[^a-z])[bc]([^a-z]|$)|ticket/i.test(tipo || "");
-async function vistaIva() {
-  const T = $("tab"), emps = misEmpresas();
-  if (!IV.emp || !emps.some((e) => String(e.id) === IV.emp)) IV.emp = String(emps[0]?.id || "");
-  T.innerHTML = '<div class="leyendo"><span class="spin"></span>Calculando el IVA…</div>';
-  const a = IV.anio, emp = Number(IV.emp);
-  const [g, iv, fv] = await Promise.all([
+// IVA de un año de una empresa, mes a mes, arrastrando el saldo a favor. ini = saldo a favor con que empieza el año (null = lo trae del año anterior)
+async function ivaAnio(emp, a, prof = 0) {
+  const [g, iv, fv, fp] = await Promise.all([
     sb.from("gastos").select("fecha,empresa_id,iva,moneda,cotizacion,tipo_comprobante,estado").eq("empresa_id", emp).gte("fecha", a + "-01-01").lte("fecha", a + "-12-31").limit(20000),
     sb.from("iva_mensual").select("*").eq("empresa_id", emp).gte("mes", a + "-00").lte("mes", a + "-12"),
     sb.from("facturas_venta").select("fecha,tipo,moneda,cotizacion,iva,estado").eq("empresa_id", emp).gte("fecha", a + "-01-01").lte("fecha", a + "-12-31").limit(20000),
+    a === IV.anio ? Promise.resolve({ data: null }) : sb.from("facturas_prov").select("fecha,empresa_id,iva,moneda,tipo,estado").eq("empresa_id", emp).gte("fecha", a + "-01-01").lte("fecha", a + "-12-31").limit(20000),
   ]);
-  const ventas = fv.error ? [] : (fv.data || []).filter((x) => x.estado === "emitida" && Number(x.iva));
-  if (iv.error) { T.innerHTML = '<div class="card"><h2>Falta un paso</h2><p>Para usar el Control de IVA hay que correr <b>supabase/iva.sql</b> en Supabase.</p></div>'; return; }
-  const fs = facts.filter((f) => f.empresa_id === emp && f.fecha?.startsWith(a) && f.estado !== "rechazada" && Number(f.iva) > 0 && daCredito(f.tipo));
+  if (iv.error) return { error: true };
+  const ventas = fv.error ? [] : (fv.data || []).filter((x) => x.estado === "emitida" && x.tipo !== "Remito" && Number(x.iva));
+  const fs = (fp.data || facts).filter((f) => f.empresa_id === emp && f.fecha?.startsWith(a) && f.estado !== "rechazada" && Number(f.iva) > 0 && daCredito(f.tipo));
   const gs = (g.data || []).filter((x) => x.estado !== "rechazado" && Number(x.iva) > 0 && daCredito(x.tipo_comprobante));
   const hayUSD = fs.some((f) => f.moneda !== "ARS") || gs.some((x) => x.moneda !== "ARS" && !Number(x.cotizacion));
   const okUSD = hayUSD ? await dolarOficial() : true;
   let sinCot = 0;
   const ars = (v, m, f, cot) => { if (m === "ARS") return Number(v); const c = Number(cot) || (m === "USD" ? dolarDia(f) : 0); if (!c) { sinCot++; return 0; } return Number(v) * c; };
   const reg = (m) => (iv.data || []).find((x) => x.mes === m);
-  const ini = Number(reg(a + "-00")?.retenciones) || 0;
+  const hayAlgo = (iv.data || []).length || ventas.length || fs.length || gs.length;
+  // saldo con que arranca el año: el cargado a mano, o el que dejó el año anterior (hasta 3 años para atrás)
+  let ini = reg(a + "-00") ? Number(reg(a + "-00").retenciones) || 0 : null, iniDe = ini === null ? "" : "manual";
+  if (ini === null && prof < 3) { const p = await ivaAnio(emp, String(Number(a) - 1), prof + 1); if (!p.error && p.hayAlgo) { ini = p.favor; iniDe = "anterior"; } }
+  if (ini === null) ini = 0;
   const ultimo = a === hoy().slice(0, 4) ? Number(hoy().slice(5, 7)) : 12;
   let favor = ini;
   const filas = [];
@@ -102,27 +104,43 @@ async function vistaIva() {
     const cf = fs.filter((f) => f.fecha.slice(0, 7) === m).reduce((t, f) => t + ars(f.iva, f.moneda, f.fecha, null), 0);
     const cg = gs.filter((x) => x.fecha.slice(0, 7) === m).reduce((t, x) => t + ars(x.iva, x.moneda, x.fecha, x.cotizacion), 0);
     const vs = ventas.filter((x) => x.fecha.slice(0, 7) === m), dv = vs.reduce((t, x) => t + (x.tipo.startsWith("Nota de crédito") ? -1 : 1) * ars(x.iva, x.moneda, x.fecha, x.cotizacion), 0);
-    const deb = r || vs.length ? dv + (r ? Number(r.debito) : 0) : null, ret = r ? Number(r.retenciones) : 0, ant = favor;
-    let res = null;
-    if (deb !== null) { res = deb - cf - cg - ret - ant; favor = res < 0 ? -res : 0; }
-    filas.push({ m, i, cf, cg, dv, man: r ? Number(r.debito) : null, deb, ret, ant, res });
+    const man = r ? Number(r.debito) : null, deb = dv + (man || 0), ret = r ? Number(r.retenciones) : 0, ant = favor;
+    const mesNeto = deb - cf - cg - ret;            // + el mes deja IVA a pagar · − el mes suma saldo a favor
+    const res = mesNeto - ant;                       // después de compensar con lo que venía a favor
+    favor = res < 0 ? -res : 0;
+    filas.push({ m, i, cf, cg, dv, man, deb, ret, ant, mesNeto, res, favor, sinVentas: !vs.length && man === null });
   }
+  return { filas, favor, ini, iniDe, reg, okUSD, sinCot, hayAlgo };
+}
+async function vistaIva() {
+  const T = $("tab"), emps = misEmpresas();
+  if (!IV.emp || !emps.some((e) => String(e.id) === IV.emp)) IV.emp = String(emps[0]?.id || "");
+  T.innerHTML = '<div class="leyendo"><span class="spin"></span>Calculando el IVA…</div>';
+  const a = IV.anio, emp = Number(IV.emp);
+  const R = await ivaAnio(emp, a);
+  if (R.error) { T.innerHTML = '<div class="card"><h2>Falta un paso</h2><p>Para usar el Control de IVA hay que correr <b>supabase/iva.sql</b> en Supabase.</p></div>'; return; }
+  const { filas, favor, ini, iniDe, reg, okUSD, sinCot } = R;
   const edita = puedeIva(emp), pesos = (v) => fmt(v, "ARS");
   const act = filas[filas.length - 1], prev = filas[filas.length - 2];
-  const kpi = (f) => !f ? "" : `<div class="kpi${f.res > 0 ? " main" : ""}">${MESES[f.i - 1]}<b${f.res !== null && f.res <= 0 ? ' style="color:#1b7a3a"' : ""}>${f.res === null ? "Falta IVA ventas" : f.res > 0 ? "A pagar " + esc(pesos(f.res)) : "A favor " + esc(pesos(-f.res))}</b></div>`;
+  const resTxt = (f) => f.res > 0 ? `A pagar ${pesos(f.res)}` : `A favor ${pesos(-f.res)}`;
+  const kpi = (f) => !f ? "" : `<div class="kpi${f.res > 0 ? " main" : ""}">${MESES[f.i - 1]}<b style="color:${f.res > 0 ? "#c0260a" : "#1b7a3a"}">${esc(resTxt(f))}</b></div>`;
+  const signo = (v) => v > 0.005 ? `<b style="color:#c0260a">− ${esc(pesos(v))}</b><div class="mut" style="font-size:12px">resta (debe)</div>` : v < -0.005 ? `<b style="color:#1b7a3a">+ ${esc(pesos(-v))}</b><div class="mut" style="font-size:12px">suma a favor</div>` : '<span class="mut">0</span>';
+  const pagarAnio = filas.reduce((t, f) => t + (f.res > 0 ? f.res : 0), 0);
   T.innerHTML = `<div class="filt card" style="grid-template-columns:repeat(2,minmax(0,1fr))"><div><label for="ivE">Empresa</label><select id="ivE">${emps.map((e) => `<option value="${e.id}"${String(e.id) === IV.emp ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div>
      <div><label for="ivA">Año</label><select id="ivA">${[0, 1, 2].map((k) => String(Number(hoy().slice(0, 4)) - k)).map((y) => `<option${y === a ? " selected" : ""}>${y}</option>`).join("")}</select></div></div>
-   <div class="kpis" style="margin:12px 0">${kpi(prev)}${kpi(act)}<div class="kpi">Saldo a favor que queda<b>${esc(pesos(favor))}</b></div></div>
+   <div class="kpis" style="margin:12px 0"><div class="kpi">Venía a favor (${Number(a) - 1})<b style="color:#1b7a3a">${esc(pesos(ini))}</b></div>${kpi(prev)}${kpi(act)}<div class="kpi">Pagado / a pagar en ${a}<b style="color:${pagarAnio ? "#c0260a" : "inherit"}">${esc(pesos(pagarAnio))}</b></div><div class="kpi main">Acumulado a favor hoy<b style="color:#1b7a3a">${esc(pesos(favor))}</b></div></div>
    ${!okUSD || sinCot ? '<div class="aviso mal">Hay comprobantes en moneda extranjera sin cotización: no se sumaron. Revisá que la función leer-ticket esté actualizada.</div>' : ""}
-   <div class="scroll"><table class="cc"><thead><tr><th>Mes</th><th class="num">IVA compras (proveedores)</th><th class="num">IVA gastos</th><th class="num">IVA ventas (facturas en Gasti)</th><th class="num">IVA ventas a mano</th><th class="num">Retenciones y percepciones</th><th class="num">A favor del mes anterior</th><th>Resultado</th></tr></thead><tbody>
-   ${filas.map((f) => `<tr data-m="${f.m}"><td><b>${MESES[f.i - 1]}</b></td><td class="num">${esc(pesos(f.cf))}</td><td class="num">${esc(pesos(f.cg))}</td><td class="num">${f.dv ? esc(pesos(f.dv)) : ""}</td>
-     <td class="num">${edita ? `<input class="ivD" inputmode="decimal" value="${f.man === null ? "" : esc(String(f.man).replace(".", ","))}" placeholder="Cargar" aria-label="IVA ventas ${MESES[f.i - 1]}" style="max-width:130px;text-align:right">` : f.man === null ? '<span class="mut">—</span>' : esc(pesos(f.man))}</td>
+   <div class="scroll"><table class="cc"><thead><tr><th>Mes</th><th class="num">IVA crédito: compras</th><th class="num">IVA crédito: gastos</th><th class="num" style="color:#c0260a">IVA débito: ventas en Gasti</th><th class="num" style="color:#c0260a">IVA débito: ventas a mano</th><th class="num">Retenciones y percepciones</th><th class="num">El mes solo</th><th class="num">Venía a favor</th><th>Resultado</th><th class="num">Acumulado a favor</th></tr></thead><tbody>
+   ${filas.map((f) => `<tr data-m="${f.m}"><td><b>${MESES[f.i - 1]}</b></td><td class="num" style="color:#111">${esc(pesos(f.cf))}</td><td class="num" style="color:#111">${esc(pesos(f.cg))}</td><td class="num" style="color:#c0260a">${f.dv ? esc(pesos(f.dv)) : ""}</td>
+     <td class="num">${edita ? `<input class="ivD" inputmode="decimal" value="${f.man === null ? "" : esc(String(f.man).replace(".", ","))}" placeholder="${f.sinVentas ? "Cargar" : "0"}" aria-label="IVA ventas ${MESES[f.i - 1]}" style="max-width:130px;text-align:right;color:#c0260a">` : f.man === null ? '<span class="mut">—</span>' : `<span style="color:#c0260a">${esc(pesos(f.man))}</span>`}${f.sinVentas ? '<div class="mut" style="font-size:12px">sin IVA ventas</div>' : ""}</td>
      <td class="num">${edita ? `<input class="ivR" inputmode="decimal" value="${f.ret ? esc(String(f.ret).replace(".", ",")) : ""}" placeholder="0" aria-label="Retenciones ${MESES[f.i - 1]}" style="max-width:110px;text-align:right">` : esc(pesos(f.ret))}</td>
-     <td class="num">${f.ant ? esc(pesos(f.ant)) : ""}</td>
-     <td>${f.res === null ? '<span class="badge b-pendiente">Falta IVA ventas</span>' : f.res > 0 ? `<span class="badge b-rechazado">A pagar ${esc(pesos(f.res))}</span>` : `<span class="badge b-aprobado">A favor ${esc(pesos(-f.res))}</span>`}</td></tr>`).join("")}
+     <td class="num">${signo(f.mesNeto)}</td>
+     <td class="num">${f.ant ? `<span style="color:#1b7a3a">${esc(pesos(f.ant))}</span>` : ""}</td>
+     <td>${f.res > 0 ? `<span class="badge b-rechazado">A pagar ${esc(pesos(f.res))}</span>` : `<span class="badge b-aprobado">A favor ${esc(pesos(-f.res))}</span>`}</td>
+     <td class="num"><b style="color:#1b7a3a">${esc(pesos(f.favor))}</b></td></tr>`).join("")}
    </tbody></table></div>
-   ${edita ? `<div class="rech" style="margin-top:10px;align-items:center"><label for="ivI" style="margin:0">Saldo a favor que venía de ${Number(a) - 1}</label><input id="ivI" inputmode="decimal" value="${ini ? esc(String(ini).replace(".", ",")) : ""}" placeholder="0" style="max-width:150px"></div>` : ""}
-   <p class="mut" style="font-size:13px">IVA compras e IVA gastos salen solos de Gasti (facturas de proveedores y gastos con IVA, sin los rechazados ni los comprobantes B, C o tickets; lo que está en dólares se pasa a pesos al dólar oficial del día). El IVA de ventas sale de las facturas de venta cargadas en Gasti (las notas de crédito restan); lo que no se facturó por Gasti y las retenciones o percepciones se cargan a mano cada mes. Es una estimación para saber cómo vienen: la declaración jurada la hace la contadora.</p>`;
+   ${edita ? `<div class="rech" style="margin-top:10px;align-items:center"><label for="ivI" style="margin:0">Saldo a favor con que empezó ${a}</label><input id="ivI" inputmode="decimal" value="${iniDe === "manual" ? esc(String(ini).replace(".", ",")) : ""}" placeholder="${iniDe === "anterior" ? "Viene solo de " + (Number(a) - 1) + ": " + pesos(ini) : "0"}" style="max-width:260px"></div>` : ""}
+   <p class="mut" style="font-size:13px"><b>Colores:</b> <span style="color:#c0260a">en rojo el IVA débito</span> (ventas), en negro el IVA crédito (compras y gastos). <b>Cómo se lee:</b> "El mes solo" es IVA ventas − IVA compras − IVA gastos − retenciones: en <span style="color:#c0260a">rojo</span> el mes <b>resta</b> (dejó IVA a pagar), en <span style="color:#1b7a3a">verde</span> <b>suma</b> saldo a favor. Después se compensa con lo que venía a favor: si alcanza, no se paga y el sobrante pasa al mes siguiente ("Acumulado a favor"). El saldo del año anterior se trae solo (o lo cargás a mano abajo si la contadora te dio otro número). IVA compras e IVA gastos salen solos de Gasti (sin rechazados ni comprobantes B, C o tickets; dólares al oficial del día). El IVA de ventas sale de las facturas de venta en Gasti (las notas de crédito restan); lo que no se facturó por Gasti y las retenciones o percepciones se cargan a mano. Es una estimación: la declaración jurada la hace la contadora.</p>`;
   $("ivE").onchange = () => { IV.emp = $("ivE").value; vistaIva(); };
   $("ivA").onchange = () => { IV.anio = $("ivA").value; vistaIva(); };
   if (!edita) return;
@@ -139,10 +157,9 @@ async function vistaIva() {
       return guardar(mes, { debito: numero(v) });
     }
     const d = tr.querySelector(".ivD").value.trim();
-    if (!reg(mes) && !d) return toast("Primero cargá el IVA de ventas de ese mes.");
-    guardar(mes, { retenciones: numero(v), debito: reg(mes)?.debito ?? numero(d) });
+    guardar(mes, { retenciones: numero(v), debito: reg(mes)?.debito ?? (d ? numero(d) : 0) });
   }));
-  $("ivI").onchange = () => guardar(a + "-00", { debito: 0, retenciones: numero($("ivI").value) });
+  $("ivI").onchange = () => { const v = $("ivI").value.trim(); if (!v) return sb.from("iva_mensual").delete().eq("empresa_id", emp).eq("mes", a + "-00").then(() => vistaIva()); guardar(a + "-00", { debito: 0, retenciones: numero(v) }); };
 }
 
 /* ------------------------------ FACTURAS ------------------------------ */
