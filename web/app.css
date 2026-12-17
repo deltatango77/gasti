@@ -63,3 +63,4 @@ th{font-size:13px;color:var(--mut);font-weight:600}
 .paso{display:flex;gap:12px;padding:12px 0;border-bottom:1px solid var(--line)}.paso .pn{flex:none;width:32px;height:32px;border-radius:50%;display:grid;place-items:center;font-weight:700;background:var(--card)}.paso.ok .pn{background:var(--red);color:#fff}
 table.cc{font-size:14px}table.cc td,table.cc th{white-space:nowrap}table.cc tr.tot td{font-weight:700;border-top:2px solid #111}.hist .item{padding:8px 0}
 .hrow{display:flex;gap:10px;align-items:baseline;padding:8px 0;border-bottom:1px solid var(--line);font-size:15px}.hrow div{flex:1}.hrow small{white-space:nowrap}
+table.ivat th{white-space:normal;vertical-align:bottom;min-width:70px}table.ivat td,table.ivat th{padding-left:6px;padding-right:6px}
