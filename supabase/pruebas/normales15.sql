@@ -12,6 +12,6 @@ do $$ declare a bigint := (select id from asientos where origen='gasto' and orig
 begin
   perform pg_temp.r('Asiento: IVA crédito fiscal 4200', (select sum(debe) from asiento_lineas l join plan_cuentas c on c.id=l.cuenta_id where l.asiento_id=a and c.codigo like '1.%') = 4200);
   perform pg_temp.r('Asiento: al empleado 2100', (select sum(haber) from asiento_lineas l join plan_cuentas c on c.id=l.cuenta_id where l.asiento_id=a and c.codigo='2.1.03') = 2100);
-  perform pg_temp.r('Asiento: la compra no se registra como gasto de la empresa', not exists (select 1 from asiento_lineas l join plan_cuentas c on c.id=l.cuenta_id where l.asiento_id=a and c.codigo like '5.%'));
+  perform pg_temp.r('Asiento: la compra va como gasto para Ganancias (20000 neto)', (select sum(debe) from asiento_lineas l join plan_cuentas c on c.id=l.cuenta_id where l.asiento_id=a and c.codigo like '5.%') = 20000);
   perform pg_temp.r('Asiento balanceado', (select sum(debe)-sum(haber) from asiento_lineas where asiento_id=a) = 0);
 end $$;

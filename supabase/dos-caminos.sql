@@ -31,7 +31,7 @@ end $$;
 drop trigger if exists gasto_beneficio on public.gastos;
 create trigger gasto_beneficio before insert or update on public.gastos for each row execute function public.gasto_beneficio();
 
--- Contabilidad: el gasto con beneficio solo registra el IVA, la mitad para el empleado y la otra mitad como recupero
+-- Contabilidad: el gasto con beneficio va como gasto (Ganancias) + 100% IVA; al empleado, la mitad del IVA
 create or replace function public.generar_asientos(emp int, desde date, hasta date) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
@@ -99,8 +99,9 @@ begin
     k := case when r.moneda = 'ARS' then 1 else r.cotizacion end;
     insert into public.asientos (empresa_id, fecha, descripcion, origen, origen_id) values (emp, r.fecha, 'Gasto ' || coalesce(r.categoria, '') || ' · ' || coalesce(r.emple, '') || coalesce(' · ' || r.comercio, ''), 'gasto', r.id::text) returning id into aid;
     if r.medio_pago = 'beneficio_iva' then
-      -- Compra personal del empleado a nombre de la empresa: la empresa toma el IVA y le devuelve la mitad
-      insert into public.asiento_lineas (asiento_id, cuenta_id, debe, haber) values (aid, c_ivacf, round(r.iva * k, 2), 0), (aid, c_emp, 0, coalesce(r.beneficio, 0)), (aid, c_oing, 0, round(r.iva * k, 2) - coalesce(r.beneficio, 0));
+      -- Compra personal del empleado a nombre de la empresa (criterio de la contadora): la empresa toma el gasto para Ganancias
+      -- y el 100% del IVA; al empleado se le debe solo la mitad del IVA; el resto lo puso el empleado (otros ingresos)
+      insert into public.asiento_lineas (asiento_id, cuenta_id, debe, haber) values (aid, c_gemp, r.monto_ars - round(r.iva * k, 2), 0), (aid, c_ivacf, round(r.iva * k, 2), 0), (aid, c_emp, 0, coalesce(r.beneficio, 0)), (aid, c_oing, 0, r.monto_ars - coalesce(r.beneficio, 0));
     else
     insert into public.asiento_lineas (asiento_id, cuenta_id, debe, haber) values (aid, c_gemp, r.monto_ars - round(coalesce(r.iva, 0) * k, 2), 0), (aid, c_emp, 0, r.monto_ars);
     if coalesce(r.iva, 0) > 0 then insert into public.asiento_lineas (asiento_id, cuenta_id, debe, haber) values (aid, c_ivacf, round(r.iva * k, 2), 0); end if;

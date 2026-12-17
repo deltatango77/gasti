@@ -81,7 +81,7 @@ begin
     k := case when r.moneda = 'ARS' then 1 else r.cotizacion end;
     insert into public.asientos (empresa_id, fecha, descripcion, origen, origen_id) values (emp, r.fecha, 'Gasto ' || coalesce(r.categoria, '') || ' · ' || coalesce(r.emple, '') || coalesce(' · ' || r.comercio, ''), 'gasto', r.id::text) returning id into aid;
     if r.medio_pago = 'beneficio_iva' then
-      insert into public.asiento_lineas (asiento_id, cuenta_id, debe, haber) values (aid, c_ivacf, round(r.iva * k, 2), 0), (aid, c_emp, 0, coalesce(r.beneficio, 0)), (aid, c_oing, 0, round(r.iva * k, 2) - coalesce(r.beneficio, 0));
+      insert into public.asiento_lineas (asiento_id, cuenta_id, debe, haber) values (aid, c_gemp, r.monto_ars - round(r.iva * k, 2), 0), (aid, c_ivacf, round(r.iva * k, 2), 0), (aid, c_emp, 0, coalesce(r.beneficio, 0)), (aid, c_oing, 0, r.monto_ars - coalesce(r.beneficio, 0));
     else
     insert into public.asiento_lineas (asiento_id, cuenta_id, debe, haber) values (aid, c_gemp, r.monto_ars - round(coalesce(r.iva, 0) * k, 2), 0), (aid, c_emp, 0, r.monto_ars);
     if coalesce(r.iva, 0) > 0 then insert into public.asiento_lineas (asiento_id, cuenta_id, debe, haber) values (aid, c_ivacf, round(r.iva * k, 2), 0); end if;
