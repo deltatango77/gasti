@@ -13,7 +13,9 @@ const numero = (v) => { let t = String(v || "").trim(), neg = /^-/.test(t); t = 
 const cant = (n) => Number(n).toLocaleString("es-AR", { maximumFractionDigits: 3 });
 const dec = (v) => (v ? String(v).replace(".", ",") : "");
 const stockDe = (id) => movs.filter((m) => m.producto_id === id).reduce((t, m) => t + (m.tipo === "salida" ? -1 : 1) * Number(m.cantidad), 0);
-const prodVis = () => prods.filter((p) => misEmpresas().some((e) => e.id === p.empresa_id) && (!F.empresa || String(p.empresa_id) === F.empresa));
+const prodTodos = () => prods.filter((p) => misEmpresas().some((e) => e.id === p.empresa_id) && (!F.empresa || String(p.empresa_id) === F.empresa));
+/* En el stock solo va lo que se puede contar: los servicios (flete, mano de obra, honorarios…) quedan aparte */
+const prodVis = () => prodTodos().filter((p) => p.contable !== false);
 /* Cuánto suma o resta cada movimiento, y de qué comprobante viene */
 const delta = (m) => (m.tipo === "salida" ? -1 : 1) * Number(m.cantidad);
 const nroFv = (f) => f.tipo + " " + String(f.punto_venta || 0).padStart(5, "0") + "-" + String(f.numero || "").padStart(8, "0");
@@ -75,9 +77,12 @@ function vistaProductos() {
    ${l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Producto</th><th>Empresa</th><th class="num">Stock</th><th class="num">Mínimo</th><th class="num">Último costo</th><th class="num">Valor</th><th></th></tr></thead><tbody id="pT">
    ${l.map((p) => { const s = stockDe(p.id), bajo = Number(p.stock_min) > 0 && s <= Number(p.stock_min);
      return `<tr data-p="${p.id}" data-n="${esc((p.nombre + " " + (p.codigo || "")).toLowerCase())}"${p.activo ? "" : ' style="opacity:.5"'}><td><b>${esc(p.nombre)}</b><div class="mut">${esc([p.codigo, p.unidad].filter(Boolean).join(" · "))}</div></td><td>${esc(nomEmp(p.empresa_id))}</td><td class="num"><b style="color:${bajo ? "#c0260a" : "inherit"}">${esc(cant(s))}</b> <span class="mut">${esc(p.unidad)}</span></td><td class="num">${Number(p.stock_min) ? esc(cant(p.stock_min)) : "—"}</td><td class="num">${esc(fmt(p.costo, p.moneda))}</td><td class="num">${esc(fmt(Math.max(0, s) * Number(p.costo), p.moneda))}</td>
-      <td class="wide"><div class="acc"><button class="btn sm" data-ver type="button">📈 Cómo se movió</button>${puedeCargar(p.empresa_id) ? '<button class="btn sm" data-ed type="button">Editar</button>' : ""}</div></td></tr>`; }).join("")}</tbody></table></div>` : '<p class="mut">Todavía no hay productos.</p>'}
+      <td class="wide"><div class="acc"><button class="btn sm" data-ver type="button">📈 Cómo se movió</button>${puedeCargar(p.empresa_id) ? '<button class="btn sm" data-ed type="button">Editar</button><button class="btn sm" data-serv type="button" title="Servicio, flete, mano de obra: no se cuenta">🚫 No es mercadería</button>' : ""}</div></td></tr>`; }).join("")}</tbody></table></div>` : '<p class="mut">Todavía no hay productos.</p>'}
+   ${(() => { const sv = prodTodos().filter((p) => p.contable === false); return sv.length ? `<details class="card" style="margin-top:16px"><summary style="cursor:pointer;font-weight:600">🚫 Servicios y conceptos que no van al stock (${sv.length})</summary><p class="mut">Fletes, mano de obra, honorarios, abonos… Aparecen en las facturas pero no se cuentan. Si alguno sí es mercadería, devolvelo al stock.</p><table><tbody id="sT">${sv.map((p) => `<tr data-p="${p.id}"><td><b>${esc(p.nombre)}</b><div class="mut">${esc(nomEmp(p.empresa_id))}</div></td><td>${puedeCargar(p.empresa_id) ? '<button class="btn sm" data-merc type="button">✅ Sí es mercadería</button>' : ""}</td></tr>`).join("")}</tbody></table></details>` : ""; })()}
    ${emps.length ? '<div class="card" style="margin-top:16px" id="pForm"></div>' : ""}`;
   onEmp(vistaProductos);
+  const contable = async (id, v) => { const { error } = await sb.from("productos").update({ contable: v }).eq("id", id); if (error) return toast(/contable/.test(error.message) ? "Falta correr solo-mercaderia.sql en Supabase." : "No se pudo: " + error.message, 6000); toast(v ? "Vuelve a contarse en el stock." : "Listo: ya no se cuenta en el stock."); await cargar(); vistaProductos(); };
+  $("sT")?.addEventListener("click", (e) => { if (e.target.closest("[data-merc]")) contable(Number(e.target.closest("tr").dataset.p), true); });
   $("qBus").oninput = () => { const q = $("qBus").value.trim().toLowerCase(); T.querySelectorAll("#pT tr").forEach((tr) => tr.classList.toggle("hide", !!q && !tr.dataset.n.includes(q))); };
   const form = (p = {}) => {
     $("pForm").innerHTML = `<h2 style="font-size:20px">${p.id ? "Editar producto" : "Agregar producto"}</h2><div class="grid2">
@@ -101,7 +106,7 @@ function vistaProductos() {
     };
   };
   if (emps.length) form();
-  $("pT")?.addEventListener("click", (e) => { const p = prod(e.target.closest("tr")?.dataset.p); if (e.target.closest("[data-ver]")) { F.prod = String(p.id); tab = "movs"; return render(); } if (e.target.closest("[data-ed]")) { form(p); $("pForm").scrollIntoView({ behavior: "smooth" }); } });
+  $("pT")?.addEventListener("click", (e) => { const p = prod(e.target.closest("tr")?.dataset.p); if (e.target.closest("[data-ver]")) { F.prod = String(p.id); tab = "movs"; return render(); } if (e.target.closest("[data-serv]")) return contable(p.id, false); if (e.target.closest("[data-ed]")) { form(p); $("pForm").scrollIntoView({ behavior: "smooth" }); } });
 }
 
 /* ------------------------------ MOVIMIENTOS ------------------------------ */
@@ -318,7 +323,7 @@ async function procesarViejas(lista, pon = () => {}, prog = () => {}) {
       const nu = facturaEsNuestra(r.data.datos, empresas);
       if (nu) { localStorage.setItem("gasti-fact-sin-prod", JSON.stringify([...sinProductos(), f.id])); pon(f, `<span class="badge b-observado">Es una venta de ${esc(nu.nombre)}</span> <span class="mut">no suma: cargala en 💰 Ventas</span>`); continue; }
       const items = (Array.isArray(r.data.datos.items) ? r.data.datos.items : []).filter((x) => Number(x.cantidad) > 0 && (x.descripcion || x.codigo))
-        .map((x) => ({ factura_prov_id: f.id, producto_id: null, descripcion: String(x.descripcion || x.codigo).trim().slice(0, 200), codigo: x.codigo || null, unidad: x.unidad || null, cantidad: Number(x.cantidad), precio_unit: Number(x.precio_unit) || 0, nuevo: true }));
+        .map((x) => ({ factura_prov_id: f.id, producto_id: null, descripcion: String(x.descripcion || x.codigo).trim().slice(0, 200), codigo: x.codigo || null, unidad: x.unidad || null, cantidad: Number(x.cantidad), precio_unit: Number(x.precio_unit) || 0, nuevo: x.es_mercaderia !== false }));
       if (!items.length) { localStorage.setItem("gasti-fact-sin-prod", JSON.stringify([...sinProductos(), f.id])); pon(f, '<span class="mut">Sin productos (servicio)</span>'); continue; }
       const { error } = await sb.from("factura_items").insert(items); if (error) throw new Error(error.message.replace(/^.*?: /, ""));
       ok++; uds += items.reduce((t, x) => t + x.cantidad, 0); pon(f, `<span class="badge b-aprobado">✓ ${items.length} producto${items.length === 1 ? "" : "s"}</span>`);

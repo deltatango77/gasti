@@ -206,36 +206,46 @@ async function pregunta(b: { pregunta?: string }, sb: any) {
   const desde = new Date(Date.now() - 400 * 864e5).toISOString().slice(0, 10);
   // Todo se lee con la sesión de la persona: cada uno ve solo lo que ya puede ver (RLS). Lo que no puede leer, no viene.
   const leer = async (p: any) => { try { const r = await p; return r.error ? [] : r.data || []; } catch (_) { return []; } };
-  const [g, p, e, v, m, pr, st, fv, cl, fp, pv, oc, ct, mt, co, pp, rv] = await Promise.all([
+  const [g, p, e, v, m, pr, st, fv, cl, fp, pv, oc, ct, mt, co, pp, rv, ms] = await Promise.all([
     leer(sb.from("gastos").select("fecha,empresa_id,usuario_id,comercio,categoria,monto,moneda,monto_ars,estado,km,viaje_id,medio_pago,beneficio").gte("fecha", desde).order("fecha").limit(5000)),
     leer(sb.from("perfiles").select("id,nombre,cargo")),
     leer(sb.from("empresas").select("id,nombre")),
     leer(sb.from("viajes").select("id,nombre")),
     leer(sb.from("movimientos").select("usuario_id,tipo,fecha,monto")),
-    leer(sb.from("productos").select("id,empresa_id,codigo,nombre,unidad,costo,precio,moneda,stock_min,activo").limit(3000)),
+    leer(sb.from("productos").select("*").limit(3000)),
     leer(sb.from("stock_actual").select("producto_id,cantidad").limit(3000)),
     leer(sb.from("facturas_venta").select("id,fecha,vencimiento,empresa_id,cliente_id,tipo,punto_venta,numero,moneda,neto,iva,total,cobrado,estado").gte("fecha", desde).order("fecha").limit(3000)),
     leer(sb.from("clientes").select("id,nombre").limit(3000)),
-    leer(sb.from("facturas_prov").select("fecha,vencimiento,empresa_id,proveedor_id,tipo,numero,moneda,monto,iva,pagado,estado").gte("fecha", desde).order("fecha").limit(3000)),
+    leer(sb.from("facturas_prov").select("id,fecha,vencimiento,empresa_id,proveedor_id,tipo,numero,moneda,monto,iva,pagado,estado").gte("fecha", desde).order("fecha").limit(3000)),
     leer(sb.from("proveedores").select("id,nombre").limit(3000)),
-    leer(sb.from("ordenes_compra").select("numero,fecha,empresa_id,proveedor_id,estado,total,moneda,op_numero").gte("fecha", desde).order("fecha").limit(2000)),
+    leer(sb.from("ordenes_compra").select("id,numero,fecha,empresa_id,proveedor_id,estado,total,moneda,op_numero").gte("fecha", desde).order("fecha").limit(2000)),
     leer(sb.from("cuentas_tes").select("id,empresa_id,nombre,tipo,moneda,saldo_inicial,activa")),
     leer(sb.from("mov_tes").select("cuenta_id,fecha,tipo,monto").limit(20000)),
     leer(sb.from("cobranzas").select("fecha,empresa_id,factura_id,monto,medio").gte("fecha", desde).order("fecha").limit(3000)),
     leer(sb.from("pagos_prov").select("fecha,empresa_id,monto,medio").gte("fecha", desde).order("fecha").limit(3000)),
-    leer(sb.from("remitos_venta").select("numero,fecha,empresa_id,cliente_id,estado").gte("fecha", desde).order("fecha").limit(2000)),
+    leer(sb.from("remitos_venta").select("id,numero,fecha,empresa_id,cliente_id,estado").gte("fecha", desde).order("fecha").limit(2000)),
+    leer(sb.from("mov_stock").select("fecha,producto_id,tipo,cantidad,nota,oc_id,factura_venta_id,factura_prov_id,remito_venta_id").gte("fecha", desde).order("fecha").order("id").limit(6000)),
   ]);
   const mapa = (l: any[], k = "nombre") => Object.fromEntries(l.map((x: any) => [x.id, x[k]]));
   const per = mapa(p), emp = mapa(e), via = mapa(v), cli = mapa(cl), prov = mapa(pv), cliFac = mapa(fv, "cliente_id");
   const L = (x: unknown) => String(x ?? "").replace(/[;\n]/g, " ");
   const tabla = (nombre: string, cols: string, filas: string[]) => filas.length ? `${nombre} (${cols}):\n${filas.join("\n")}\n\n` : "";
   const stock = Object.fromEntries(st.map((x: any) => [x.producto_id, x.cantidad]));
+  const merc = pr.filter((x: any) => x.contable !== false), nomProd = Object.fromEntries(merc.map((x: any) => [x.id, x.nombre]));
+  const porId = (l: any[]) => Object.fromEntries(l.map((x: any) => [x.id, x]));
+  const ocI = porId(oc), fvI = porId(fv), fpI = porId(fp), rvI = porId(rv);
+  const origen = (x: any) => [ocI[x.oc_id] && "Remito de compra " + ocI[x.oc_id].numero + " " + (prov[ocI[x.oc_id].proveedor_id] || ""),
+    fpI[x.factura_prov_id] && "Factura de compra " + (fpI[x.factura_prov_id].numero || "") + " " + (prov[fpI[x.factura_prov_id].proveedor_id] || ""),
+    rvI[x.remito_venta_id] && "Remito de entrega " + rvI[x.remito_venta_id].numero + " " + (cli[rvI[x.remito_venta_id].cliente_id] || ""),
+    fvI[x.factura_venta_id] && fvI[x.factura_venta_id].tipo + " " + (fvI[x.factura_venta_id].numero ?? "") + " " + (cli[fvI[x.factura_venta_id].cliente_id] || ""),
+    x.nota].filter(Boolean).join(" / ");
   const saldo: Record<string, number> = {};
   for (const x of mt) saldo[x.cuenta_id] = (saldo[x.cuenta_id] || 0) + (x.tipo === "ingreso" ? 1 : -1) * Number(x.monto);
   const datos =
     tabla("GASTOS DE EMPLEADOS", "fecha;empresa;empleado;comercio;categoria;monto;moneda;monto_ars;estado;medio_pago;km;viaje;mitad_iva_al_empleado", g.map((x: any) => [x.fecha, emp[x.empresa_id], per[x.usuario_id], L(x.comercio), x.categoria, x.monto, x.moneda, x.monto_ars ?? "", x.estado, x.medio_pago, x.km ?? "", via[x.viaje_id], x.beneficio ?? ""].map(L).join(";"))) +
     tabla("ANTICIPOS Y REINTEGROS A EMPLEADOS", "fecha;empleado;tipo;monto", m.map((x: any) => [x.fecha, per[x.usuario_id], x.tipo, x.monto].map(L).join(";"))) +
-    tabla("STOCK ACTUAL POR PRODUCTO", "empresa;codigo;producto;cantidad;unidad;stock_minimo;costo;precio_venta;moneda;activo", pr.map((x: any) => [emp[x.empresa_id], x.codigo, x.nombre, stock[x.id] ?? 0, x.unidad, x.stock_min, x.costo, x.precio ?? "", x.moneda, x.activo ? "si" : "no"].map(L).join(";"))) +
+    tabla("MOVIMIENTOS DE STOCK (en orden; cantidad positiva = entra, negativa = sale)", "fecha;producto;tipo;cantidad;detalle", ms.filter((x: any) => nomProd[x.producto_id]).map((x: any) => [x.fecha, nomProd[x.producto_id], x.tipo, (x.tipo === "salida" ? -1 : 1) * Number(x.cantidad), origen(x)].map(L).join(";"))) +
+    tabla("STOCK ACTUAL POR PRODUCTO (solo mercadería; los servicios no se cuentan)", "empresa;codigo;producto;cantidad;unidad;stock_minimo;costo;precio_venta;moneda;activo", merc.map((x: any) => [emp[x.empresa_id], x.codigo, x.nombre, stock[x.id] ?? 0, x.unidad, x.stock_min, x.costo, x.precio ?? "", x.moneda, x.activo ? "si" : "no"].map(L).join(";"))) +
     tabla("FACTURAS DE VENTA (tipo Remito = entrega todavía sin facturar)", "fecha;vence;empresa;cliente;tipo;numero;moneda;neto;iva;total;cobrado;estado", fv.map((x: any) => [x.fecha, x.vencimiento ?? "", emp[x.empresa_id], cli[x.cliente_id], x.tipo, [x.punto_venta, x.numero].filter((y) => y != null).join("-"), x.moneda, x.neto, x.iva, x.total, x.cobrado, x.estado].map(L).join(";"))) +
     tabla("COBRANZAS", "fecha;empresa;cliente;monto;medio", co.map((x: any) => [x.fecha, emp[x.empresa_id], cli[cliFac[x.factura_id]], x.monto, x.medio ?? ""].map(L).join(";"))) +
     tabla("REMITOS DE ENTREGA", "numero;fecha;empresa;cliente;estado", rv.map((x: any) => [x.numero, x.fecha, emp[x.empresa_id], cli[x.cliente_id], x.estado].map(L).join(";"))) +
@@ -245,14 +255,14 @@ async function pregunta(b: { pregunta?: string }, sb: any) {
     tabla("BANCOS Y CAJAS (saldo hoy)", "empresa;cuenta;tipo;moneda;saldo", ct.filter((x: any) => x.activa).map((x: any) => [emp[x.empresa_id], x.nombre, x.tipo, x.moneda, Math.round((Number(x.saldo_inicial) + (saldo[x.id] || 0)) * 100) / 100].map(L).join(";")));
   const hoy = new Date().toLocaleDateString("sv-SE", { timeZone: "America/Argentina/Buenos_Aires" });
   const r: any = await cliente().messages.create({
-    model: modelo(), max_tokens: 3000,
+    model: modelo(), max_tokens: 8000,
     output_config: { effort: "low" },
     system: "Sos Gasti, el asistente del sistema de un grupo de empresas argentinas: gastos de empleados, ventas, cobranzas, compras a proveedores, órdenes de compra y de pago, stock, bancos e IVA. " +
       "Respondés en español rioplatense, corto y directo (es una barra de preguntas rápidas): primero el dato, después, si hace falta, un detalle breve o una lista corta. Montos en formato $ 1.234.567. " +
       "Usá SOLO los datos que te paso: son los que esta persona tiene permiso de ver. Si algo no está en los datos, decí que no lo tenés a la vista (puede ser que no tenga permiso o que no esté cargado). No inventes. " +
       "Reglas: lo anulado o rechazado no cuenta salvo que pregunten por eso. A cobrar = total − cobrado de las facturas de venta emitidas; a pagar = total − pagado de las facturas de proveedores no rechazadas. " +
       "IVA débito = IVA de facturas de venta (no las de tipo Remito; las notas de crédito restan); IVA crédito = IVA de facturas de proveedores y de gastos. " +
-      "Stock: cantidad por producto; avisá si alguno está por debajo del stock mínimo. Si no dicen empresa ni período, respondé por todas las empresas y aclaralo; 'este mes' = mes de hoy.",
+      "Stock: cantidad por producto; avisá si alguno está por debajo del stock mínimo. Si preguntan por stock o por movimientos, respondé PROLIJO con una tabla markdown con columnas Producto | Detalle | Fecha | Entrada | Salida | Saldo (una fila por movimiento, ordenada por producto y fecha, el saldo va acumulando) y al final una tabla corta Producto | Queda. Cuando la respuesta tenga varios datos, usá tablas markdown en vez de párrafos. Si no dicen empresa ni período, respondé por todas las empresas y aclaralo; 'este mes' = mes de hoy.",
     messages: [{ role: "user", content: `Hoy es ${hoy}. Pregunta: ${q}\n\n${datos || "(no hay datos que esta persona pueda ver)"}` }],
   } as any);
   if (r.stop_reason === "refusal") return json({ error: "No puedo responder eso" }, 422);
@@ -303,9 +313,10 @@ const esquemaFactura = {
       type: "array", description: "Renglones del detalle de la factura (productos o servicios), en el orden en que aparecen. Vacío si la factura no tiene detalle.",
       items: {
         type: "object", additionalProperties: false,
-        required: ["descripcion", "codigo", "cantidad", "unidad", "precio_unit"],
+        required: ["descripcion", "codigo", "cantidad", "unidad", "precio_unit", "es_mercaderia"],
         properties: {
           descripcion: { type: "string", description: "Descripción del producto o servicio, tal como figura" },
+          es_mercaderia: { type: "boolean", description: "true si es una cosa física que se puede CONTAR y guardar en un depósito (mercadería, repuestos, insumos, materiales). false si es un servicio o algo que no se cuenta: flete, envío, mano de obra, instalación, reparación, mantenimiento, honorarios, alquiler, abono, suscripción, licencia, seguro, comisión, intereses, impuestos, percepciones, bonificaciones o descuentos" },
           codigo: { type: "string", description: "Código o SKU del producto si figura, o vacío" },
           cantidad: { type: "number", description: "Cantidad facturada" },
           unidad: { type: "string", description: "Unidad de medida (unidad, kg, litro, caja, m, etc.); 'unidad' si no figura" },
@@ -331,8 +342,8 @@ const esquemaRemito = {
     transporte: { type: "string" },
     firmado: { type: "boolean", description: "true si tiene firma o aclaración de quien recibió" },
     sentido: { type: "string", enum: ["salida", "entrada", "no_se"], description: "salida = lo hizo una empresa del grupo para entregar a un cliente; entrada = lo hizo un proveedor y la mercadería la recibe una empresa del grupo" },
-    items: { type: "array", items: { type: "object", additionalProperties: false, required: ["descripcion", "codigo", "cantidad", "unidad", "precio_unit"], properties: {
-      descripcion: { type: "string" }, codigo: { type: "string" }, cantidad: { type: "number" }, unidad: { type: "string" }, precio_unit: { type: "number", description: "Precio unitario si el remito lo muestra (sin IVA); 0 si no tiene precios" } } } },
+    items: { type: "array", items: { type: "object", additionalProperties: false, required: ["descripcion", "codigo", "cantidad", "unidad", "precio_unit", "es_mercaderia"], properties: {
+      es_mercaderia: { type: "boolean", description: "true si es una cosa física que se puede CONTAR y guardar en un depósito (mercadería, repuestos, insumos, materiales). false si es un servicio o algo que no se cuenta: flete, envío, mano de obra, instalación, reparación, mantenimiento, honorarios, alquiler, abono, suscripción, licencia, seguro, comisión, intereses, impuestos, percepciones, bonificaciones o descuentos" }, descripcion: { type: "string" }, codigo: { type: "string" }, cantidad: { type: "number" }, unidad: { type: "string" }, precio_unit: { type: "number", description: "Precio unitario si el remito lo muestra (sin IVA); 0 si no tiene precios" } } } },
     observaciones: { type: "string" },
   },
 };

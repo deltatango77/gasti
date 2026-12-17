@@ -505,7 +505,7 @@ async function crearCompraAuto(x, emp, jpg, yo) {
     const fp = await sb.from("facturas_prov").insert({ proveedor_id: prov.id, empresa_id: emp.id, tipo: x.tipo || null, numero: x.numero || null, fecha: x.fecha || hoy(), vencimiento: x.vencimiento || null, monto: total, moneda: x.moneda || "ARS", iva: iva || null, concepto: x.concepto || null, foto_path: foto }).select().single();
     if (fp.error) return nada("No pude cargarla en Proveedores: " + fp.error.message.replace(/^.*?: /, ""));
     const its = (Array.isArray(x.items) ? x.items : []).filter((i) => Number(i.cantidad) > 0 && (i.descripcion || i.codigo));
-    let enStock = 0; if (its.length) { const e = await sb.from("factura_items").insert(its.map((i) => ({ factura_prov_id: fp.data.id, producto_id: null, descripcion: String(i.descripcion || i.codigo).slice(0, 200), codigo: i.codigo || null, unidad: i.unidad || null, cantidad: Number(i.cantidad), precio_unit: Number(i.precio_unit) || 0, nuevo: true }))); if (!e.error) enStock = its.length; }
+    let enStock = 0; if (its.length) { const e = await sb.from("factura_items").insert(its.map((i) => ({ factura_prov_id: fp.data.id, producto_id: null, descripcion: String(i.descripcion || i.codigo).slice(0, 200), codigo: i.codigo || null, unidad: i.unidad || null, cantidad: Number(i.cantidad), precio_unit: Number(i.precio_unit) || 0, nuevo: i.es_mercaderia !== false }))); if (!e.error) enStock = its.length; }
     const f2 = (await sb.from("facturas_prov").select("oc_id").eq("id", fp.data.id).maybeSingle()).data;
     const oc = f2?.oc_id ? (await sb.from("ordenes_compra").select("id,numero,items,remito_path,op_numero,op_aprobada,origen,condiciones").eq("id", f2.oc_id).maybeSingle()).data : null;
     let ctl = "", stockTxt = enStock ? ` ${enStock} producto${enStock === 1 ? " entró" : "s entraron"} al stock.` : "";
@@ -582,6 +582,27 @@ function confirmarEliminar(titulo, tipo) {
   if (!/comprobantes\.html/.test(location.pathname)) { const a = document.createElement("a"); a.className = "bcomp"; a.href = "comprobantes.html"; a.innerHTML = '📂<span class="tx">&nbsp;Comprobantes</span>'; bar.insertBefore(a, ref); }
 })();
 
+/* Markdown simple de las respuestas de Gasti → HTML (tablas, negritas, listas, títulos). Todo el texto pasa por esc(). */
+function mdHtml(t) {
+  const inl = (x) => esc(x).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+  const out = [], L = String(t || "").replace(/\r/g, "").split("\n");
+  for (let i = 0; i < L.length; i++) {
+    const l = L[i];
+    if (/^\s*\|.*\|\s*$/.test(l) && /^\s*\|?\s*:?-{2,}/.test(L[i + 1] || "")) {
+      const celdas = (x) => x.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+      const cab = celdas(l); i += 2; const filas = [];
+      while (i < L.length && /^\s*\|.*\|\s*$/.test(L[i])) filas.push(celdas(L[i++])); i--;
+      const num = (c) => /^[−\-+]?\s*(US)?\$?\s*[\d.,]+\s*[a-z%]{0,6}$/i.test(c);
+      out.push(`<div style="overflow-x:auto"><table><thead><tr>${cab.map((c) => `<th>${inl(c)}</th>`).join("")}</tr></thead><tbody>${filas.map((f) => `<tr>${f.map((c) => `<td${num(c) ? ' class="n"' : ""}>${inl(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`);
+    } else if (/^\s*[-*•]\s+/.test(l)) {
+      const it = []; while (i < L.length && /^\s*[-*•]\s+/.test(L[i])) it.push(L[i++].replace(/^\s*[-*•]\s+/, "")); i--;
+      out.push(`<ul>${it.map((x) => `<li>${inl(x)}</li>`).join("")}</ul>`);
+    } else if (/^#{1,4}\s+/.test(l)) out.push(`<h3>${inl(l.replace(/^#+\s+/, ""))}</h3>`);
+    else if (l.trim()) out.push(`<p>${inl(l)}</p>`);
+  }
+  return out.join("");
+}
+
 /* Barra de preguntas rápidas: "¿cuánto stock tengo?", "¿cuánto nos deben?"… Gasti responde con los datos que esta persona puede ver */
 (function barraPreguntas() {
   const pag = location.pathname;
@@ -605,7 +626,14 @@ function confirmarEliminar(titulo, tipo) {
       #gpreg .resp{max-width:900px;margin:10px auto 0;background:#f7f9fc;border:1px solid #dde2ec;border-radius:12px;padding:12px 40px 12px 14px;white-space:pre-wrap;line-height:1.45;position:relative;font-size:15px}
       #gpreg .resp .x{position:absolute;top:6px;right:8px;background:none;border:0;font-size:20px;cursor:pointer;color:#666}
       #gpreg .resp .q{font-weight:700;margin-bottom:4px;color:#555;font-size:13px}
-      body.prov #gpreg{display:none}`;
+      body.prov #gpreg{display:none}
+      #gpreg .resp{white-space:normal;max-height:70vh;overflow:auto}
+      #gpreg .md p{margin:0 0 8px}#gpreg .md h3{font-size:16px;margin:10px 0 6px}#gpreg .md ul{margin:0 0 8px;padding-left:20px}
+      #gpreg .md table{border-collapse:collapse;margin:6px 0 12px;font-size:14px;background:#fff;width:100%}
+      #gpreg .md th{background:#eef2f9;text-align:left;font-weight:700;padding:6px 8px;border:1px solid #dde2ec;white-space:nowrap}
+      #gpreg .md td{padding:5px 8px;border:1px solid #e6e9f0;vertical-align:top}
+      #gpreg .md td.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+      #gpreg .md tr:nth-child(even) td{background:#fafbfd}`;
     document.head.appendChild(st);
     const box = document.createElement("div"); box.id = "gpreg";
     box.innerHTML = `<form autocomplete="off"><input id="gpregQ" placeholder="💬 Preguntale a Gasti lo que quieras" aria-label="Pregunta para Gasti" maxlength="500"><button class="btn pri" type="submit">Preguntar</button></form>
@@ -627,7 +655,7 @@ function confirmarEliminar(titulo, tipo) {
         if (error) { let m = ""; try { m = (await error.context.json()).error; } catch (_) {} throw new Error(m || "No pude responder ahora. Probá de nuevo en un rato."); }
         txt = data?.respuesta || "No encontré una respuesta.";
       } catch (x) { txt = "⚠️ " + (x.message || x); }
-      resp.innerHTML = `<button class="x" type="button" aria-label="Cerrar">×</button><div class="q">${esc(q)}</div>${esc(txt).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")}`;
+      resp.innerHTML = `<button class="x" type="button" aria-label="Cerrar">×</button><div class="q">${esc(q)}</div><div class="md">${mdHtml(txt)}</div>`;
       resp.querySelector(".x").onclick = () => { resp.classList.add("hide"); inp.value = ""; };
       ocupado = false;
     }
