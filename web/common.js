@@ -490,7 +490,7 @@ async function crearVentaAuto(x, emp, jpg, yo) {
     return { ok: true, id: fv.data.id, html: `<b>💰 ${nc ? "Nota de crédito EMITIDA" : "Factura EMITIDA"} — cargada sola en Ventas.</b> La hizo <b>${esc(emp.nombre)}</b> a <b>${esc(cli.nombre)}</b>${cliNuevo ? " (cliente nuevo, dado de alta)" : ""}: ${esc(tipo)} ${esc(x.numero || "")} por <b>${esc(fmt(total, fila.moneda))}</b>. ${nc ? "Resta de lo facturado y de lo que te deben." : "Quedó para cobrar."}${enStock ? ` ${enStock} producto${enStock === 1 ? (nc ? " volvió al" : " salió del") : (nc ? "s volvieron al" : "s salieron del")} stock.` : ""}${ctl}` };
   } catch (e) { return nada("Algo falló: " + String(e.message || e)); }
 }
-// Factura RECIBIDA de un proveedor → Proveedores (a pagar, con detalle que entra al stock)
+// Factura RECIBIDA de un proveedor → Proveedores (a pagar e IVA; el stock entra con el remito, no con la factura)
 async function crearCompraAuto(x, emp, jpg, yo) {
   const nada = (motivo) => ({ ok: false, motivo });
   if (!emp) return nada("No pude saber a cuál de nuestras empresas le facturaron.");
@@ -508,10 +508,10 @@ async function crearCompraAuto(x, emp, jpg, yo) {
     let enStock = 0; if (its.length) { const e = await sb.from("factura_items").insert(its.map((i) => ({ factura_prov_id: fp.data.id, producto_id: null, descripcion: String(i.descripcion || i.codigo).slice(0, 200), codigo: i.codigo || null, unidad: i.unidad || null, cantidad: Number(i.cantidad), precio_unit: Number(i.precio_unit) || 0, nuevo: i.es_mercaderia !== false }))); if (!e.error) enStock = its.length; }
     const f2 = (await sb.from("facturas_prov").select("oc_id").eq("id", fp.data.id).maybeSingle()).data;
     const oc = f2?.oc_id ? (await sb.from("ordenes_compra").select("id,numero,items,remito_path,op_numero,op_aprobada,origen,condiciones").eq("id", f2.oc_id).maybeSingle()).data : null;
-    let ctl = "", stockTxt = enStock ? ` ${enStock} producto${enStock === 1 ? " entró" : "s entraron"} al stock.` : "";
+    let ctl = "", stockTxt = enStock ? ` 📦 El stock no se toca con la factura: ${enStock === 1 ? "el producto entra" : "los " + enStock + " productos entran"} cuando llegue el remito.` : "";
     if (oc) {
       const delRemito = oc.remito_path && oc.origen !== "factura";
-      if (delRemito && enStock) stockTxt = " La mercadería ya había entrado al stock con el remito (no se duplica).";
+      if (delRemito && enStock) stockTxt = " 📦 La mercadería ya había entrado al stock con el remito.";
       if (oc.origen !== "factura") { const dif = gxComparar(its, oc.items, "la factura", delRemito ? "el remito" : "la orden de compra"); ctl = htmlControl(dif, "La factura y " + (delRemito ? "el remito" : "la orden de compra")); await sb.from("ordenes_compra").update({ control: dif.length ? "Factura vs " + (delRemito ? "remito" : "OC") + ": " + dif.join(" · ") : "Factura coincide con " + (delRemito ? "el remito" : "la OC") }).eq("id", oc.id); }
     }
     const pago = oc?.op_numero ? `💸 Como la mercadería ya llegó, salió la <b>orden de pago ${esc(oc.op_numero)}</b>${oc.op_aprobada ? "" : " para aprobar"}.` : oc && its.length ? `🚚 Todavía no llegó la mercadería: <b>el pago se habilita cuando llegue el remito</b> (sale la orden de pago sola).` : "Quedó para pagar.";

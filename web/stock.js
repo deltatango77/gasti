@@ -45,7 +45,6 @@ async function iniciar() {
   if (localStorage.getItem("gasti-empresa") !== null) F.empresa = empresaGuardada(misEmpresas());
   await cargar(); render();
   barraEmpresa(misEmpresas(), (v) => { F.empresa = v; F.prod = ""; render(); });
-  if (tab !== "viejas") autoViejas().catch(() => localStorage.removeItem("gasti-viejas-lock"));
 }
 async function cargar() {
   const [p, m] = await Promise.all([sb.from("productos").select("*").order("nombre"), sb.from("mov_stock").select("*").order("fecha").order("id").limit(100000)]);
@@ -58,7 +57,7 @@ async function cargar() {
 }
 function render() {
   const b = (t, n) => `<button data-t="${t}" class="${tab === t ? "on" : ""}">${n}</button>`;
-  main.innerHTML = `<div class="tabs">${b("productos", "Productos y stock")}${b("movs", "📈 Entradas y salidas")}${b("remitos", "🚚 Ingresar remitos")}${b("inventario", "📋 Inventario")}${b("reporte", "📊 Unidades del período")}${b("viejas", "📥 Facturas ya cargadas")}</div><div id="tab"></div>`;
+  main.innerHTML = `<div class="tabs">${b("productos", "Productos y stock")}${b("movs", "📈 Entradas y salidas")}${b("remitos", "🚚 Ingresar remitos")}${b("inventario", "📋 Inventario")}${b("reporte", "📊 Unidades del período")}</div><div id="tab"></div>`;
   main.querySelector(".tabs").onclick = (e) => { const t = e.target.dataset.t; if (t) { tab = t; render(); } };
   ({ productos: vistaProductos, movs: vistaMovs, remitos: vistaRemitos, inventario: vistaInventario, reporte: vistaReporte, viejas: vistaViejas }[tab] || vistaProductos)();
 }
