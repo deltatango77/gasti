@@ -16,3 +16,6 @@ create function cron.schedule(a text, b text, c text) returns bigint language sq
 create function cron.unschedule(a text) returns boolean language sql as $$ select true $$;
 -- Supabase default privileges: functions executable by anon/authenticated
 alter default privileges in schema public grant execute on functions to anon, authenticated, service_role;
+-- (16/12) para asesores.sql: fecha de alta y auth.jwt() con el mail del usuario (request.jwt.claims = '{"email": ...}')
+alter table auth.users add column if not exists created_at timestamptz default now();
+create or replace function auth.jwt() returns jsonb language sql stable as $$ select coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb $$;

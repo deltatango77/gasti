@@ -2,13 +2,13 @@
 \set VERBOSITY terse
 create or replace function pg_temp.r(t text, ok boolean) returns void language plpgsql as $$ begin raise notice '% %', case when ok then 'OK   ' else 'FALLA' end, t; end $$;
 begin; set local role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-0000000000e1',true);
-do $$ begin insert into gastos (empresa_id,comercio,categoria,tipo_comprobante,monto,iva,medio_pago) values (1,'Restaurante','Comida','Factura A',1210,210,'beneficio_iva');
+do $$ begin insert into gastos (empresa_id,comercio,categoria,tipo_comprobante,monto,iva,medio_pago,cuit,nro_comprobante) values (1,'Restaurante','Comida','Factura A',1210,210,'beneficio_iva','30-54808315-6','0009-00000001');
   perform pg_temp.r('Mitad del IVA: no en comida', false); exception when others then perform pg_temp.r('Mitad del IVA: no en comida', true); end $$;
-do $$ begin insert into gastos (empresa_id,comercio,categoria,tipo_comprobante,monto,iva,medio_pago) values (1,'Super','Supermercado','Factura B',1210,210,'beneficio_iva');
+do $$ begin insert into gastos (empresa_id,comercio,categoria,tipo_comprobante,monto,iva,medio_pago,cuit,nro_comprobante) values (1,'Super','Supermercado','Factura B',1210,210,'beneficio_iva','30-54808315-6','0009-00000002');
   perform pg_temp.r('Mitad del IVA: no con factura B', false); exception when others then perform pg_temp.r('Mitad del IVA: no con factura B', true); end $$;
-do $$ begin insert into gastos (empresa_id,comercio,categoria,tipo_comprobante,monto,iva,medio_pago) values (1,'Super','Supermercado','Factura A',1000,900,'beneficio_iva');
+do $$ begin insert into gastos (empresa_id,comercio,categoria,tipo_comprobante,monto,iva,medio_pago,cuit,nro_comprobante) values (1,'Super','Supermercado','Factura A',1000,900,'beneficio_iva','30-54808315-6','0009-00000003');
   perform pg_temp.r('Mitad del IVA: no se infla el IVA', false); exception when others then perform pg_temp.r('Mitad del IVA: no se infla el IVA', true); end $$;
-do $$ declare b numeric; begin insert into gastos (id,empresa_id,comercio,categoria,tipo_comprobante,monto,iva,medio_pago,beneficio) values ('14000000-0000-0000-0000-000000000001',1,'YPF','Combustible','Factura A',12100,2100,'beneficio_iva',999999);
+do $$ declare b numeric; begin insert into gastos (id,empresa_id,comercio,categoria,tipo_comprobante,monto,iva,medio_pago,beneficio,cuit,nro_comprobante) values ('14000000-0000-0000-0000-000000000001',1,'YPF','Combustible','Factura A',12100,2100,'beneficio_iva',999999,'30-54808315-6','0009-00000004');
   select beneficio into b from gastos where id='14000000-0000-0000-0000-000000000001';
   perform pg_temp.r('Mitad del IVA: el monto lo calcula el sistema (no se elige)', b = 1050); end $$;
 do $$ declare b numeric; begin update gastos set beneficio = 500000 where id='14000000-0000-0000-0000-000000000001';
