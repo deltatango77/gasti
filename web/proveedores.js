@@ -552,6 +552,10 @@ async function subirDoc(prov, req, file, nombre) {
   if (error) { sb.storage.from("tickets").remove([path]); toast("No se pudo guardar: " + error.message); return false; }
   return true;
 }
+// La constancia que sube el proveedor la revisan admin, gerente o compras (el resto de los documentos, el admin)
+const CONST_PROV = "Constancia de inscripción del proveedor";
+const esConstProv = (d) => d?.nombre === CONST_PROV && !d.doc_id;
+const revisa = (d) => esAdmin() || (esConstProv(d) && ["gerente", "compras"].includes(yo?.rol));
 function fichaProv(p) {
   if (!p) return;
   document.querySelector(".prevx")?.remove();
@@ -562,7 +566,7 @@ function fichaProv(p) {
      <b>${esc(r ? r.nombre : d.nombre || d.archivo || "Documento")}</b>${r && !r.obligatorio ? ' <span class="mut">(opcional)</span>' : ""}
      ${d ? `<div class="mut"><span class="badge ${DOCE[d.estado][1]}">${DOCE[d.estado][0]}</span> ${esc(d.archivo || "")} · ${esc(new Date(d.creado).toLocaleDateString("es-AR"))}${d.motivo ? " · " + esc(d.motivo) : ""}</div>` : `<div class="mut">${r?.obligatorio ? "Falta" : "No subido"}${r?.detalle ? " · " + esc(r.detalle) : ""}</div>`}
      <div class="acc" style="justify-content:flex-start">${d && urls[d.path] ? `<a class="btn sm" href="${esc(urls[d.path])}" target="_blank" rel="noopener">Ver</a>` : ""}
-     ${d && esAdmin() && d.estado !== "aprobado" ? '<button class="btn sm pri" data-ap type="button">Aprobar</button>' : ""}${d && esAdmin() && d.estado === "pendiente" ? '<button class="btn sm" data-re type="button">Rechazar</button>' : ""}
+     ${d && revisa(d) && d.estado !== "aprobado" ? (esConstProv(d) ? `<label class="mut" style="font-size:13px">Vence <input type="date" data-vence value="${esc(d.vence || "")}" style="width:auto"></label>` : "") + '<button class="btn sm pri" data-ap type="button">Aprobar</button>' : ""}${d && revisa(d) && d.estado === "pendiente" ? '<button class="btn sm" data-re type="button">Rechazar</button>' : ""}
      ${edita && r ? '<button class="btn sm" data-sub type="button">Subir yo</button>' : ""}</div></div></div>`;
   ov.innerHTML = `<div class="prevbox" style="max-width:760px"><div class="prevtop"><div style="flex:1"><h2 style="margin:0">${esc(p.nombre)}</h2><div class="mut">${esc([p.cuit && "CUIT " + p.cuit, p.condicion_iva, p.domicilio].filter(Boolean).join(" · "))}</div></div><button class="btn sm" data-vfac type="button">🧾 Ver facturas</button><button class="btn" data-x type="button">Cerrar</button></div>
    <div style="overflow:auto">
@@ -607,7 +611,9 @@ function fichaProv(p) {
     const req = reqs.find((x) => x.id === Number(box.dataset.req)), d = docs.find((x) => x.id === Number(box.dataset.doc));
     if (ev.target.closest("[data-sub]")) { const inp = document.createElement("input"); inp.type = "file"; inp.accept = "image/*,application/pdf"; inp.onchange = async () => { if (await subirDoc(p, req, inp.files[0])) re("Documento cargado."); }; return inp.click(); }
     if (ev.target.closest("[data-ap]")) {
-      const { error } = await sb.from("docs_proveedor").update({ estado: "aprobado", motivo: null }).eq("id", d.id); if (error) return toast(error.message);
+      const cambio = { estado: "aprobado", motivo: null };
+      if (esConstProv(d)) { const v = box.querySelector("[data-vence]")?.value; if (!v) return toast("Poné hasta cuándo vale la constancia (fijate la fecha en el PDF)."); cambio.vence = v; }
+      const { error } = await sb.from("docs_proveedor").update(cambio).eq("id", d.id); if (error) return toast(error.message.replace(/^.*?: /, ""));
       if (/cbu/i.test(req?.nombre || "") && !p.cbu) toast("Aprobado. Acordate de cargar el CBU en la ficha (solo el admin).", 5000);
       return re("Aprobado.");
     }

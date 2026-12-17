@@ -54,6 +54,9 @@ Deno.serve(async (req) => {
   try { body = await req.json(); } catch { return json({ error: "Pedido inválido" }, 400); }
   if (body.modo === "cotizacion") return cotizacion(body);
   if (body.modo === "serie") return serie(body);
+  // Tope de uso por persona (seguridad-4.sql): frena abusos y a quien ya no está activo. Si la función no está instalada, sigue.
+  const tope = await sb.rpc("usar_ia", { p_modo: String(body.modo || "ticket").slice(0, 20) });
+  if (tope.error && tope.error.code === "P0001") return json({ error: tope.error.message }, 429);
   if (body.modo === "factura") return conClaude(() => facturaProv(body));
   if (body.modo === "cobro") return conClaude(() => cobro(body));
   if (body.modo === "constancia") return conClaude(() => constancia(body));

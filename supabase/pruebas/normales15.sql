@@ -2,7 +2,7 @@
 \set VERBOSITY terse
 create or replace function pg_temp.r(t text, ok boolean) returns void language plpgsql as $$ begin raise notice '% %', case when ok then 'OK   ' else 'FALLA' end, t; end $$;
 begin; set local role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-0000000000e1',true);
-insert into gastos (id,empresa_id,fecha,comercio,categoria,tipo_comprobante,monto,iva,medio_pago) values ('15000000-0000-0000-0000-000000000001',1,'2026-11-10','Coto','Supermercado','Factura A',24200,4200,'beneficio_iva');
+insert into gastos (id,empresa_id,fecha,comercio,categoria,tipo_comprobante,monto,iva,medio_pago,cuit,nro_comprobante) values ('15000000-0000-0000-0000-000000000001',1,'2026-11-10','Coto','Supermercado','Factura A',24200,4200,'beneficio_iva','30-54808315-6','0009-00000005');
 commit;
 update gastos set estado='aprobado' where id='15000000-0000-0000-0000-000000000001';
 do $$ begin perform pg_temp.r('Supermercado factura A: mitad del IVA = 2100', (select beneficio from gastos where id='15000000-0000-0000-0000-000000000001') = 2100); end $$;
