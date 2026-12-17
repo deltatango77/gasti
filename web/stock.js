@@ -2,8 +2,8 @@
 {
 $("gs").innerHTML = GASTI_SVG;
 const main = $("main");
-let ses = null, yo = null, empresas = [], prods = [], movs = [], ocs = [], fvs = [], provs = [], tab = new URLSearchParams(location.search).get("tab") || "productos";
-const F = { empresa: "", desde: hoy().slice(0, 8) + "01", hasta: hoy(), prod: "" };
+let ses = null, yo = null, empresas = [], prods = [], movs = [], ocs = [], fvs = [], provs = [], fps = [], rvs = [], clis = [], tab = new URLSearchParams(location.search).get("tab") || "productos";
+const F = { empresa: "", desde: (() => { const d = new Date(hoy() + "T12:00:00"); d.setMonth(d.getMonth() - 2, 1); return d.toISOString().slice(0, 10); })(), hasta: hoy(), prod: "" };
 const nomEmp = (id) => empresas.find((e) => e.id === Number(id))?.nombre || "";
 const prod = (id) => prods.find((p) => p.id === Number(id)) || {};
 const esAdmin = () => yo?.rol === "admin";
@@ -14,6 +14,20 @@ const cant = (n) => Number(n).toLocaleString("es-AR", { maximumFractionDigits: 3
 const dec = (v) => (v ? String(v).replace(".", ",") : "");
 const stockDe = (id) => movs.filter((m) => m.producto_id === id).reduce((t, m) => t + (m.tipo === "salida" ? -1 : 1) * Number(m.cantidad), 0);
 const prodVis = () => prods.filter((p) => misEmpresas().some((e) => e.id === p.empresa_id) && (!F.empresa || String(p.empresa_id) === F.empresa));
+/* Cuánto suma o resta cada movimiento, y de qué comprobante viene */
+const delta = (m) => (m.tipo === "salida" ? -1 : 1) * Number(m.cantidad);
+const nroFv = (f) => f.tipo + " " + String(f.punto_venta || 0).padStart(5, "0") + "-" + String(f.numero || "").padStart(8, "0");
+function origenMov(m) {
+  const o = ocs.find((x) => x.id === m.oc_id), f = fvs.find((x) => x.id === m.factura_venta_id), fp = fps.find((x) => x.id === m.factura_prov_id), rv = rvs.find((x) => x.id === m.remito_venta_id);
+  const pv = (id) => provs.find((x) => x.id === id)?.nombre || "", cl = (id) => clis.find((x) => x.id === id)?.nombre || "";
+  const l = [];
+  if (o) l.push("🚚 Remito de compra " + o.numero + (pv(o.proveedor_id) ? " · " + pv(o.proveedor_id) : ""));
+  if (fp) l.push("🧾 Factura de compra " + [fp.tipo, fp.numero].filter(Boolean).join(" ") + (pv(fp.proveedor_id) ? " · " + pv(fp.proveedor_id) : ""));
+  if (rv) l.push("📤 Remito de entrega " + rv.numero + (cl(rv.cliente_id) ? " · " + cl(rv.cliente_id) : ""));
+  if (f) l.push((/nota de cr/i.test(f.tipo) ? "↩️ " : "💰 ") + nroFv(f) + (cl(f.cliente_id) ? " · " + cl(f.cliente_id) : ""));
+  if (m.nota && !l.some((x) => x.includes(m.nota))) l.push(m.tipo === "ajuste" ? "⚖️ " + m.nota : m.nota);
+  return l.join(" · ") || (m.tipo === "ajuste" ? "⚖️ Ajuste" : m.tipo === "entrada" ? "Entrada manual" : "Salida manual");
+}
 const TIPO = { entrada: ["Entrada", "b-aprobado"], salida: ["Salida", "b-rechazado"], ajuste: ["Ajuste", "b-observado"] };
 
 async function iniciar() {
@@ -37,10 +51,12 @@ async function cargar() {
   prods = p.data || []; movs = m.data || [];
   const [o, f, v] = await Promise.all([sb.from("ordenes_compra").select("id,numero,empresa_id,proveedor_id,items,estado,remito_path,remito_fecha,fecha").neq("estado", "anulada").order("id", { ascending: false }).limit(2000), sb.from("facturas_venta").select("id,empresa_id,cliente_id,tipo,punto_venta,numero,fecha,estado").eq("estado", "emitida").order("fecha", { ascending: false }).limit(2000), sb.from("proveedores").select("id,nombre")]);
   ocs = o.data || []; fvs = f.data || []; provs = v.data || [];
+  const [fp, rv, cl] = await Promise.all([sb.from("facturas_prov").select("id,tipo,numero,proveedor_id").order("fecha", { ascending: false }).limit(3000), sb.from("remitos_venta").select("id,numero,cliente_id").order("fecha", { ascending: false }).limit(3000), sb.from("clientes").select("id,nombre").limit(3000)]);
+  fps = fp.data || []; rvs = rv.data || []; clis = cl.data || [];
 }
 function render() {
   const b = (t, n) => `<button data-t="${t}" class="${tab === t ? "on" : ""}">${n}</button>`;
-  main.innerHTML = `<div class="tabs">${b("productos", "Productos y stock")}${b("movs", "Movimientos")}${b("remitos", "🚚 Ingresar remitos")}${b("inventario", "📋 Inventario")}${b("reporte", "📊 Unidades del período")}${b("viejas", "📥 Facturas ya cargadas")}</div><div id="tab"></div>`;
+  main.innerHTML = `<div class="tabs">${b("productos", "Productos y stock")}${b("movs", "📈 Entradas y salidas")}${b("remitos", "🚚 Ingresar remitos")}${b("inventario", "📋 Inventario")}${b("reporte", "📊 Unidades del período")}${b("viejas", "📥 Facturas ya cargadas")}</div><div id="tab"></div>`;
   main.querySelector(".tabs").onclick = (e) => { const t = e.target.dataset.t; if (t) { tab = t; render(); } };
   ({ productos: vistaProductos, movs: vistaMovs, remitos: vistaRemitos, inventario: vistaInventario, reporte: vistaReporte, viejas: vistaViejas }[tab] || vistaProductos)();
 }
@@ -59,7 +75,7 @@ function vistaProductos() {
    ${l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Producto</th><th>Empresa</th><th class="num">Stock</th><th class="num">Mínimo</th><th class="num">Último costo</th><th class="num">Valor</th><th></th></tr></thead><tbody id="pT">
    ${l.map((p) => { const s = stockDe(p.id), bajo = Number(p.stock_min) > 0 && s <= Number(p.stock_min);
      return `<tr data-p="${p.id}" data-n="${esc((p.nombre + " " + (p.codigo || "")).toLowerCase())}"${p.activo ? "" : ' style="opacity:.5"'}><td><b>${esc(p.nombre)}</b><div class="mut">${esc([p.codigo, p.unidad].filter(Boolean).join(" · "))}</div></td><td>${esc(nomEmp(p.empresa_id))}</td><td class="num"><b style="color:${bajo ? "#c0260a" : "inherit"}">${esc(cant(s))}</b> <span class="mut">${esc(p.unidad)}</span></td><td class="num">${Number(p.stock_min) ? esc(cant(p.stock_min)) : "—"}</td><td class="num">${esc(fmt(p.costo, p.moneda))}</td><td class="num">${esc(fmt(Math.max(0, s) * Number(p.costo), p.moneda))}</td>
-      <td class="wide"><div class="acc"><button class="btn sm" data-ver type="button">Movimientos</button>${puedeCargar(p.empresa_id) ? '<button class="btn sm" data-ed type="button">Editar</button>' : ""}</div></td></tr>`; }).join("")}</tbody></table></div>` : '<p class="mut">Todavía no hay productos.</p>'}
+      <td class="wide"><div class="acc"><button class="btn sm" data-ver type="button">📈 Cómo se movió</button>${puedeCargar(p.empresa_id) ? '<button class="btn sm" data-ed type="button">Editar</button>' : ""}</div></td></tr>`; }).join("")}</tbody></table></div>` : '<p class="mut">Todavía no hay productos.</p>'}
    ${emps.length ? '<div class="card" style="margin-top:16px" id="pForm"></div>' : ""}`;
   onEmp(vistaProductos);
   $("qBus").oninput = () => { const q = $("qBus").value.trim().toLowerCase(); T.querySelectorAll("#pT tr").forEach((tr) => tr.classList.toggle("hide", !!q && !tr.dataset.n.includes(q))); };
@@ -92,13 +108,27 @@ function vistaProductos() {
 function vistaMovs() {
   const T = $("tab"), ps = prodVis(), carga = ps.some((p) => puedeCargar(p.empresa_id));
   const l = movs.filter((m) => m.fecha >= F.desde && m.fecha <= F.hasta && ps.some((p) => p.id === m.producto_id) && (!F.prod || String(m.producto_id) === F.prod)).reverse();
+  const antes = (pid) => movs.filter((m) => m.producto_id === pid && m.fecha < F.desde).reduce((t, m) => t + delta(m), 0);
+  const per = `del ${fechaLinda(F.desde)} al ${fechaLinda(F.hasta)}`;
+  // Sin producto elegido: por cada producto, cuánto había, cuánto entró, cuánto salió y cuánto queda
+  const resumen = () => { const filas = ps.map((p) => { const mm = l.filter((m) => m.producto_id === p.id), ini = antes(p.id), ent = mm.filter((m) => delta(m) > 0).reduce((t, m) => t + delta(m), 0), sal = mm.filter((m) => delta(m) < 0).reduce((t, m) => t - delta(m), 0); return { p, ini, ent, sal, fin: ini + ent - sal, n: mm.length }; }).filter((x) => x.n || x.ini);
+    return filas.length ? `<h2 style="font-size:20px;margin:14px 0 4px">Cómo se movió cada producto</h2><p class="mut" style="margin-top:0">${esc(per)}. Tocá un producto para ver cada entrada y salida, de qué comprobante vino y cuánto fue quedando.</p>
+     <div class="scroll"><table class="stack"><thead><tr><th>Producto</th><th class="num">Había</th><th class="num" style="color:#137a3a">+ Entró</th><th class="num" style="color:#c0260a">− Salió</th><th class="num">= Queda</th><th></th></tr></thead><tbody id="rT">
+     ${filas.map((x) => `<tr data-p="${x.p.id}" style="cursor:pointer"><td><b>${esc(x.p.nombre)}</b><div class="mut">${esc(nomEmp(x.p.empresa_id))}</div></td><td class="num">${esc(cant(x.ini))}</td><td class="num" style="color:#137a3a"><b>${x.ent ? "+" + esc(cant(x.ent)) : "—"}</b></td><td class="num" style="color:#c0260a"><b>${x.sal ? "−" + esc(cant(x.sal)) : "—"}</b></td><td class="num"><b>${esc(cant(x.fin))}</b> <span class="mut">${esc(x.p.unidad)}</span></td><td><button class="btn sm" type="button">Ver detalle</button></td></tr>`).join("")}</tbody></table></div>` : '<p class="mut">No hay movimientos en el período.</p>'; };
+  // Producto elegido: ficha con cada movimiento en orden, + o −, comprobante y saldo que va quedando
+  const ficha = () => { const p = prod(F.prod), mm = [...l].reverse(); let saldo = antes(p.id); const ini = saldo;
+    const filas = mm.map((m) => { const d = delta(m); saldo += d; return `<tr data-m="${m.id}"><td>${esc(fechaLinda(m.fecha))}</td><td>${esc(origenMov(m))}</td><td class="num" style="color:#137a3a"><b>${d > 0 ? "+" + esc(cant(d)) : ""}</b></td><td class="num" style="color:#c0260a"><b>${d < 0 ? "−" + esc(cant(-d)) : ""}</b></td><td class="num"><b>${esc(cant(saldo))}</b></td><td>${puedeCargar(m.empresa_id) ? '<button class="btn sm" data-del type="button">Borrar</button>' : ""}</td></tr>`; });
+    const ent = mm.filter((m) => delta(m) > 0).reduce((t, m) => t + delta(m), 0), sal = mm.filter((m) => delta(m) < 0).reduce((t, m) => t - delta(m), 0);
+    return `<div class="card" style="margin:14px 0 10px"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><h2 style="font-size:22px;margin:0;flex:1">📦 ${esc(p.nombre || "")} <span class="mut" style="font-size:15px">· ${esc(nomEmp(p.empresa_id))} · ${esc(per)}</span></h2><button class="btn sm" id="fVolver" type="button">← Todos los productos</button></div>
+     <div class="kpis" style="margin-top:10px"><div class="kpi">Había<b>${esc(cant(ini))}</b></div><div class="kpi">+ Entró<b style="color:#137a3a">${esc(cant(ent))}</b></div><div class="kpi">− Salió<b style="color:#c0260a">${esc(cant(sal))}</b></div><div class="kpi main">= Queda<b>${esc(cant(ini + ent - sal))} ${esc(p.unidad || "")}</b></div></div></div>
+     ${filas.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Fecha</th><th>De dónde vino</th><th class="num" style="color:#137a3a">+ Entra</th><th class="num" style="color:#c0260a">− Sale</th><th class="num">Queda</th><th></th></tr></thead><tbody id="mT">
+     <tr class="mut"><td>${esc(fechaLinda(F.desde))}</td><td>Stock al empezar el período</td><td></td><td></td><td class="num"><b>${esc(cant(ini))}</b></td><td></td></tr>${filas.join("")}</tbody></table></div>` : '<p class="mut">Este producto no se movió en el período.</p>'}`; };
   T.innerHTML = `<div class="filt card" style="grid-template-columns:repeat(4,minmax(0,1fr))">${selEmp()}<div><label for="qP">Producto</label><select id="qP"><option value="">Todos</option>${ps.map((p) => `<option value="${p.id}"${String(p.id) === F.prod ? " selected" : ""}>${esc(p.nombre)}</option>`).join("")}</select></div><div><label for="qD">Desde</label><input id="qD" type="date" value="${esc(F.desde)}"></div><div><label for="qH">Hasta</label><input id="qH" type="date" value="${esc(F.hasta)}"></div></div>
    ${carga ? '<div style="display:flex;gap:8px;flex-wrap:wrap;margin:12px 0"><button class="btn pri" data-n="entrada" type="button">⬇️ Entrada</button><button class="btn" data-n="salida" type="button">⬆️ Salida</button><button class="btn" data-n="ajuste" type="button">⚖️ Ajuste</button></div><div id="nBox"></div>' : ""}
-   ${l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Fecha</th><th>Producto</th><th>Movimiento</th><th class="num">Cantidad</th><th>Origen</th><th></th></tr></thead><tbody id="mT">
-   ${l.map((m) => { const p = prod(m.producto_id), o = ocs.find((x) => x.id === m.oc_id), f = fvs.find((x) => x.id === m.factura_venta_id);
-     return `<tr data-m="${m.id}"><td>${esc(fechaLinda(m.fecha))}</td><td><b>${esc(p.nombre || "")}</b><div class="mut">${esc(nomEmp(m.empresa_id))}</div></td><td><span class="badge ${TIPO[m.tipo][1]}">${TIPO[m.tipo][0]}</span></td><td class="num"><b>${m.tipo === "salida" ? "−" : Number(m.cantidad) > 0 ? "+" : ""}${esc(cant(m.tipo === "salida" ? m.cantidad : m.cantidad))}</b> ${esc(p.unidad || "")}</td>
-      <td class="mut">${esc([o && "Remito de " + o.numero, f && f.tipo + " " + String(f.punto_venta || 0).padStart(5, "0") + "-" + String(f.numero || "").padStart(8, "0"), m.nota].filter(Boolean).join(" · "))}</td><td>${puedeCargar(m.empresa_id) ? '<button class="btn sm" data-del type="button">Borrar</button>' : ""}</td></tr>`; }).join("")}</tbody></table></div>` : '<p class="mut">No hay movimientos en el período.</p>'}`;
+   ${F.prod ? ficha() : resumen()}`;
   onEmp(vistaMovs);
+  $("rT")?.addEventListener("click", (e) => { const tr = e.target.closest("tr[data-p]"); if (tr) { F.prod = tr.dataset.p; vistaMovs(); } });
+  if ($("fVolver")) $("fVolver").onclick = () => { F.prod = ""; vistaMovs(); };
   $("qP").onchange = () => { F.prod = $("qP").value; vistaMovs(); };
   $("qD").onchange = () => { F.desde = $("qD").value || F.desde; vistaMovs(); };
   $("qH").onchange = () => { F.hasta = $("qH").value || F.hasta; vistaMovs(); };
