@@ -634,3 +634,47 @@ function confirmarEliminar(titulo, tipo) {
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", poner); else poner();
 })();
+
+/* Menú a la derecha (pantallas grandes): acciones de la barra azul + solapas de la pantalla, todo en una columna fija a la derecha */
+(function menuDerecha() {
+  if (!/(admin|proveedores|ventas|tesoreria|stock|contabilidad|empresa|comprobantes)\.html$/.test(location.pathname)) return;
+  const st = document.createElement("style");
+  st.textContent = `#gmenu{display:none}
+  @media (min-width:1000px){
+    body.gmenu-on{padding-right:250px}
+    #gmenu{display:block;position:fixed;top:0;right:0;bottom:0;width:250px;background:#fff;border-left:1px solid #e3e6ee;overflow-y:auto;padding:16px 14px 24px;z-index:40;box-shadow:-4px 0 18px rgba(0,0,0,.04)}
+    #gmenu h4{margin:14px 4px 6px;font:700 12px "Instrument Sans",sans-serif;text-transform:uppercase;letter-spacing:.06em;color:#7a8194}
+    #gmenu h4:first-child{margin-top:0}
+    #gmenu .acc{display:flex;flex-direction:column;gap:6px}
+    #gmenu .acc > a,#gmenu .acc > button,#gmenu .acc > label{display:flex;align-items:center;justify-content:flex-start;width:100%;box-sizing:border-box;color:#111!important;background:#f4f6fb!important;border:1px solid #dde2ec!important;border-radius:10px!important;padding:9px 12px!important;min-height:40px;text-decoration:none;font:600 15px "Instrument Sans",sans-serif!important;cursor:pointer;white-space:normal}
+    #gmenu .acc > a:hover,#gmenu .acc > button:hover,#gmenu .acc > label:hover{background:#e8ecf6}
+    #gmenu .acc .tx{display:inline!important}
+    #gmenu .tabs{flex-direction:column;flex-wrap:nowrap;gap:4px;margin:0}
+    #gmenu .tabs button,#gmenu .tabs a.tablink{width:100%;justify-content:flex-start;text-align:left;border-radius:10px;min-height:40px;box-sizing:border-box}
+    #gmenu .tabs > span{margin:6px 4px 0!important}
+    #gmenu .hide{display:none!important}
+    #gmenu #salir{margin-top:14px;background:#fff!important;color:#b42318!important;border-color:#f0c9c4!important}
+  }`;
+  document.head.appendChild(st);
+  function armar() {
+    const bar = document.querySelector(".bar"); if (!bar) return setTimeout(armar, 200);
+    let m = document.getElementById("gmenu");
+    if (!m) {
+      m = document.createElement("aside"); m.id = "gmenu"; m.setAttribute("aria-label", "Menú");
+      m.innerHTML = '<h4>Acciones</h4><div class="acc" id="gmAcc"></div><h4 id="gmTabsT" class="hide">En esta pantalla</h4><div id="gmTabs"></div><div class="acc" id="gmFin"></div>';
+      document.body.appendChild(m);
+    }
+    const grande = matchMedia("(min-width:1000px)").matches;
+    document.body.classList.toggle("gmenu-on", grande);
+    if (!grande) return;
+    // Botones de la barra azul (Central, Subir comprobante, Comprobantes, Asesores…) → columna derecha; Salir al final
+    [...bar.children].forEach((el) => { if (el.matches("a, button, label")) (el.id === "salir" ? m.querySelector("#gmFin") : m.querySelector("#gmAcc")).appendChild(el); });
+    // Solapas de la pantalla: cada vez que la pantalla las vuelve a dibujar, se mudan a la derecha (conservan sus clics)
+    const t = [...document.querySelectorAll(".tabs")].find((x) => !m.contains(x));
+    if (t) { const box = m.querySelector("#gmTabs"); box.innerHTML = ""; box.appendChild(t); m.querySelector("#gmTabsT").classList.remove("hide"); }
+  }
+  const go = () => { armar(); new MutationObserver(() => { const bar = document.querySelector(".bar"); if ((bar && [...bar.children].some((el) => el.matches("a, button, label"))) || [...document.querySelectorAll(".tabs")].some((x) => !document.getElementById("gmenu")?.contains(x))) armar(); }).observe(document.body, { childList: true, subtree: true }); };
+  let ancho = matchMedia("(min-width:1000px)").matches;
+  addEventListener("resize", () => { const a = matchMedia("(min-width:1000px)").matches; if (a !== ancho) location.reload(); });
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", go); else go();
+})();
