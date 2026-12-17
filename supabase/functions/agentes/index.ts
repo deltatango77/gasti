@@ -87,7 +87,7 @@ Deno.serve(async (req) => {
   if (!dueno) return json({ error: "Los asesores son privados" }, 403);
   const uid = u.user.id;
 
-  let body: { agente?: string; texto?: string; adjuntos?: Adj[] };
+  let body: { agente?: string; texto?: string; adjuntos?: Adj[]; voz?: boolean };
   try { body = await req.json(); } catch { return json({ error: "Pedido inválido" }, 400); }
   const id = String(body.agente ?? "");
   let agente = AGENTES[id];
@@ -159,7 +159,12 @@ Deno.serve(async (req) => {
     `Usá formato (listas, **negrita**, tablas en markdown) solo cuando ayude a leer. Recordá lo que se habló antes en la charla. ` +
     `Si te manda fotos, PDF o planillas, leelos con atención y respondé sobre su contenido concreto. ` +
     `Buscá en la web solo si la respuesta depende de algo que puede haber cambiado hace poco (precios, cotizaciones, normas, noticias, lanzamientos); ` +
-    `hacé una búsqueda (dos si no alcanza) y decí la fecha del dato. Si no sabés algo, decilo; no inventes.`;
+    `hacé una búsqueda (dos si no alcanza) y decí la fecha del dato. Si no sabés algo, decilo; no inventes.` +
+    (body.voz
+      ? `\n\nAHORA ESTÁN EN UNA LLAMADA DE VOZ: tu respuesta se va a leer en voz alta. Contestá como en una charla por teléfono: ` +
+        `frases cortas y naturales, en general 2 a 5 oraciones; nada de markdown, tablas, listas, emojis ni links. ` +
+        `Decí los números como se dicen ("unos tres millones de pesos"). Si el tema da para más, ofrecé seguir o mandárselo por escrito al chat.`
+      : "");
 
   const MODELO = (Deno.env.get("MODELO") || "claude-sonnet-5-5").trim();
   const RAPIDO = (Deno.env.get("MODELO_RAPIDO") || "claude-haiku-5-5").trim();

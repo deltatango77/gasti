@@ -86,6 +86,24 @@ body{overflow:hidden}
 .chip button{border:0!important;padding:0;background:#eee;border-radius:50%;width:22px;height:22px;cursor:pointer;flex:none}
 .pie button.ic{background:none;color:#54656f;font-size:22px;width:40px}
 .pie button.ic.on{background:#fde5df}
+.cab .borrar+.borrar{margin-left:0}
+.cab .tel{font-size:16px}
+.llam{position:fixed;inset:0;z-index:50;background:linear-gradient(180deg,#0f1a30,#1b2a4a 60%,#22365e);color:#fff;display:flex;flex-direction:column;align-items:center;padding:max(28px,env(safe-area-inset-top)) 20px max(28px,env(safe-area-inset-bottom));text-align:center}
+.llam .ll-top small{display:block;opacity:.7;font-size:14px}.llam .ll-top b{display:block;font:800 30px "Sofia Sans Condensed";margin:2px 0}.llam .ll-top span{opacity:.8;font-variant-numeric:tabular-nums}
+.llam .ll-av{margin:auto 0 18px;border-radius:50%;padding:10px;transition:box-shadow .3s}
+.llam .ll-av .av{width:150px;height:150px;font-size:70px}.llam .ll-av .av svg{width:100%;height:100%}
+.llam.oye .ll-av{animation:pulso 1.6s ease-in-out infinite}
+.llam.habla .ll-av{animation:pulso2 .9s ease-in-out infinite}
+@keyframes pulso{0%,100%{box-shadow:0 0 0 0 rgba(120,200,255,.45)}50%{box-shadow:0 0 0 18px rgba(120,200,255,0)}}
+@keyframes pulso2{0%,100%{box-shadow:0 0 0 4px rgba(255,255,255,.35)}50%{box-shadow:0 0 0 14px rgba(255,255,255,.12)}}
+.llam .ll-estado{font-size:19px;font-weight:600;min-height:26px}
+.llam .ll-oido{min-height:48px;max-width:520px;opacity:.8;font-size:15px;margin:8px 0 auto}
+.llam .ll-bot{display:flex;gap:28px;margin-top:22px}
+.llam .ll-bot button{width:68px;height:68px;border-radius:50%;border:0;background:rgba(255,255,255,.16);color:#fff;font-size:28px;cursor:pointer;position:relative}
+.llam .ll-bot button small{position:absolute;top:74px;left:50%;transform:translateX(-50%);font:600 12px "Instrument Sans";white-space:nowrap;opacity:.85}
+.llam .ll-bot button.on{background:#fff;color:#1b2a4a}
+.llam .ll-bot .rojo{background:#e5383b}.llam .ll-bot .rojo span{display:inline-block;transform:rotate(135deg)}
+.llam .ll-bot button:disabled{opacity:.35}
 </style>
 </head>
 <body>
@@ -292,7 +310,7 @@ function abrir(id) {
   actual = id; const a = AGENTES.find((x) => x.id === id);
   pendientes = [];
   $("app").classList.add("abierto");
-  $("conv").innerHTML = `<div class="cab"><button class="volver" id="volver" type="button" aria-label="Volver">‹</button>${av(a, 1)}<div><b>${esc(a.nombre)}</b><small>${esc(a.desc)}</small></div>${a.propio ? '<button class="borrar" id="editar" type="button" aria-label="Editar asesor" title="Editar asesor">✏️</button>' : ""}<button class="borrar" id="borrar" type="button" aria-label="Vaciar chat" title="Vaciar chat">🗑</button></div>
+  $("conv").innerHTML = `<div class="cab"><button class="volver" id="volver" type="button" aria-label="Volver">‹</button>${av(a, 1)}<div><b>${esc(a.nombre)}</b><small>${esc(a.desc)}</small></div><button class="borrar tel" id="llamar" type="button" aria-label="Llamar" title="Llamada de voz">📞</button>${a.propio ? '<button class="borrar" id="editar" type="button" aria-label="Editar asesor" title="Editar asesor">✏️</button>' : ""}<button class="borrar" id="borrar" type="button" aria-label="Vaciar chat" title="Vaciar chat">🗑</button></div>
     <div class="msgs" id="msgs"></div>
     <div class="chips hide" id="chips"></div>
     <div class="pie"><button class="ic" id="adj" type="button" aria-label="Adjuntar foto o archivo" title="Adjuntar foto o archivo">📎</button><input type="file" id="archivo" multiple accept="image/*,.pdf,.xlsx,.xls,.csv,.docx,.pptx,.txt" class="hide">
@@ -300,6 +318,7 @@ function abrir(id) {
     <button class="ic" id="mic" type="button" aria-label="Dictar" title="Dictar">🎤</button><button id="env" type="button" aria-label="Enviar">➤</button></div>`;
   $("volver").onclick = () => { actual = null; $("app").classList.remove("abierto"); pintarLista(); };
   if (a.propio) $("editar").onclick = () => editor(a.id);
+  $("llamar").onclick = iniciarLlamada;
   $("borrar").onclick = async () => {
     if (!(cache[id] || []).length) return;
     if (!confirm("¿Vaciar este chat? Se borra en todos tus dispositivos.")) return;
@@ -339,12 +358,14 @@ async function sumar(fs) {
   pintarChips();
 }
 
-async function enviar() {
-  const id = actual, txt = $("txt"), t = txt.value.trim();
+async function enviar(dicho) {
+  const id = actual, txt = $("txt"), porVoz = typeof dicho === "string", t = porVoz ? dicho.trim() : txt.value.trim();
   if ((!t && !pendientes.length) || enviando[id]) return;
+  const enLlamada = !!(llamada && llamada.id === id);
+  let ok = false;
   if (dictado) dictado.stop();
   const mios = pendientes; pendientes = []; pintarChips();
-  txt.value = ""; txt.oninput();
+  if (!porVoz) { txt.value = ""; txt.oninput(); }
   const yo = { rol: "user", contenido: t, adjuntos: [], creado: new Date().toISOString(), local: true };
   (cache[id] ||= []).push(yo); ultimo[id] = yo;
   enviando[id] = mios.length ? "subiendo" : "pensando"; pintarConv(); pintarLista();
@@ -367,7 +388,7 @@ async function enviar() {
     const r = await fetch(window.CONFIG.SUPABASE_URL + "/functions/v1/agentes", {
       method: "POST",
       headers: { "Content-Type": "application/json", apikey: window.CONFIG.SUPABASE_ANON_KEY, Authorization: "Bearer " + (session?.access_token || "") },
-      body: JSON.stringify({ agente: id, texto: t, adjuntos: yo.adjuntos }),
+      body: JSON.stringify({ agente: id, texto: t, adjuntos: yo.adjuntos, voz: enLlamada }),
     });
     if (!(r.headers.get("content-type") || "").includes("ndjson")) {
       const d = await r.json().catch(() => ({}));
@@ -383,20 +404,114 @@ async function enviar() {
         if (ev.error) { const e = new Error(ev.error); e.borrado = ev.borrado; throw e; }
         if (ev.estado) { enviando[id] = ev.estado; repintar(); }
         const nuevaResp = () => { if (!resp) { resp = { rol: "assistant", contenido: "", archivos: [], fuentes: [], creado: new Date().toISOString() }; cache[id].push(resp); ultimo[id] = resp; } };
-        if (ev.t) { nuevaResp(); resp.contenido += ev.t; if (enviando[id] !== "archivo") enviando[id] = "escribiendo"; repintar(); }
+        if (ev.t) { nuevaResp(); resp.contenido += ev.t; if (enLlamada && llamada?.id === id) llamada.oir(ev.t); if (enviando[id] !== "archivo") enviando[id] = "escribiendo"; repintar(); }
         if (ev.archivo) { nuevaResp(); resp.archivos.push(ev.archivo); repintar(); }
         if (ev.fin) { if (resp) { resp.fuentes = ev.fuentes || []; resp.id = ev.id; } yo.id = ev.idUsuario; delete yo.local; }
       }
     }
     if (!resp) throw new Error("La respuesta llegó vacía");
+    ok = true;
   } catch (e) {
     toast("No se pudo responder: " + (e.message || e), 6000);
-    if (!resp) deshacer();
+    if (!resp) { deshacer(); if (porVoz && actual === id) $("txt").value = ""; }
     else resp.contenido += "\n\n(la respuesta se cortó)";
   }
   enviando[id] = false;
   if (actual === id) pintarConv();
   pintarLista();
+  if (enLlamada && llamada?.id === id) llamada.termino(ok);
+}
+
+// ---------- Llamada de voz: vos hablás, el asesor contesta en voz alta, y vuelve a escuchar ----------
+let llamada = null;
+function vozDe(id) {
+  const todas = speechSynthesis.getVoices().filter((v) => /^es/i.test(v.lang));
+  if (!todas.length) return null;
+  const pref = todas.filter((v) => /AR/i.test(v.lang));
+  const latam = todas.filter((v) => /(419|MX|US|CO|CL|UY)/i.test(v.lang));
+  const pool = pref.length ? [...pref, ...latam] : latam.length ? latam : todas;
+  if (id === "chief" && pref.length) return pref[0];
+  let h = 0; for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return pool[h % pool.length];
+}
+const paraDecir = (t) => t
+  .replace(/```[\s\S]*?```/g, " ").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/https?:\/\/\S+/g, "")
+  .replace(/[*_#`>|~]/g, " ").replace(/^\s*[-•]\s+/gm, "").replace(/\p{Extended_Pictographic}/gu, "")
+  .replace(/\s+/g, " ").trim();
+
+function iniciarLlamada() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR || !window.speechSynthesis) return toast("Este navegador no permite llamadas de voz. Probá con Chrome o Safari.", 5000);
+  const a = AGENTES.find((x) => x.id === actual); if (!a || llamada) return;
+  if (dictado) dictado.stop();
+  speechSynthesis.getVoices();
+  const L = llamada = { id: a.id, activa: true, mudo: false, rec: null, cola: 0, gen: 0, buf: "", fin: true, callar: false, esperando: false, t0: Date.now() };
+  const div = document.createElement("div");
+  div.className = "llam"; div.id = "llam"; div.setAttribute("role", "dialog"); div.setAttribute("aria-label", "Llamada con " + a.nombre);
+  div.innerHTML = `<div class="ll-top"><small>Llamada con</small><b>${esc(a.nombre)}</b><span id="llTiempo">00:00</span></div>
+    <div class="ll-av">${av(a)}</div><div class="ll-estado" id="llEstado">Conectando…</div><div class="ll-oido" id="llOido"></div>
+    <div class="ll-bot"><button type="button" id="llMudo" aria-label="Silenciar micrófono">🎙️<small>Silenciar</small></button>
+    <button type="button" class="rojo" id="llCortar" aria-label="Cortar"><span>📞</span><small>Cortar</small></button>
+    <button type="button" id="llInt" aria-label="Interrumpir" disabled>✋<small>Interrumpir</small></button></div>`;
+  document.body.appendChild(div);
+  const reloj = setInterval(() => { const s = Math.floor((Date.now() - L.t0) / 1000); const e = $("llTiempo"); if (e) e.textContent = String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0"); }, 1000);
+  const estado = (txt, clase) => { if (!L.activa) return; $("llEstado").textContent = txt; div.classList.toggle("oye", clase === "oye"); div.classList.toggle("habla", clase === "habla"); $("llInt").disabled = clase !== "habla"; };
+  const decir = (frase) => {
+    const t = paraDecir(frase); if (!t || !L.activa || L.callar) return;
+    const u = new SpeechSynthesisUtterance(t), g = L.gen, v = vozDe(L.id);
+    if (v) u.voice = v; u.lang = v?.lang || "es-AR"; u.rate = 1.05;
+    L.cola++; estado("Hablando…", "habla");
+    u.onend = u.onerror = () => { if (g !== L.gen) return; L.cola = Math.max(0, L.cola - 1); siguiente(); };
+    speechSynthesis.speak(u);
+  };
+  const siguiente = () => { if (L.activa && !L.cola && L.fin) escuchar(); };
+  const escuchar = () => {
+    if (!L.activa || L.rec || L.cola || !L.fin) return;
+    if (L.mudo) return estado("Micrófono silenciado");
+    estado("Te escucho…", "oye");
+    const r = L.rec = new SR(); r.lang = "es-AR"; r.interimResults = true; r.continuous = false;
+    let dicho = "";
+    r.onresult = (e) => { dicho = [...e.results].map((x) => x[0].transcript).join(""); $("llOido").textContent = "“" + dicho + "”"; };
+    r.onerror = (e) => { if (e.error === "not-allowed" || e.error === "service-not-allowed") { toast("Permití el micrófono para hablar con tu asesor", 6000); colgar(); } };
+    r.onend = () => {
+      L.rec = null; if (!L.activa) return;
+      if (dicho.trim() && !L.mudo) {
+        if (enviando[L.id]) { estado("Esperá un segundo…"); return setTimeout(escuchar, 1500); }
+        L.fin = false; L.buf = ""; L.callar = false; L.gen++;
+        estado("Pensando…");
+        enviar(dicho);
+      } else setTimeout(escuchar, 300);
+    };
+    try { r.start(); } catch { L.rec = null; setTimeout(escuchar, 800); }
+  };
+  L.oir = (t) => {
+    L.buf = (L.buf + t).replace(/^\s+/, ""); let m;
+    while ((m = L.buf.match(/^[\s\S]*?[.!?…:;\n](?=\s)/)) && m[0].trim().length > 1) { decir(m[0]); L.buf = L.buf.slice(m[0].length).replace(/^\s+/, ""); }
+  };
+  L.termino = (ok) => {
+    L.fin = true;
+    if (!L.callar) { decir(L.buf); if (!ok) decir("Perdón, se cortó. ¿Me lo repetís?"); }
+    L.buf = "";
+    siguiente();
+  };
+  const colgar = () => {
+    if (!L.activa) return;
+    L.activa = false; L.gen++; clearInterval(reloj);
+    try { L.rec?.abort(); } catch {}
+    speechSynthesis.cancel(); div.remove();
+    if (llamada === L) llamada = null;
+  };
+  L.colgar = colgar;
+  $("llCortar").onclick = colgar;
+  $("llInt").onclick = () => { L.gen++; L.cola = 0; L.callar = true; speechSynthesis.cancel(); if (L.fin) escuchar(); else estado("Pensando…"); };
+  $("llMudo").onclick = () => {
+    L.mudo = !L.mudo; $("llMudo").classList.toggle("on", L.mudo);
+    $("llMudo").innerHTML = (L.mudo ? "🔇" : "🎙️") + `<small>${L.mudo ? "Activar" : "Silenciar"}</small>`;
+    if (L.mudo) { try { L.rec?.abort(); } catch {} estado("Micrófono silenciado"); } else escuchar();
+  };
+  // El saludo va dentro del toque, así Safari y el celu habilitan el audio
+  L.fin = false; decir("Hola, ¿qué tal? Te escucho."); L.fin = true;
+  if (!L.cola) escuchar();
 }
 
 function editor(id) {
@@ -476,7 +591,7 @@ async function iniciar() {
   await resumen();
   if (await migrarLocal()) { await resumen(); }
   armar();
-  $("bienv").innerHTML = PERROS.chief + "<h2 style='margin:10px 0 6px'>Tus asesores</h2><p>Elegí un chat. Podés escribir, dictar con 🎤 o mandarles fotos, PDF y planillas con 📎.<br>Todo queda guardado y lo ves igual en el celu y en la compu.</p>";
+  $("bienv").innerHTML = PERROS.chief + "<h2 style='margin:10px 0 6px'>Tus asesores</h2><p>Elegí un chat. Podés escribir, dictar con 🎤, llamarlos con 📞 o mandarles fotos, PDF y planillas con 📎.<br>Todo queda guardado y lo ves igual en el celu y en la compu.</p>";
   pintarLista();
 }
 iniciar();
