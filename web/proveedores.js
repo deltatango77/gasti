@@ -279,7 +279,7 @@ function esCompraIgual(emp, x) {
   return new Promise((ok) => {
     $("tab").innerHTML = `<div class="card" style="max-width:640px"><h2 style="font-size:22px">Esta factura la hizo ${esc(emp.nombre)}</h2>
      <p>El que emite la factura es <b>${esc(emp.nombre)}</b>, una de nuestras empresas${x.receptor ? `, y el cliente es <b>${esc(x.receptor)}</b>` : ""}. O sea que es una <b>factura de venta</b>, no la factura de un proveedor.</p>
-     <p class="mut">Las ventas van en 💰 Ventas: suman a cobrar y, si tienen productos, los descuentan del stock. Las de proveedores suman a pagar y al IVA; la mercadería entra al stock con el remito.</p>
+     <p class="mut">Las ventas van en 💰 Ventas: suman a cobrar y al IVA ventas. Las de proveedores suman a pagar y al IVA compras. La mercadería entra y sale del stock solo con los remitos.</p>
      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px"><button class="btn pri" id="vxV" type="button" style="flex:1">💰 Cargarla en Ventas</button><button class="btn" id="vxC" type="button">No, es de un proveedor</button><button class="btn" id="vxN" type="button">Cancelar</button></div></div>`;
     $("vxV").onclick = () => { guardarVentaEscaneada(x, emp); location.href = "ventas.html?escaneada=1"; ok(false); };
     $("vxC").onclick = () => ok(true);

@@ -1,19 +1,12 @@
 create or replace function public.fitem_mover(it public.factura_items) returns void
 language plpgsql security definer set search_path = public as $$
-declare fv public.facturas_venta; rv public.remitos_venta; m bigint; tp text; nota text;
+declare rv public.remitos_venta; m bigint; tp text; nota text;
 begin
   if it.producto_id is null or it.mov_id is not null then return; end if;
   if it.factura_prov_id is not null then
     return;
   elsif it.factura_venta_id is not null then
-    select * into fv from public.facturas_venta where id = it.factura_venta_id;
-    if fv.estado <> 'emitida' then return; end if;
-    tp := case when fv.tipo like 'Nota de crédito%' then 'entrada' else 'salida' end;
-    if tp = 'salida' and exists (select 1 from public.remitos_venta r where r.factura_id = fv.id and r.estado = 'emitido') then return; end if;
-    nota := fv.tipo || ' ' || lpad(coalesce(fv.punto_venta, 0)::text, 5, '0') || '-' || lpad(coalesce(fv.numero, 0)::text, 8, '0');
-    insert into public.mov_stock (producto_id, empresa_id, fecha, tipo, cantidad, factura_venta_id, nota)
-      values (it.producto_id, it.empresa_id, coalesce(fv.fecha, current_date), tp, it.cantidad, fv.id, nota)
-      returning id into m;
+    return;
   else
     select * into rv from public.remitos_venta where id = it.remito_venta_id;
     if rv.estado <> 'emitido' then return; end if;
@@ -62,4 +55,4 @@ exception when others then
 end $$;
 drop trigger if exists oc_remito_stock on public.ordenes_compra;
 create trigger oc_remito_stock after update of remito_path on public.ordenes_compra for each row execute function public.oc_remito_stock();
-select 'Listo: la factura de compra ya no mueve el stock; la mercadería entra con el remito' as resultado;
+select 'Listo: las facturas ya no mueven el stock; la mercadería se mueve con los remitos' as resultado;

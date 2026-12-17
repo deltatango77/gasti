@@ -16,5 +16,15 @@ update ordenes_compra set remito_path='x/r1702.jpg', remito_nro='0001-1702' wher
 insert into facturas_prov (id,proveedor_id,empresa_id,monto,iva,numero,moneda,fecha) values ('77000000-0000-0000-0000-000000000002',1,3,1210,210,'A-1702','ARS',current_date);
 insert into factura_items (factura_prov_id,descripcion,cantidad,precio_unit,nuevo) values ('77000000-0000-0000-0000-000000000002','Azúcar 1702',12,100,true);
 do $$ begin perform pg_temp.r('Remito primero: 12 entran una vez, la factura no suma de nuevo', (select sum(cantidad) from mov_stock m join productos p on p.id=m.producto_id where p.nombre='Azúcar 1702')=12); end $$;
--- Caso 3: la venta sigue moviendo stock como antes
-do $$ begin perform pg_temp.r('Las facturas de venta siguen igual (no se tocaron)', exists (select 1 from pg_proc where proname='fitem_mover' and prosrc like '%facturas_venta%')); end $$;
+-- Caso 3: la factura de venta tampoco mueve stock; el remito de entrega sí
+insert into productos (id,empresa_id,nombre) overriding system value values (17030,3,'Yerba 1703') on conflict do nothing;
+insert into mov_stock (producto_id,empresa_id,tipo,cantidad) values (17030,3,'entrada',20);
+insert into facturas_venta (id,empresa_id,cliente_id,tipo,punto_venta,numero,neto,iva,total) values ('77100000-0000-0000-0000-000000000001',3,700,'Factura A',9,1703,100,21,121);
+insert into factura_items (factura_venta_id,producto_id,cantidad,precio_unit) values ('77100000-0000-0000-0000-000000000001',17030,5,20);
+do $$ begin perform pg_temp.r('La factura de venta no baja el stock', (select cantidad from stock_actual where producto_id=17030)=20); end $$;
+insert into remitos_venta (id,empresa_id,cliente_id) values ('77200000-0000-0000-0000-000000000001',3,700);
+insert into factura_items (remito_venta_id,producto_id,cantidad) values ('77200000-0000-0000-0000-000000000001',17030,5);
+do $$ begin perform pg_temp.r('El remito de entrega baja 5', (select cantidad from stock_actual where producto_id=17030)=15); end $$;
+insert into facturas_venta (id,empresa_id,cliente_id,tipo,punto_venta,numero,neto,iva,total) values ('77100000-0000-0000-0000-000000000002',3,700,'Nota de crédito A',9,1704,20,4.2,24.2);
+insert into factura_items (factura_venta_id,producto_id,cantidad) values ('77100000-0000-0000-0000-000000000002',17030,1);
+do $$ begin perform pg_temp.r('La nota de crédito tampoco mueve el stock', (select cantidad from stock_actual where producto_id=17030)=15); end $$;

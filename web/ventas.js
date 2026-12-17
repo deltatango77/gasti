@@ -144,7 +144,7 @@ async function escanearVenta(file) {
   const emp = facturaEsNuestra(x, empresas);
   if (!emp) {
     $("tab").innerHTML = `<div class="card" style="max-width:640px"><h2 style="font-size:22px">Esta factura es de un proveedor</h2>
-     <p>La emitió <b>${esc(x.proveedor || "otra empresa")}</b>${x.cuit ? " (CUIT " + esc(x.cuit) + ")" : ""}, que no es una de nuestras empresas. Es una <b>compra</b>: cargala en 🏭 Proveedores, que suma a pagar y entra al stock.</p>
+     <p>La emitió <b>${esc(x.proveedor || "otra empresa")}</b>${x.cuit ? " (CUIT " + esc(x.cuit) + ")" : ""}, que no es una de nuestras empresas. Es una <b>compra</b>: cargala en 🏭 Proveedores, que suma a pagar y al IVA compras (la mercadería entra con el remito).</p>
      <p class="mut">Si es nuestra, revisá que la empresa tenga su CUIT cargado en la pestaña 🔌 Facturar con ARCA.</p>
      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px"><a class="btn pri" href="proveedores.html" style="flex:1;text-align:center">🏭 Ir a Proveedores</a><button class="btn" id="vxIgual" type="button">Es nuestra igual</button><button class="btn" id="vxNo" type="button">Cancelar</button></div></div>`;
     $("vxNo").onclick = () => vistaFacturas();
