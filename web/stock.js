@@ -57,9 +57,9 @@ async function cargar() {
 }
 function render() {
   const b = (t, n) => `<button data-t="${t}" class="${tab === t ? "on" : ""}">${n}</button>`;
-  main.innerHTML = `<div class="tabs">${b("productos", "Productos y stock")}${b("movs", "📈 Entradas y salidas")}${b("remitos", "🚚 Ingresar remitos")}${b("inventario", "📋 Inventario")}${b("reporte", "📊 Unidades del período")}</div><div id="tab"></div>`;
+  main.innerHTML = `<div class="tabs">${b("productos", "Productos y stock")}${b("movs", "📈 Entradas y salidas")}${b("remitos", "🚚 Ingresar remitos")}${b("inventario", "📋 Inventario")}${b("reporte", "📊 Unidades del período")}${b("facturado", "🧾 Comprado y vendido")}</div><div id="tab"></div>`;
   main.querySelector(".tabs").onclick = (e) => { const t = e.target.dataset.t; if (t) { tab = t; render(); } };
-  ({ productos: vistaProductos, movs: vistaMovs, remitos: vistaRemitos, inventario: vistaInventario, reporte: vistaReporte, viejas: vistaViejas }[tab] || vistaProductos)();
+  ({ productos: vistaProductos, movs: vistaMovs, remitos: vistaRemitos, inventario: vistaInventario, reporte: vistaReporte, facturado: vistaFacturado, viejas: vistaViejas }[tab] || vistaProductos)();
 }
 const selEmp = (todas = true) => `<div><label for="qEmp">Empresa</label><select id="qEmp">${todas ? '<option value="">Todas</option>' : ""}${misEmpresas().map((e) => `<option value="${e.id}"${String(e.id) === F.empresa ? " selected" : ""}>${esc(e.nombre)}</option>`).join("")}</select></div>`;
 const onEmp = (fn) => { $("qEmp").onchange = () => { F.empresa = $("qEmp").value; F.prod = ""; fn(); }; };
@@ -256,11 +256,72 @@ function vistaReporte() {
     ws.columns = [30, 12, 22, 10, 12, 12, 12, 12, 12, 16].map((width) => ({ width }));
     ws.addRow([`Stock en unidades · ${F.empresa ? nomEmp(F.empresa) : "todas las empresas"} · del ${fechaLinda(F.desde)} al ${fechaLinda(F.hasta)}`]).font = { bold: true, size: 14 };
     const h = ws.addRow(["Producto", "Código", "Empresa", "Unidad", "Al inicio", "Entradas", "Salidas", "Ajustes", "Al final", "Valor (último costo)"]);
-    h.eachCell((c) => { c.font = { bold: true, color: { argb: "FFFFFFFF" } }; c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1F5FD6" } }; });
+    h.eachCell((c) => { c.font = { bold: true, color: { argb: "FFFFFFFF" } }; c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1B7F4B" } }; });
     filasReporte().forEach((x) => { const r = ws.addRow([x.p.nombre, x.p.codigo || "", nomEmp(x.p.empresa_id), x.p.unidad || "", x.ini, x.ent, x.sal, x.aj, x.fin, x.valor]); [5, 6, 7, 8, 9].forEach((i) => (r.getCell(i).numFmt = "#,##0.###")); r.getCell(10).numFmt = "#,##0.00"; });
     const buf = await wb.xlsx.writeBuffer(), a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
     a.download = `stock-unidades-${F.desde}-al-${F.hasta}.xlsx`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  };
+}
+
+/* ------------------------------ COMPRADO Y VENDIDO (detalle de facturas, NO toca el stock) ------------------------------ */
+let fitems = null;
+async function vistaFacturado() {
+  const T = $("tab");
+  if (!fitems) {
+    T.innerHTML = '<div class="leyendo"><span class="spin"></span>Sumando el detalle de las facturas…</div>';
+    const r = await sb.from("factura_items").select("id,cantidad,precio_unit,descripcion,codigo,unidad,producto_id,factura_prov_id,factura_venta_id,facturas_prov(fecha,empresa_id,estado,tipo,numero,proveedor_id,moneda),facturas_venta(fecha,empresa_id,estado,tipo,punto_venta,numero,cliente_id,moneda)").is("remito_venta_id", null).limit(100000);
+    if (r.error) { T.innerHTML = '<p class="mut">No pude leer el detalle de las facturas.</p>'; return; }
+    fitems = r.data || [];
+  }
+  const misE = misEmpresas().map((e) => e.id);
+  const l = fitems.map((i) => {
+    const fp = i.facturas_prov, fv = i.facturas_venta, f = fp || fv; if (!f) return null;
+    if (fp && fp.estado === "rechazada") return null;
+    if (fv && (fv.estado === "anulada" || fv.tipo === "Remito")) return null;
+    const nc = fv && /^Nota de crédito/i.test(fv.tipo || "");
+    return { i, f, compra: !!fp, nc, emp: f.empresa_id, fecha: f.fecha, mon: f.moneda || "ARS", cant: Number(i.cantidad) || 0, imp: (Number(i.cantidad) || 0) * (Number(i.precio_unit) || 0) };
+  }).filter((x) => x && misE.includes(x.emp) && (!F.empresa || String(x.emp) === F.empresa) && x.fecha >= F.desde && x.fecha <= F.hasta);
+  const prodDe = (x) => x.i.producto_id ? prods.find((p) => p.id === x.i.producto_id) : null;
+  const clave = (x) => { const p = prodDe(x); return p ? "p" + p.id : "d" + x.emp + "|" + (x.i.descripcion || x.i.codigo || "").trim().toLowerCase(); };
+  const g = {};
+  l.forEach((x) => {
+    const k = clave(x), p = prodDe(x);
+    const r = g[k] || (g[k] = { nombre: p ? p.nombre : (x.i.descripcion || x.i.codigo || "Sin descripción"), unidad: p?.unidad || x.i.unidad || "", emp: x.emp, serv: p ? p.contable === false : false, cC: 0, iC: {}, cV: 0, iV: {}, cN: 0, iN: {}, filas: [] });
+    if (x.compra) { r.cC += x.cant; r.iC[x.mon] = (r.iC[x.mon] || 0) + x.imp; } else if (x.nc) { r.cN += x.cant; r.iN[x.mon] = (r.iN[x.mon] || 0) + x.imp; } else { r.cV += x.cant; r.iV[x.mon] = (r.iV[x.mon] || 0) + x.imp; }
+    r.filas.push(x);
+  });
+  const rows = Object.values(g).sort((a, b) => a.nombre.localeCompare(b.nombre));
+  const plata = (o) => Object.keys(o).length ? Object.entries(o).map(([m, v]) => fmt(v, m)).join(" + ") : "—";
+  const suma = (k) => { const o = {}; rows.forEach((r) => Object.entries(r[k]).forEach(([m, v]) => (o[m] = (o[m] || 0) + v))); return o; };
+  const nroF = (x) => x.compra ? `${x.f.tipo || "Factura"} ${x.f.numero || ""} · ${(provs.find((p) => p.id === x.f.proveedor_id) || {}).nombre || "proveedor"}` : `${x.f.tipo} ${String(x.f.punto_venta || 0).padStart(5, "0")}-${String(x.f.numero || 0).padStart(8, "0")} · ${(clis.find((c) => c.id === x.f.cliente_id) || {}).nombre || "cliente"}`;
+  T.innerHTML = `<div class="filt card" style="grid-template-columns:repeat(3,minmax(0,1fr)) auto">${selEmp()}<div><label for="qD">Desde</label><input id="qD" type="date" value="${esc(F.desde)}"></div><div><label for="qH">Hasta</label><input id="qH" type="date" value="${esc(F.hasta)}"></div><button class="btn dark" id="xls" type="button">⬇️ Excel</button></div>
+   <div class="aviso info" style="margin:10px 0">🧾 Suma el detalle de las <b>facturas</b> de compra y de venta, producto por producto. Es solo para mirar: <b>no mueve el stock</b> (el stock se mueve con los remitos).</div>
+   <div class="kpis"><div class="kpi">Comprado (facturas de proveedores)<b>${esc(plata(suma("iC")))}</b></div><div class="kpi main">Vendido (facturas emitidas)<b>${esc(plata(suma("iV")))}</b></div><div class="kpi">Notas de crédito emitidas<b>${esc(plata(suma("iN")))}</b></div></div>
+   ${rows.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Producto</th><th>Empresa</th><th class="num">Comprado (unid.)</th><th class="num">Comprado ($)</th><th class="num">Vendido (unid.)</th><th class="num">Vendido ($)</th><th class="num">NC (unid.)</th><th class="num">Comprado − vendido</th></tr></thead><tbody id="fdT">
+   ${rows.map((r, k) => `<tr data-k="${k}" style="cursor:pointer"><td><b>${esc(r.nombre)}</b>${r.serv ? ' <span class="badge b-observado">servicio</span>' : ""}<div class="mut">${esc(r.unidad)} · ${r.filas.length} línea${r.filas.length === 1 ? "" : "s"} · tocá para ver</div></td><td>${esc(nomEmp(r.emp))}</td><td class="num">${r.cC ? esc(cant(r.cC)) : "—"}</td><td class="num">${esc(plata(r.iC))}</td><td class="num">${r.cV ? esc(cant(r.cV)) : "—"}</td><td class="num">${esc(plata(r.iV))}</td><td class="num">${r.cN ? esc(cant(r.cN)) : "—"}</td><td class="num"><b>${esc(cant(r.cC - r.cV + r.cN))}</b></td></tr>
+     <tr class="fdDet" data-d="${k}" hidden><td colspan="8"><table style="font-size:14px"><tbody>${r.filas.sort((a, b) => a.fecha.localeCompare(b.fecha)).map((x) => `<tr><td>${esc(fechaLinda(x.fecha))}</td><td>${x.compra ? "🏭 Compra" : x.nc ? "↩️ Nota de crédito" : "💰 Venta"}</td><td>${esc(nroF(x))}</td><td class="num">${esc(cant(x.cant))}</td><td class="num">${esc(fmt(x.imp, x.mon))}</td></tr>`).join("")}</tbody></table></td></tr>`).join("")}
+   </tbody></table></div>` : '<p class="mut">No hay facturas con detalle de productos en este período.</p>'}`;
+  onEmp(vistaFacturado);
+  $("qD").onchange = () => { F.desde = $("qD").value || F.desde; vistaFacturado(); };
+  $("qH").onchange = () => { F.hasta = $("qH").value || F.hasta; vistaFacturado(); };
+  if ($("fdT")) $("fdT").onclick = (e) => { const tr = e.target.closest("tr[data-k]"); if (!tr) return; const d = $("fdT").querySelector(`tr[data-d="${tr.dataset.k}"]`); d.hidden = !d.hidden; };
+  $("xls").onclick = async () => {
+    if (!window.ExcelJS) return toast("No se pudo cargar el generador de Excel.");
+    const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet("Por producto"), wd = wb.addWorksheet("Detalle");
+    ws.columns = [32, 22, 10, 14, 18, 14, 18, 10, 16].map((width) => ({ width }));
+    ws.addRow([`Comprado y vendido según facturas · ${F.empresa ? nomEmp(F.empresa) : "todas las empresas"} · del ${fechaLinda(F.desde)} al ${fechaLinda(F.hasta)} (no es stock)`]).font = { bold: true, size: 13 };
+    const h = ws.addRow(["Producto", "Empresa", "Unidad", "Comprado unid.", "Comprado $", "Vendido unid.", "Vendido $", "NC unid.", "Comprado − vendido"]);
+    h.eachCell((c) => { c.font = { bold: true, color: { argb: "FFFFFFFF" } }; c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1B7F4B" } }; });
+    const pesos = (o) => Object.entries(o).map(([m, v]) => (m === "ARS" ? "" : m + " ") + v.toFixed(2)).join(" + ");
+    rows.forEach((r) => ws.addRow([r.nombre, nomEmp(r.emp), r.unidad, r.cC, pesos(r.iC), r.cV, pesos(r.iV), r.cN, r.cC - r.cV + r.cN]));
+    wd.columns = [12, 18, 40, 32, 10, 14, 8].map((width) => ({ width }));
+    const h2 = wd.addRow(["Fecha", "Tipo", "Comprobante", "Producto", "Cantidad", "Importe", "Moneda"]);
+    h2.eachCell((c) => { c.font = { bold: true, color: { argb: "FFFFFFFF" } }; c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1B7F4B" } }; });
+    rows.forEach((r) => r.filas.forEach((x) => wd.addRow([x.fecha, x.compra ? "Compra" : x.nc ? "Nota de crédito" : "Venta", nroF(x), r.nombre, x.cant, x.imp, x.mon])));
+    const buf = await wb.xlsx.writeBuffer(), a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+    a.download = `comprado-y-vendido-${F.desde}-al-${F.hasta}.xlsx`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   };
 }
 
