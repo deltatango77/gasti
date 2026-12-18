@@ -619,18 +619,18 @@ function mdHtml(t) {
     st.textContent = `#gpreg{background:#fff;border-bottom:1px solid #e3e6ee;padding:10px max(4vw,16px);position:relative;z-index:30}
       #gpreg form{display:flex;gap:8px;max-width:900px;margin:0 auto}
       #gpreg input{flex:1;min-width:0;font-size:16px;padding:10px 14px;border:1.5px solid #c9cfdc;border-radius:12px;font-family:inherit}
-      #gpreg input:focus{outline:none;border-color:var(--red,#1f5fd6)}
+      #gpreg input:focus{outline:none;border-color:var(--red,#1B7F4B)}
       #gpreg button{white-space:nowrap}
       #gpreg .ej{max-width:900px;margin:8px auto 0;display:flex;gap:6px;flex-wrap:wrap}
-      #gpreg .ej button{background:#f1f3f8;border:1px solid #dde2ec;border-radius:999px;padding:5px 11px;font-size:13px;cursor:pointer;font-family:inherit;color:#333}
-      #gpreg .resp{max-width:900px;margin:10px auto 0;background:#f7f9fc;border:1px solid #dde2ec;border-radius:12px;padding:12px 40px 12px 14px;white-space:pre-wrap;line-height:1.45;position:relative;font-size:15px}
+      #gpreg .ej button{background:#f1f3f8;border:1px solid #BFE3CE;border-radius:999px;padding:5px 11px;font-size:13px;cursor:pointer;font-family:inherit;color:#333}
+      #gpreg .resp{max-width:900px;margin:10px auto 0;background:#f7f9fc;border:1px solid #BFE3CE;border-radius:12px;padding:12px 40px 12px 14px;white-space:pre-wrap;line-height:1.45;position:relative;font-size:15px}
       #gpreg .resp .x{position:absolute;top:6px;right:8px;background:none;border:0;font-size:20px;cursor:pointer;color:#666}
       #gpreg .resp .q{font-weight:700;margin-bottom:4px;color:#555;font-size:13px}
       body.prov #gpreg{display:none}
       #gpreg .resp{white-space:normal;max-height:70vh;overflow:auto}
       #gpreg .md p{margin:0 0 8px}#gpreg .md h3{font-size:16px;margin:10px 0 6px}#gpreg .md ul{margin:0 0 8px;padding-left:20px}
       #gpreg .md table{border-collapse:collapse;margin:6px 0 12px;font-size:14px;background:#fff;width:100%}
-      #gpreg .md th{background:#eef2f9;text-align:left;font-weight:700;padding:6px 8px;border:1px solid #dde2ec;white-space:nowrap}
+      #gpreg .md th{background:#E8F5EE;text-align:left;font-weight:700;padding:6px 8px;border:1px solid #BFE3CE;white-space:nowrap}
       #gpreg .md td{padding:5px 8px;border:1px solid #e6e9f0;vertical-align:top}
       #gpreg .md td.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
       #gpreg .md tr:nth-child(even) td{background:#fafbfd}`;
@@ -674,7 +674,7 @@ function mdHtml(t) {
     #gmenu h4{margin:14px 4px 6px;font:700 12px "Instrument Sans",sans-serif;text-transform:uppercase;letter-spacing:.06em;color:#7a8194}
     #gmenu h4:first-child{margin-top:0}
     #gmenu .acc{display:flex;flex-direction:column;gap:6px}
-    #gmenu .acc > a,#gmenu .acc > button,#gmenu .acc > label{display:flex;align-items:center;justify-content:flex-start;width:100%;box-sizing:border-box;color:#111!important;background:#f4f6fb!important;border:1px solid #dde2ec!important;border-radius:10px!important;padding:9px 12px!important;min-height:40px;text-decoration:none;font:600 15px "Instrument Sans",sans-serif!important;cursor:pointer;white-space:normal}
+    #gmenu .acc > a,#gmenu .acc > button,#gmenu .acc > label{display:flex;align-items:center;justify-content:flex-start;width:100%;box-sizing:border-box;color:#111!important;background:#f4f6fb!important;border:1px solid #BFE3CE!important;border-radius:10px!important;padding:9px 12px!important;min-height:40px;text-decoration:none;font:600 15px "Instrument Sans",sans-serif!important;cursor:pointer;white-space:normal}
     #gmenu .acc > a:hover,#gmenu .acc > button:hover,#gmenu .acc > label:hover{background:#e8ecf6}
     #gmenu .acc .tx{display:inline!important}
     #gmenu .tabs{flex-direction:column;flex-wrap:nowrap;gap:4px;margin:0}
