@@ -296,7 +296,8 @@ function empresaPorNombre(n, empresas) {
 }
 async function gxLeerRemito(jpg, empresas) {
   const { data, error } = await sb.functions.invoke("leer-ticket", { body: { modo: "remito", imagen: await gxB64(jpg), tipo: "image/jpeg", empresas: empresas.map((e) => e.nombre), cuits: empresas.map((e) => e.cuit).filter(Boolean) } });
-  if (error || !data?.datos) throw error || new Error("sin datos");
+  if (error) { let m = error.message; try { const j = await error.context.json(); if (j?.error) m = j.error; } catch {} throw new Error(m); }
+  if (!data?.datos) throw new Error(data?.error || "La lectura no devolvió datos");
   const r = data.datos, porCuit = (c) => { const d = soloDig(c); return d ? empresas.find((e) => soloDig(e.cuit) === d) || null : null; };
   let em = porCuit(r.emisor_cuit), de = porCuit(r.destinatario_cuit), por = "CUIT";
   if (!em && !de) { em = empresaPorNombre(r.emisor, empresas); de = empresaPorNombre(r.destinatario, empresas); por = "nombre"; }

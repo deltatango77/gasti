@@ -176,7 +176,7 @@ const aBase64 = (b) => new Promise((r) => { const f = new FileReader(); f.onload
 async function nuevaFoto(f, esGasto = false) {
   if (!f) return;
   main.innerHTML = '<div class="leyendo"><span class="spin"></span>Preparando la foto…</div>';
-  try { foto = await escanear(/pdf$/i.test(f.type) || /\.pdf$/i.test(f.name) ? await pdfPagina(f) : await cargarImg(f)); } catch { toast("No pude abrir esa imagen."); return inicio(); }
+  try { const esPdf = /pdf$/i.test(f.type) || /\.pdf$/i.test(f.name); foto = esPdf ? await gxImagenJpeg(f, f.name || "doc.pdf") : await escanear(await cargarImg(f)); } catch { toast("No pude abrir esa imagen."); return inicio(); }
   const url = URL.createObjectURL(foto);
   main.innerHTML = `<img class="prev" src="${url}" alt="Ticket escaneado"><div class="leyendo" id="ley"><span class="spin"></span>Gasti está leyendo el ticket…</div>`;
   let datos = {}, aviso = "";
@@ -185,8 +185,8 @@ async function nuevaFoto(f, esGasto = false) {
     if (error || !data?.datos) throw error || new Error("sin datos");
     datos = conEmpresa(data.datos);
     const nuestra = (() => { const c = soloDig(data.datos.cuit); return (c && empresas.find((e) => soloDig(e.cuit) === c)) || empresaPorNombre(data.datos.comercio, empresas); })();
+    if (!esGasto && !editando && (data.datos.clase === "remito" || /remito/i.test(String(data.datos.tipo_comprobante || "")))) return remitoEnApp(foto);
     if (!editando && nuestra && !esGasto) return puedeArea(perfil, nuestra.id, "ventas") ? ventaEnApp(foto, nuestra) : esVentaNuestra(nuestra, datos, foto);
-    if (!esGasto && !editando && data.datos.clase === "remito") return remitoEnApp(foto);
     if (!esGasto && !editando && (data.datos.oficial === false || (data.datos.es_comprobante && !soloDig(data.datos.cuit) && /recibo|carta|vale/i.test(String(data.datos.tipo_comprobante || ""))))) return noOficialEnApp(foto, datos, url);
     if (!esGasto && !editando && data.datos.clase === "cobro") return cobroEnApp(foto);
     if (!esGasto && !editando && data.datos.clase === "factura_proveedor" && esErp()) return compraEnApp(foto);
@@ -302,9 +302,9 @@ function cobroEnApp(img) {
 // Un remito nunca es un gasto: Gasti lo lee y mueve el stock solo (entrada si lo hizo un proveedor, salida si lo hicimos nosotros)
 async function remitoEnApp(img) {
   main.innerHTML = `<img class="prev" src="${URL.createObjectURL(img)}" alt="Remito"><div class="leyendo"><span class="spin"></span>Es un remito: Gasti lo está leyendo completo…</div>`;
-  let r = null; try { r = await gxLeerRemito(img, empresas); } catch {}
+  let r = null, errLect = ""; try { r = await gxLeerRemito(img, empresas); } catch (e) { errLect = e?.message || ""; }
   const fin = (html, color) => { setTimeout(() => gastiAnimo(/fff4e0|fde5df/i.test(color) ? "preoc" : "risa"), 50); main.innerHTML = `<div class="hola">${GASTI_SVG}<div class="globo" style="background:${color}">${html}</div></div>${r ? `<details style="margin:10px 0"><summary style="cursor:pointer">Ver todo lo que leyó Gasti</summary>${htmlRemitoLeido(r)}</details>` : ""}<div class="hero"><button class="btn pri" id="raOk" type="button">Listo</button></div>`; $("raOk").onclick = () => inicio(); };
-  if (!r) return fin("No pude leer el remito. Probá con otra foto, más derecha y con buena luz.", "#fff4e0");
+  if (!r) return fin(`No pude leer el remito. Probá con otra foto, más derecha y con buena luz.${errLect ? `<div class="mut" style="margin-top:6px">Motivo: ${esc(errLect)}</div>` : ""}`, "#fff4e0");
   const a = await procesarRemitoAuto(r, img, perfil);
   if (a.ok) return fin(a.html, r.sentido === "entrada" ? "#e3f5ea" : "#fde5df");
   const area = r.sentido === "salida" ? "ventas" : "compras", emp = r.nuestra;
