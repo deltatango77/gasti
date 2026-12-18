@@ -270,37 +270,43 @@ async function vistaFacturado() {
   const T = $("tab");
   if (!fitems) {
     T.innerHTML = '<div class="leyendo"><span class="spin"></span>Sumando el detalle de las facturas…</div>';
-    const r = await sb.from("factura_items").select("id,cantidad,precio_unit,descripcion,codigo,unidad,producto_id,factura_prov_id,factura_venta_id,facturas_prov(fecha,empresa_id,estado,tipo,numero,proveedor_id,moneda),facturas_venta(fecha,empresa_id,estado,tipo,punto_venta,numero,cliente_id,moneda)").is("remito_venta_id", null).limit(100000);
+    const r = await sb.from("factura_items").select("id,cantidad,precio_unit,descripcion,codigo,unidad,producto_id,factura_prov_id,factura_venta_id,facturas_prov(fecha,empresa_id,estado,tipo,numero,proveedor_id,moneda,iva),facturas_venta(fecha,empresa_id,estado,tipo,punto_venta,numero,cliente_id,moneda,iva)").is("remito_venta_id", null).limit(100000);
     if (r.error) { T.innerHTML = '<p class="mut">No pude leer el detalle de las facturas.</p>'; return; }
     fitems = r.data || [];
   }
   const misE = misEmpresas().map((e) => e.id);
+  // IVA de cada línea: el IVA de la factura repartido según el importe de cada línea
+  const totLin = {}; fitems.forEach((i) => { const k = i.factura_prov_id || i.factura_venta_id; totLin[k] = (totLin[k] || 0) + (Number(i.cantidad) || 0) * (Number(i.precio_unit) || 0); });
   const l = fitems.map((i) => {
     const fp = i.facturas_prov, fv = i.facturas_venta, f = fp || fv; if (!f) return null;
     if (fp && fp.estado === "rechazada") return null;
     if (fv && (fv.estado === "anulada" || fv.tipo === "Remito")) return null;
     const nc = fv && /^Nota de crédito/i.test(fv.tipo || "");
-    return { i, f, compra: !!fp, nc, emp: f.empresa_id, fecha: f.fecha, mon: f.moneda || "ARS", cant: Number(i.cantidad) || 0, imp: (Number(i.cantidad) || 0) * (Number(i.precio_unit) || 0) };
+    const imp = (Number(i.cantidad) || 0) * (Number(i.precio_unit) || 0), tl = totLin[i.factura_prov_id || i.factura_venta_id] || 0;
+    return { i, f, compra: !!fp, nc, emp: f.empresa_id, fecha: f.fecha, mon: f.moneda || "ARS", cant: Number(i.cantidad) || 0, imp, iva: tl > 0 ? (Number(f.iva) || 0) * imp / tl : 0 };
   }).filter((x) => x && misE.includes(x.emp) && (!F.empresa || String(x.emp) === F.empresa) && x.fecha >= F.desde && x.fecha <= F.hasta);
   const prodDe = (x) => x.i.producto_id ? prods.find((p) => p.id === x.i.producto_id) : null;
   const clave = (x) => { const p = prodDe(x); return p ? "p" + p.id : "d" + x.emp + "|" + (x.i.descripcion || x.i.codigo || "").trim().toLowerCase(); };
   const g = {};
   l.forEach((x) => {
     const k = clave(x), p = prodDe(x);
-    const r = g[k] || (g[k] = { nombre: p ? p.nombre : (x.i.descripcion || x.i.codigo || "Sin descripción"), unidad: p?.unidad || x.i.unidad || "", emp: x.emp, serv: p ? p.contable === false : false, cC: 0, iC: {}, cV: 0, iV: {}, cN: 0, iN: {}, filas: [] });
-    if (x.compra) { r.cC += x.cant; r.iC[x.mon] = (r.iC[x.mon] || 0) + x.imp; } else if (x.nc) { r.cN += x.cant; r.iN[x.mon] = (r.iN[x.mon] || 0) + x.imp; } else { r.cV += x.cant; r.iV[x.mon] = (r.iV[x.mon] || 0) + x.imp; }
+    const r = g[k] || (g[k] = { nombre: p ? p.nombre : (x.i.descripcion || x.i.codigo || "Sin descripción"), unidad: p?.unidad || x.i.unidad || "", emp: x.emp, serv: p ? p.contable === false : false, cC: 0, iC: {}, cV: 0, iV: {}, cN: 0, iN: {}, vC: {}, vV: {}, vN: {}, filas: [] });
+    const ad = (o) => (o[x.mon] = (o[x.mon] || 0) + x.iva);
+    if (x.compra) { r.cC += x.cant; r.iC[x.mon] = (r.iC[x.mon] || 0) + x.imp; ad(r.vC); } else if (x.nc) { r.cN += x.cant; r.iN[x.mon] = (r.iN[x.mon] || 0) + x.imp; ad(r.vN); } else { r.cV += x.cant; r.iV[x.mon] = (r.iV[x.mon] || 0) + x.imp; ad(r.vV); }
     r.filas.push(x);
   });
   const rows = Object.values(g).sort((a, b) => a.nombre.localeCompare(b.nombre));
+  rows.forEach((r) => { r.vNeto = {}; [[r.vV, 1], [r.vN, -1], [r.vC, -1]].forEach(([o, sg]) => Object.entries(o).forEach(([m, v]) => (r.vNeto[m] = (r.vNeto[m] || 0) + sg * v))); });
+  const netoTxt = (o) => { const e = Object.entries(o).filter(([, v]) => Math.abs(v) > 0.005); return e.length ? e.map(([m, v]) => `<span style="color:${v > 0 ? "#c0260a" : "#1b7a3a"}">${v > 0 ? "a pagar " : "a favor "}${esc(fmt(Math.abs(v), m))}</span>`).join(" + ") : "—"; };
   const plata = (o) => Object.keys(o).length ? Object.entries(o).map(([m, v]) => fmt(v, m)).join(" + ") : "—";
   const suma = (k) => { const o = {}; rows.forEach((r) => Object.entries(r[k]).forEach(([m, v]) => (o[m] = (o[m] || 0) + v))); return o; };
   const nroF = (x) => x.compra ? `${x.f.tipo || "Factura"} ${x.f.numero || ""} · ${(provs.find((p) => p.id === x.f.proveedor_id) || {}).nombre || "proveedor"}` : `${x.f.tipo} ${String(x.f.punto_venta || 0).padStart(5, "0")}-${String(x.f.numero || 0).padStart(8, "0")} · ${(clis.find((c) => c.id === x.f.cliente_id) || {}).nombre || "cliente"}`;
   T.innerHTML = `<div class="filt card" style="grid-template-columns:repeat(3,minmax(0,1fr)) auto">${selEmp()}<div><label for="qD">Desde</label><input id="qD" type="date" value="${esc(F.desde)}"></div><div><label for="qH">Hasta</label><input id="qH" type="date" value="${esc(F.hasta)}"></div><button class="btn dark" id="xls" type="button">⬇️ Excel</button></div>
-   <div class="aviso info" style="margin:10px 0">🧾 Suma el detalle de las <b>facturas</b> de compra y de venta, producto por producto. Es solo para mirar: <b>no mueve el stock</b> (el stock se mueve con los remitos).</div>
-   <div class="kpis"><div class="kpi">Comprado (facturas de proveedores)<b>${esc(plata(suma("iC")))}</b></div><div class="kpi main">Vendido (facturas emitidas)<b>${esc(plata(suma("iV")))}</b></div><div class="kpi">Notas de crédito emitidas<b>${esc(plata(suma("iN")))}</b></div></div>
-   ${rows.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Producto</th><th>Empresa</th><th class="num">Comprado (unid.)</th><th class="num">Comprado ($)</th><th class="num">Vendido (unid.)</th><th class="num">Vendido ($)</th><th class="num">NC (unid.)</th><th class="num">Comprado − vendido</th></tr></thead><tbody id="fdT">
-   ${rows.map((r, k) => `<tr data-k="${k}" style="cursor:pointer"><td><b>${esc(r.nombre)}</b>${r.serv ? ' <span class="badge b-observado">servicio</span>' : ""}<div class="mut">${esc(r.unidad)} · ${r.filas.length} línea${r.filas.length === 1 ? "" : "s"} · tocá para ver</div></td><td>${esc(nomEmp(r.emp))}</td><td class="num">${r.cC ? esc(cant(r.cC)) : "—"}</td><td class="num">${esc(plata(r.iC))}</td><td class="num">${r.cV ? esc(cant(r.cV)) : "—"}</td><td class="num">${esc(plata(r.iV))}</td><td class="num">${r.cN ? esc(cant(r.cN)) : "—"}</td><td class="num"><b>${esc(cant(r.cC - r.cV + r.cN))}</b></td></tr>
-     <tr class="fdDet" data-d="${k}" hidden><td colspan="8"><table style="font-size:14px"><tbody>${r.filas.sort((a, b) => a.fecha.localeCompare(b.fecha)).map((x) => `<tr><td>${esc(fechaLinda(x.fecha))}</td><td>${x.compra ? "🏭 Compra" : x.nc ? "↩️ Nota de crédito" : "💰 Venta"}</td><td>${esc(nroF(x))}</td><td class="num">${esc(cant(x.cant))}</td><td class="num">${esc(fmt(x.imp, x.mon))}</td></tr>`).join("")}</tbody></table></td></tr>`).join("")}
+   <div class="aviso info" style="margin:10px 0">🧾 Suma el detalle de las <b>facturas</b> de compra y de venta, producto por producto. Muestra las <b>unidades</b> y el <b>IVA de cada producto</b> (el IVA de cada factura repartido entre sus líneas): <span style="color:#c0260a">rojo débito</span>, negro crédito. Es solo para mirar: <b>no mueve el stock</b>.</div>
+   <div class="kpis"><div class="kpi">Comprado (facturas de proveedores)<b>${esc(plata(suma("iC")))}</b></div><div class="kpi main">Vendido (facturas emitidas)<b>${esc(plata(suma("iV")))}</b></div><div class="kpi">Notas de crédito emitidas<b>${esc(plata(suma("iN")))}</b></div><div class="kpi">IVA crédito (compras)<b style="color:#111">${esc(plata(suma("vC")))}</b></div><div class="kpi">IVA débito (ventas)<b style="color:#c0260a">${esc(plata(suma("vV")))}</b></div></div>
+   ${rows.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Producto</th><th>Empresa</th><th class="num">Comprado (unid.)</th><th class="num">IVA crédito</th><th class="num">Vendido (unid.)</th><th class="num" style="color:#c0260a">IVA débito</th><th class="num">NC (unid.)</th><th class="num">Unid. comprado − vendido</th><th class="num">IVA del producto</th></tr></thead><tbody id="fdT">
+   ${rows.map((r, k) => `<tr data-k="${k}" style="cursor:pointer"><td><b>${esc(r.nombre)}</b>${r.serv ? ' <span class="badge b-observado">servicio</span>' : ""}<div class="mut">${esc(r.unidad)} · ${r.filas.length} línea${r.filas.length === 1 ? "" : "s"} · tocá para ver</div></td><td>${esc(nomEmp(r.emp))}</td><td class="num"><b style="font-size:16px">${r.cC ? esc(cant(r.cC)) : "—"}</b><div class="mut">${esc(plata(r.iC))}</div></td><td class="num" style="color:#111">${esc(plata(r.vC))}</td><td class="num"><b style="font-size:16px">${r.cV ? esc(cant(r.cV)) : "—"}</b><div class="mut">${esc(plata(r.iV))}</div></td><td class="num" style="color:#c0260a">${esc(plata(r.vV))}</td><td class="num">${r.cN ? esc(cant(r.cN)) : "—"}</td><td class="num"><b style="font-size:16px">${esc(cant(r.cC - r.cV + r.cN))}</b></td><td class="num">${netoTxt(r.vNeto)}</td></tr>
+     <tr class="fdDet" data-d="${k}" hidden><td colspan="9"><table style="font-size:14px"><tbody>${r.filas.sort((a, b) => a.fecha.localeCompare(b.fecha)).map((x) => `<tr><td>${esc(fechaLinda(x.fecha))}</td><td>${x.compra ? "🏭 Compra" : x.nc ? "↩️ Nota de crédito" : "💰 Venta"}</td><td>${esc(nroF(x))}</td><td class="num">${esc(cant(x.cant))} unid.</td><td class="num">${esc(fmt(x.imp, x.mon))}</td><td class="num" style="color:${x.compra ? "#111" : "#c0260a"}">IVA ${esc(fmt(x.iva, x.mon))}</td></tr>`).join("")}</tbody></table></td></tr>`).join("")}
    </tbody></table></div>` : '<p class="mut">No hay facturas con detalle de productos en este período.</p>'}`;
   onEmp(vistaFacturado);
   $("qD").onchange = () => { F.desde = $("qD").value || F.desde; vistaFacturado(); };
@@ -309,16 +315,16 @@ async function vistaFacturado() {
   $("xls").onclick = async () => {
     if (!window.ExcelJS) return toast("No se pudo cargar el generador de Excel.");
     const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet("Por producto"), wd = wb.addWorksheet("Detalle");
-    ws.columns = [32, 22, 10, 14, 18, 14, 18, 10, 16].map((width) => ({ width }));
+    ws.columns = [32, 22, 10, 14, 18, 16, 14, 18, 16, 10, 16, 18].map((width) => ({ width }));
     ws.addRow([`Comprado y vendido según facturas · ${F.empresa ? nomEmp(F.empresa) : "todas las empresas"} · del ${fechaLinda(F.desde)} al ${fechaLinda(F.hasta)} (no es stock)`]).font = { bold: true, size: 13 };
-    const h = ws.addRow(["Producto", "Empresa", "Unidad", "Comprado unid.", "Comprado $", "Vendido unid.", "Vendido $", "NC unid.", "Comprado − vendido"]);
+    const h = ws.addRow(["Producto", "Empresa", "Unidad", "Comprado unid.", "Comprado $", "IVA crédito", "Vendido unid.", "Vendido $", "IVA débito", "NC unid.", "Unid. comprado − vendido", "IVA del producto (+ a pagar / − a favor)"]);
     h.eachCell((c) => { c.font = { bold: true, color: { argb: "FFFFFFFF" } }; c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1B7F4B" } }; });
     const pesos = (o) => Object.entries(o).map(([m, v]) => (m === "ARS" ? "" : m + " ") + v.toFixed(2)).join(" + ");
-    rows.forEach((r) => ws.addRow([r.nombre, nomEmp(r.emp), r.unidad, r.cC, pesos(r.iC), r.cV, pesos(r.iV), r.cN, r.cC - r.cV + r.cN]));
-    wd.columns = [12, 18, 40, 32, 10, 14, 8].map((width) => ({ width }));
-    const h2 = wd.addRow(["Fecha", "Tipo", "Comprobante", "Producto", "Cantidad", "Importe", "Moneda"]);
+    rows.forEach((r) => ws.addRow([r.nombre, nomEmp(r.emp), r.unidad, r.cC, pesos(r.iC), pesos(r.vC), r.cV, pesos(r.iV), pesos(r.vV), r.cN, r.cC - r.cV + r.cN, pesos(r.vNeto)]));
+    wd.columns = [12, 18, 40, 32, 10, 14, 14, 8].map((width) => ({ width }));
+    const h2 = wd.addRow(["Fecha", "Tipo", "Comprobante", "Producto", "Cantidad", "Importe", "IVA", "Moneda"]);
     h2.eachCell((c) => { c.font = { bold: true, color: { argb: "FFFFFFFF" } }; c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1B7F4B" } }; });
-    rows.forEach((r) => r.filas.forEach((x) => wd.addRow([x.fecha, x.compra ? "Compra" : x.nc ? "Nota de crédito" : "Venta", nroF(x), r.nombre, x.cant, x.imp, x.mon])));
+    rows.forEach((r) => r.filas.forEach((x) => wd.addRow([x.fecha, x.compra ? "Compra" : x.nc ? "Nota de crédito" : "Venta", nroF(x), r.nombre, x.cant, x.imp, Math.round(x.iva * 100) / 100, x.mon])));
     const buf = await wb.xlsx.writeBuffer(), a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
     a.download = `comprado-y-vendido-${F.desde}-al-${F.hasta}.xlsx`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
