@@ -1,6 +1,6 @@
 /* Gasti · Empresa: todo lo de una empresa en una sola pantalla (o de todas juntas), con acceso directo a cada solapa ya filtrada */
 {
-$("gs").innerHTML = GASTI_SVG;
+$("gs").innerHTML = GASTI_SVG; setTimeout(() => gastiSaludoDelDia().catch(() => {}), 1500);
 const main = $("main");
 let ses = null, yo = null, empresas = [], emp = "", mes = new URLSearchParams(location.search).get("mes") || mesActual(), D = {};
 const misEmpresas = () => empresasVisibles(yo, empresas);

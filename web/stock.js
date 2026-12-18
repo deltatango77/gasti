@@ -1,6 +1,6 @@
 /* Gasti · Stock: productos, entradas (remitos), salidas (ventas), ajustes e inventario por empresa */
 {
-$("gs").innerHTML = GASTI_SVG;
+$("gs").innerHTML = GASTI_SVG; setTimeout(() => gastiSaludoDelDia().catch(() => {}), 1500);
 const main = $("main");
 let ses = null, yo = null, empresas = [], prods = [], movs = [], ocs = [], fvs = [], provs = [], fps = [], rvs = [], clis = [], tab = new URLSearchParams(location.search).get("tab") || "productos";
 const F = { empresa: "", desde: (() => { const d = new Date(hoy() + "T12:00:00"); d.setMonth(d.getMonth() - 2, 1); return d.toISOString().slice(0, 10); })(), hasta: hoy(), prod: "" };

@@ -48,7 +48,7 @@ td input[type=checkbox]{width:20px;height:20px;min-height:0}
 <script src="common.js"></script>
 <script>
 {
-$("gs").innerHTML = GASTI_SVG;
+$("gs").innerHTML = GASTI_SVG; setTimeout(() => gastiSaludoDelDia().catch(() => {}), 1500);
 const main = $("main");
 let ses = null, yo = null, empresas = [], perfiles = [], gastos = [], urls = {}, tab = "gastos", sel = new Set();
 const gastosTodos = () => gastos;

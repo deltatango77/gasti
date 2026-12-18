@@ -1,6 +1,6 @@
 /* Gasti · Ventas: clientes, facturas de venta y cobranzas por empresa */
 {
-$("gs").innerHTML = GASTI_SVG;
+$("gs").innerHTML = GASTI_SVG; setTimeout(() => gastiSaludoDelDia().catch(() => {}), 1500);
 const main = $("main");
 let ctasTes = [], productos = [], itemsOk = false, remitos = [], remitosOk = false;
 let ses = null, yo = null, empresas = [], clis = [], fvs = [], cobs = [], tab = new URLSearchParams(location.search).get("tab") || "facturas";

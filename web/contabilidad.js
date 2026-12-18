@@ -1,6 +1,6 @@
 /* Gasti · Contabilidad: libro diario, asientos automáticos y manuales, sumas y saldos, resultados y balance */
 {
-$("gs").innerHTML = GASTI_SVG;
+$("gs").innerHTML = GASTI_SVG; setTimeout(() => gastiSaludoDelDia().catch(() => {}), 1500);
 const main = $("main");
 let ses = null, yo = null, empresas = [], plan = [], asis = [], lins = [], tab = new URLSearchParams(location.search).get("tab") || "diario";
 const F = { empresa: "", desde: hoy().slice(0, 5) + "01-01", hasta: hoy() };

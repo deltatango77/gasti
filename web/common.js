@@ -12,7 +12,7 @@ const badge = (e) => `<span class="badge b-${esc(e)}">${esc(ESTADOS[e] || e)}</s
 const configurado = window.CONFIG && !String(window.CONFIG.SUPABASE_URL).startsWith("PEGAR");
 const sb = configurado ? window.supabase.createClient(window.CONFIG.SUPABASE_URL, window.CONFIG.SUPABASE_ANON_KEY) : null;
 
-function toast(t, ms = 2600) { const d = document.createElement("div"); d.className = "toast"; d.textContent = t; document.body.appendChild(d); setTimeout(() => d.remove(), ms); }
+function toast(t, ms = 2600) { try { const x = String(t); if (/^(no se pudo|no pude|error|⚠️|❌)/i.test(x)) gastiAnimo("enojo"); else if (/^(✅|🎉|guardad|listo|pago registrado|¡)/i.test(x)) gastiAnimo("risa"); } catch {} const d = document.createElement("div"); d.className = "toast"; d.textContent = t; document.body.appendChild(d); setTimeout(() => d.remove(), ms); }
 function zoom(url) { const z = document.createElement("div"); z.className = "zoom"; const i = document.createElement("img"); i.src = url; i.alt = "Ticket"; z.appendChild(i); z.onclick = () => z.remove(); document.body.appendChild(z); }
 
 /* Login: mail + contraseña. La primera vez (o si se olvidó la contraseña) entra con un link al mail
@@ -76,7 +76,31 @@ function crearClave(cont, listo) {
 }
 
 /* Gasti, el personaje */
-const GASTI_SVG = `<svg viewBox="0 0 200 200" aria-hidden="true"><style>.ojo{transform-box:fill-box;transform-origin:center;animation:parpadeo 4.5s infinite}@keyframes parpadeo{0%,93%,100%{transform:scaleY(1)}96%{transform:scaleY(.08)}}@media(prefers-reduced-motion:reduce){.ojo{animation:none}}</style><path d="M38 192c0-40 28-60 62-60s62 20 62 60z" fill="#1b2a4a"/><path d="M78 134l22 32 22-32z" fill="#fff"/><path d="M78 134l22 32-14-2-18-26z" fill="#24365e"/><path d="M122 134l-22 32 14-2 18-26z" fill="#24365e"/><path d="M95 138h10l-2 7h-6z" fill="#14713b"/><path d="M97 145h6l5 28-8 9-8-9z" fill="#1a8a4a"/><rect x="88" y="118" width="24" height="20" fill="#ebc3a9"/><ellipse cx="51" cy="92" rx="8" ry="12" fill="#f0c9b1"/><ellipse cx="149" cy="92" rx="8" ry="12" fill="#f0c9b1"/><rect x="52" y="34" width="96" height="104" rx="46" fill="#f6d7c3"/><path d="M50 84c-5-36 15-58 52-58 36 0 56 22 50 54-4-12-10-19-18-23-24 3-54 0-70-10-6 8-11 20-14 37z" fill="#c8602f"/><path d="M86 30q-12 10-16 26" stroke="#a84a22" stroke-width="2.5" fill="none" stroke-linecap="round"/><path d="M50 84c0 6 1 12 3 16l3-18zM150 84c0 6-1 12-3 16l-3-18z" fill="#c8602f"/><path d="M66 72q11-6 22 0M112 72q11-6 22 0" stroke="#b4532a" stroke-width="4" fill="none" stroke-linecap="round"/><g class="ojo"><ellipse cx="77" cy="88" rx="6" ry="7" fill="#2e6b4f"/><circle cx="79" cy="85.5" r="2.2" fill="#fff"/></g><g class="ojo"><ellipse cx="123" cy="88" rx="6" ry="7" fill="#2e6b4f"/><circle cx="125" cy="85.5" r="2.2" fill="#fff"/></g><g fill="#d9926b"><circle cx="66" cy="104" r="1.8"/><circle cx="72" cy="108" r="1.6"/><circle cx="62" cy="110" r="1.5"/><circle cx="134" cy="104" r="1.8"/><circle cx="128" cy="108" r="1.6"/><circle cx="138" cy="110" r="1.5"/><circle cx="96" cy="102" r="1.2"/><circle cx="104" cy="102" r="1.2"/></g><path d="M100 92q-5 12 0 14" stroke="#d6a88c" stroke-width="2.5" fill="none" stroke-linecap="round"/><path d="M84 116q16 12 32 0" stroke="#8a3b2a" stroke-width="3.5" fill="none" stroke-linecap="round"/><g fill="none" stroke="#1d1d1d" stroke-width="3.5"><rect x="62" y="77" width="30" height="23" rx="8"/><rect x="108" y="77" width="30" height="23" rx="8"/><path d="M92 86q8-5 16 0M62 84l-11-4M138 84l11-4"/></g></svg>`;
+// Gasti McCoin: la cara cambia según lo que pasa (g-risa, g-enojo, g-preoc, g-cafe, g-birra) y el momento del día (x-cafe, x-birra)
+function gastiMomento(d = new Date()) {
+  const h = d.getHours(), dia = d.getDay();
+  if (dia === 5 && h >= 16) return { x: "x-birra", txt: "¡Es viernes! En un rato me voy por una pinta al pub 🍺" };
+  if (dia >= 1 && dia <= 5 && h >= 7 && h < 11) return { x: "x-cafe", txt: "Arranco con un café ☕ y los números." };
+  if (h >= 21 || h < 6) return { x: "", txt: "¿Todavía trabajando? Yo ya estaría en el pub 😴" };
+  if (dia === 0 || dia === 6) return { x: "", txt: "Fin de semana… igual acá estoy, ¿eh?" };
+  return { x: "", txt: "" };
+}
+const GASTI_MOM = gastiMomento();
+const GASTI_SVG = `<svg class="gasti ${GASTI_MOM.x}" viewBox="0 0 200 200" aria-hidden="true"><style>.ojo{transform-box:fill-box;transform-origin:center;animation:parpadeo 4.5s infinite}@keyframes parpadeo{0%,93%,100%{transform:scaleY(1)}96%{transform:scaleY(.08)}}
+.gasti .alt{display:none}.gasti.g-risa .m-r,.gasti.g-enojo .m-e,.gasti.g-enojo .c-e,.gasti.g-enojo .mej,.gasti.g-preoc .m-p,.gasti.g-preoc .c-p,.gasti.g-cafe .m-o,.gasti.g-cafe .x-cafe,.gasti.g-birra .x-birra,.gasti.x-cafe .x-cafe,.gasti.x-birra .x-birra{display:inline}
+.gasti.g-cafe .x-birra,.gasti.g-birra .x-cafe,.gasti.g-risa .m-n,.gasti.g-enojo .m-n,.gasti.g-enojo .c-n,.gasti.g-preoc .m-n,.gasti.g-preoc .c-n,.gasti.g-cafe .m-n{display:none}
+.gasti{overflow:visible;cursor:pointer}.gasti.g-risa{animation:g-salta .45s 3}.gasti.g-enojo{animation:g-sacude .12s 6}.gasti.g-preoc{animation:g-inclina 1.6s 1}.gasti.g-birra .x-birra,.gasti.x-birra .x-birra{transform-box:fill-box;transform-origin:bottom;animation:g-brinda 2.5s 1}
+.gasti .vap{animation:g-vapor 2s infinite}.gasti .burb{animation:g-vapor 1.6s infinite}
+@keyframes g-salta{50%{transform:translateY(-8px)}}@keyframes g-sacude{25%{transform:translateX(-3px)}75%{transform:translateX(3px)}}@keyframes g-inclina{30%,70%{transform:rotate(-4deg)}}@keyframes g-vapor{0%{opacity:0;transform:translateY(4px)}50%{opacity:1}100%{opacity:0;transform:translateY(-6px)}}@keyframes g-brinda{40%{transform:rotate(-12deg)}}
+@media(prefers-reduced-motion:reduce){.ojo,.gasti,.gasti *{animation:none!important}}</style><path d="M38 192c0-40 28-60 62-60s62 20 62 60z" fill="#1b2a4a"/><path d="M78 134l22 32 22-32z" fill="#fff"/><path d="M78 134l22 32-14-2-18-26z" fill="#24365e"/><path d="M122 134l-22 32 14-2 18-26z" fill="#24365e"/><path d="M95 138h10l-2 7h-6z" fill="#14713b"/><path d="M97 145h6l5 28-8 9-8-9z" fill="#1a8a4a"/><rect x="88" y="118" width="24" height="20" fill="#ebc3a9"/><ellipse cx="51" cy="92" rx="8" ry="12" fill="#f0c9b1"/><ellipse cx="149" cy="92" rx="8" ry="12" fill="#f0c9b1"/><rect x="52" y="34" width="96" height="104" rx="46" fill="#f6d7c3"/><path d="M50 84c-5-36 15-58 52-58 36 0 56 22 50 54-4-12-10-19-18-23-24 3-54 0-70-10-6 8-11 20-14 37z" fill="#c8602f"/><path d="M86 30q-12 10-16 26" stroke="#a84a22" stroke-width="2.5" fill="none" stroke-linecap="round"/><path d="M50 84c0 6 1 12 3 16l3-18zM150 84c0 6-1 12-3 16l-3-18z" fill="#c8602f"/><g stroke="#b4532a" stroke-width="4" fill="none" stroke-linecap="round"><path class="c-n" d="M66 72q11-6 22 0M112 72q11-6 22 0"/><path class="alt c-e" d="M66 68l22 8M134 68l-22 8"/><path class="alt c-p" d="M66 76l22-8M134 76l-22-8"/></g><g class="ojo"><ellipse cx="77" cy="88" rx="6" ry="7" fill="#2e6b4f"/><circle cx="79" cy="85.5" r="2.2" fill="#fff"/></g><g class="ojo"><ellipse cx="123" cy="88" rx="6" ry="7" fill="#2e6b4f"/><circle cx="125" cy="85.5" r="2.2" fill="#fff"/></g><g fill="#d9926b"><circle cx="66" cy="104" r="1.8"/><circle cx="72" cy="108" r="1.6"/><circle cx="62" cy="110" r="1.5"/><circle cx="134" cy="104" r="1.8"/><circle cx="128" cy="108" r="1.6"/><circle cx="138" cy="110" r="1.5"/><circle cx="96" cy="102" r="1.2"/><circle cx="104" cy="102" r="1.2"/></g><path d="M100 92q-5 12 0 14" stroke="#d6a88c" stroke-width="2.5" fill="none" stroke-linecap="round"/><g class="boca"><path class="m-n" d="M84 116q16 12 32 0" stroke="#8a3b2a" stroke-width="3.5" fill="none" stroke-linecap="round"/><g class="alt m-r"><path d="M82 112q18 24 36 0z" fill="#7a2e22"/><path d="M85 113h30q-1 3-3 5h-24q-2-2-3-5z" fill="#fff"/></g><path class="alt m-e" d="M85 123q15-10 30 0" stroke="#8a3b2a" stroke-width="3.5" fill="none" stroke-linecap="round"/><path class="alt m-p" d="M86 120q7-5 14 0t14 0" stroke="#8a3b2a" stroke-width="3.5" fill="none" stroke-linecap="round"/><ellipse class="alt m-o" cx="100" cy="119" rx="5" ry="6" fill="#7a2e22"/></g><g class="alt mej" fill="#e0533a" opacity=".35"><ellipse cx="68" cy="106" rx="9" ry="5"/><ellipse cx="132" cy="106" rx="9" ry="5"/></g><g fill="none" stroke="#1d1d1d" stroke-width="3.5"><rect x="62" y="77" width="30" height="23" rx="8"/><rect x="108" y="77" width="30" height="23" rx="8"/><path d="M92 86q8-5 16 0M62 84l-11-4M138 84l11-4"/></g><g class="alt x-cafe"><path class="vap" d="M150 142q-5-6 0-12t0-12M160 142q-5-6 0-12t0-12" stroke="#9aa" stroke-width="2.5" fill="none" stroke-linecap="round"/><path d="M142 146h28l-3 30q-1 5-6 5h-10q-5 0-6-5z" fill="#fff" stroke="#5a3a2a" stroke-width="2.5"/><rect x="143" y="156" width="26" height="7" fill="#1B7F4B"/><path d="M170 152q10 2 8 11-2 7-10 6" stroke="#5a3a2a" stroke-width="3" fill="none"/><ellipse cx="146" cy="176" rx="9" ry="7" fill="#f0c9b1"/></g>
+<g class="alt x-birra"><rect x="140" y="128" width="30" height="54" rx="4" fill="#e8a21a" stroke="#a0680a" stroke-width="2.5"/><path d="M138 132q4-10 12-6q5-8 12-2q8-3 10 8z" fill="#fffbe8" stroke="#ddd" stroke-width="1.5"/><g fill="#fff6c8" class="burb"><circle cx="150" cy="168" r="2"/><circle cx="160" cy="158" r="1.6"/><circle cx="154" cy="148" r="1.4"/></g><path d="M170 140q10 0 10 12t-10 12" stroke="#a0680a" stroke-width="3" fill="none"/><ellipse cx="144" cy="176" rx="9" ry="7" fill="#f0c9b1"/></g></svg>`;
+let gastiT = null;
+function gastiAnimo(m, ms = 3500) {
+  document.querySelectorAll("svg.gasti").forEach((s) => { s.classList.remove("g-risa", "g-enojo", "g-preoc", "g-cafe", "g-birra"); void s.getBoundingClientRect(); if (m) s.classList.add("g-" + m); });
+  clearTimeout(gastiT); if (m && ms) gastiT = setTimeout(() => gastiAnimo(null), ms);
+}
+document.addEventListener("click", (e) => { if (e.target.closest && e.target.closest("svg.gasti")) gastiAnimo(["risa", "risa", "cafe", GASTI_MOM.x === "x-birra" ? "birra" : "risa"][Math.floor(Math.random() * 4)]); });
+
 
 /* Cuando la persona entra con el link del mail, la sesión llega después de cargar */
 function alCambiarSesion(fn) { if (sb) sb.auth.onAuthStateChange((ev) => { if (ev === "SIGNED_IN") setTimeout(fn, 0); }); }
@@ -706,3 +730,39 @@ function mdHtml(t) {
   addEventListener("resize", () => { const a = matchMedia("(min-width:1000px)").matches; if (a !== ancho) location.reload(); });
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", go); else go();
 })();
+
+// Gasti McCoin espontáneo: una vez por día tira algo del clima (Buenos Aires) y del dólar. Sin IA, gratis.
+async function gastiCharla() {
+  const hoyK = new Date().toISOString().slice(0, 10);
+  try { const c = JSON.parse(localStorage.getItem("gasti-charla") || "null"); if (c && c.d === hoyK) return c.txt; } catch {}
+  const partes = [];
+  const conTiempo = (p, ms = 5000) => Promise.race([p, new Promise((_, r) => setTimeout(() => r(new Error("tiempo")), ms))]);
+  try {
+    const w = await conTiempo(fetch("https://api.open-meteo.com/v1/forecast?latitude=-34.61&longitude=-58.38&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=America%2FArgentina%2FBuenos_Aires&forecast_days=1").then((r) => r.json()));
+    const t = Math.round(w.current.temperature_2m), mx = Math.round(w.daily.temperature_2m_max[0]), ll = w.daily.precipitation_probability_max[0], c = w.current.weather_code;
+    const cielo = c === 0 ? "despejado" : c <= 3 ? "algo nublado" : c <= 48 ? "con niebla" : c <= 67 || (c >= 80 && c <= 82) ? "lloviendo" : c >= 95 ? "con tormenta" : "raro";
+    let f = `En Buenos Aires hay ${t}° y está ${cielo} (máxima ${mx}°).`;
+    if (ll >= 60 && cielo !== "lloviendo") f += " Va a llover: llevá paraguas, que en Dublín lo aprendemos de chicos ☔.";
+    else if (mx >= 32) f += " Un calor que en Irlanda no conocemos 🥵.";
+    else if (mx <= 10) f += " Fresco como en casa, me gusta 🧥.";
+    partes.push(f);
+  } catch {}
+  try {
+    const d = await conTiempo(fetch("https://dolarapi.com/v1/dolares").then((r) => r.json()));
+    const of = d.find((x) => x.casa === "oficial"), bl = d.find((x) => x.casa === "blue"), mep = d.find((x) => x.casa === "bolsa");
+    const n = (v) => "$ " + Math.round(v).toLocaleString("es-AR");
+    if (of) partes.push(`Dólar oficial ${n(of.venta)}${mep ? `, MEP ${n(mep.venta)}` : ""}${bl ? ` y blue ${n(bl.venta)}` : ""}.`);
+  } catch {}
+  const txt = partes.join(" ");
+  if (txt) localStorage.setItem("gasti-charla", JSON.stringify({ d: hoyK, txt }));
+  return txt;
+}
+// En la Central y los módulos: la primera vez del día, Gasti saluda con el momento + clima y dólar
+async function gastiSaludoDelDia() {
+  const k = "gasti-saludo-" + new Date().toISOString().slice(0, 10); if (localStorage.getItem(k)) return;
+  const txt = [GASTI_MOM.txt, await gastiCharla()].filter(Boolean).join(" ");
+  if (!txt) return;
+  localStorage.setItem(k, "1");
+  gastiAnimo(GASTI_MOM.x === "x-birra" ? "birra" : GASTI_MOM.x === "x-cafe" ? "cafe" : "risa", 5000);
+  toast("🍀 Gasti McCoin: " + txt, 9000);
+}

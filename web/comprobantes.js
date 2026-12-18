@@ -1,6 +1,6 @@
 /* Gasti · Comprobantes: todo lo que se subió, separado por tipo, con ver foto, ir a su lugar y eliminar (deshaciendo lo que movió) */
 {
-$("gs").innerHTML = GASTI_SVG;
+$("gs").innerHTML = GASTI_SVG; setTimeout(() => gastiSaludoDelDia().catch(() => {}), 1500);
 const main = $("main");
 let ses = null, yo = null, empresas = [], perfiles = [], L = [], cargado = false;
 const F = { tipo: new URLSearchParams(location.search).get("tipo") || "", desde: hoy().slice(0, 8) + "01", hasta: hoy(), muertos: false, q: "" };
