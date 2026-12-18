@@ -76,7 +76,7 @@ const IGAL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-
 
 async function inicio() {
   const nom = (perfil.nombre || "").split(" ")[0];
-  main.innerHTML = `<div class="hola">${GASTI_SVG}<div class="globo">¡Hola${nom ? " " + esc(nom) : ""}! ${esErp() ? "Subí <b>cualquier comprobante</b>: gasto, factura emitida o recibida, nota de crédito, remito, cheque o transferencia, recibo de sueldo. Yo me doy cuenta qué es y lo mando a su lugar." : "¿Qué gasto cargamos hoy? Sacale una foto al ticket o dictámelo."}</div></div>
+  main.innerHTML = `<div class="hola">${GASTI_SVG}<div class="globo">¡Hola${nom ? " " + esc(nom) : ""}! Soy <b>Gasti McCoin</b>, tu CFO. ${esErp() ? "Subí <b>cualquier comprobante</b>: gasto, factura emitida o recibida, nota de crédito, remito, cheque o transferencia, recibo de sueldo. Yo me doy cuenta qué es y lo mando a su lugar." : "¿Qué gasto cargamos hoy? Sacale una foto al ticket o dictámelo."}</div></div>
    <div class="tot"><span>Tus gastos de este mes</span><b id="tMes">…</b></div>
    <div class="hero"><button class="btn pri" id="bCam" type="button">${ICAM}${esErp() ? "Subir comprobante" : "Escanear ticket"}</button><button class="btn" id="bGal" type="button">${IGAL}Subir foto o PDF</button></div>
    <button class="btn voz" id="bVoz" type="button">🎤 Dictar un gasto</button>
