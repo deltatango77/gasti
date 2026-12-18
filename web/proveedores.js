@@ -220,13 +220,13 @@ function vistaFacturas() {
       d.querySelector("button").onclick = () => estado(f, "rechazada", inp.value.trim());
     } else if (a === "pagar") {
       d.style.flexWrap = "wrap";
-      d.innerHTML = `<input class="pM" inputmode="decimal" value="${esc(String(saldo(f)).replace(".", ","))}" aria-label="Monto pagado" style="max-width:130px"><select class="pMed" aria-label="Medio" style="max-width:150px;min-height:36px"><option>Transferencia</option><option>Cheque</option><option>E-cheq</option><option>Efectivo</option><option>Tarjeta</option></select><input class="pF" type="date" value="${hoy()}" aria-label="Fecha" style="max-width:150px"><input class="pR" placeholder="Nº de operación o cheque" aria-label="Referencia">${selCuenta(f.empresa_id, f.moneda, "pCta")}<button class="btn sm pri">Guardar pago</button>`;
+      d.innerHTML = `<input class="pM" inputmode="decimal" value="${esc(String(saldo(f)).replace(".", ","))}" aria-label="Monto pagado" style="max-width:130px"><select class="pMed" aria-label="Medio" style="max-width:150px;min-height:36px"><option>Transferencia</option><option>Cheque</option><option>E-cheq</option><option>Efectivo</option><option>Tarjeta</option></select><input class="pF" type="date" value="${hoy()}" aria-label="Fecha" style="max-width:150px"><input class="pR" placeholder="Nº de operación o cheque" aria-label="Referencia">${selCuenta(f.empresa_id, f.moneda, "pCta")}<label style="display:flex;gap:6px;align-items:center;margin:0;font-size:14px;color:var(--ink)"><input class="pAnt" type="checkbox" style="width:auto;min-height:0"> Es un anticipo (todavía no llegó la mercadería)</label><button class="btn sm pri">Guardar pago</button>`;
       e.target.closest(".acc").after(d);
       d.querySelector("button").onclick = async () => {
         const monto = numero(d.querySelector(".pM").value); if (monto <= 0) return toast("Poné el monto.");
-        const { error } = await sb.from("pagos_prov").insert({ factura_id: f.id, empresa_id: f.empresa_id, monto, medio: d.querySelector(".pMed").value, fecha: d.querySelector(".pF").value || hoy(), referencia: d.querySelector(".pR").value.trim() || null, ...(Number(d.querySelector(".pCta")?.value) ? { cuenta_id: Number(d.querySelector(".pCta").value) } : {}) });
-        if (error) return toast("No se pudo guardar: " + error.message);
-        toast(monto >= saldo(f) ? "Pago registrado. Factura pagada." : "Pago parcial registrado."); await cargar(); vistaFacturas();
+        const { error } = await sb.from("pagos_prov").insert({ factura_id: f.id, empresa_id: f.empresa_id, monto, medio: d.querySelector(".pMed").value, fecha: d.querySelector(".pF").value || hoy(), referencia: d.querySelector(".pR").value.trim() || (d.querySelector(".pAnt")?.checked ? "Anticipo" : null), anticipo: !!d.querySelector(".pAnt")?.checked, ...(Number(d.querySelector(".pCta")?.value) ? { cuenta_id: Number(d.querySelector(".pCta").value) } : {}) });
+        if (error) { if (/ANTICIPO/.test(error.message) && d.querySelector(".pAnt")) d.querySelector(".pAnt").parentElement.style.background = "#fff4e0"; return toast("No se pudo guardar: " + error.message.replace(/^.*?: /, ""), 7000); }
+        toast(monto >= saldo(f) ? "Pago registrado. Factura pagada." : d.querySelector(".pAnt")?.checked ? "Anticipo registrado." : "Pago parcial registrado."); await cargar(); vistaFacturas();
       };
     }
   };

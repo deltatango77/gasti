@@ -378,7 +378,7 @@ async function remito(b: { imagen?: string; tipo?: string; empresas?: string[]; 
 /* ---------------- Comprobante de cobro: cheque, e-cheq o transferencia ---------------- */
 const esquemaCobro = {
   type: "object", additionalProperties: false,
-  required: ["medio", "banco", "numero", "importe", "moneda", "fecha", "fecha_cobro", "pagador", "pagador_cuit", "beneficiario", "observaciones"],
+  required: ["medio", "banco", "numero", "importe", "moneda", "fecha", "fecha_cobro", "pagador", "pagador_cuit", "beneficiario", "beneficiario_cuit", "observaciones"],
   properties: {
     medio: { type: "string", enum: ["Cheque", "E-cheq", "Transferencia", "Otro"], description: "Cheque = cheque de papel; E-cheq = cheque electrónico (captura o comprobante del banco); Transferencia = comprobante de transferencia, depósito o pago" },
     banco: { type: "string", description: "Banco del cheque, o banco/billetera desde donde se transfirió" },
@@ -390,6 +390,7 @@ const esquemaCobro = {
     pagador: { type: "string", description: "Librador del cheque u ordenante de la transferencia (quien paga)" },
     pagador_cuit: { type: "string" },
     beneficiario: { type: "string", description: "A la orden de / destinatario" },
+    beneficiario_cuit: { type: "string", description: "CUIT/CUIL del beneficiario (a la orden de / destinatario), 11 dígitos" },
     observaciones: { type: "string" },
   },
 };
@@ -403,7 +404,9 @@ async function cobro(b: { imagen?: string; tipo?: string; empresas?: string[] })
     output_config: { effort: "low", format: { type: "json_schema", schema: esquemaCobro } },
     messages: [{ role: "user", content: [
       { type: "image", source: { type: "base64", media_type: tipo, data: imagen } },
-      { type: "text", text: "Es un comprobante de un COBRO que recibió una empresa argentina: un cheque de papel, un e-cheq (cheque electrónico) o un comprobante de transferencia/pago. " +
+      { type: "text", text: "Es un comprobante de un cheque de papel, un e-cheq (cheque electrónico) o una transferencia/pago de una empresa argentina: puede ser algo que la empresa COBRÓ o que PAGÓ. " +
+        "E-cheq: dice ECHEQ, cheque electrónico, CMC o es un comprobante del home banking con número de cheque, CUIT del librador/emisor y CUIT del beneficiario. " +
+        "Leé SIEMPRE los dos CUIT (11 dígitos, formato 30-12345678-9): pagador_cuit = librador/emisor/ordenante y beneficiario_cuit = a la orden de/destinatario. " +
         (empresas.length ? `Empresas del grupo (las que cobran): ${empresas.join(", ")}. ` : "") +
         "Importe como número (sin puntos de miles). Fechas en AAAA-MM-DD. Si algo no se lee, dejalo vacío y avisalo en observaciones." },
     ] }],
