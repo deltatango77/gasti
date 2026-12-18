@@ -93,7 +93,7 @@ Deno.serve(async (req) => {
           `Categorías: ${CATEGORIAS.join(", ")}. Si no estás seguro de un dato, dejalo vacío y avisalo en observaciones.` },
       ];
   try {
-    const r = await client.messages.create({
+    const r = await crear(client, {
       model: (Deno.env.get("MODELO") || "claude-opus-5-5").trim(),
       max_tokens: 4000,
       output_config: { effort: "low", format: { type: "json_schema", schema: esquema } },
@@ -154,6 +154,13 @@ async function cotizacion(b: { moneda?: string; fecha?: string; casa?: string })
 
 /* ---------------- Ayudas para Claude ---------------- */
 const modelo = () => (Deno.env.get("MODELO") || "claude-opus-5-5").trim();
+// Modo rápido (speed "fast": el mismo modelo, respuestas más rápidas, cuesta el doble). Se apaga con el secreto RAPIDO=no.
+// Si el modo rápido no está disponible (límite o error), repite la lectura en modo normal.
+async function crear(c: any, params: any) {
+  if ((Deno.env.get("RAPIDO") || "").trim().toLowerCase() === "no") return c.messages.create(params);
+  try { return await c.messages.create({ ...params, speed: "fast" }); }
+  catch (e: any) { if (e?.status === 400 || e?.status === 429 || e?.status === 529) return c.messages.create(params); throw e; }
+}
 const cliente = () => new Anthropic({ apiKey: Deno.env.get("ANTHROPIC_API_KEY") });
 async function conClaude(f: () => Promise<Response>) {
   try { return await f(); } catch (e: any) {
@@ -189,7 +196,7 @@ async function resumen(b: { imagenes?: string[]; texto?: string }) {
     "Fechas en AAAA-MM-DD (si el año no figura, deducilo del período del resumen).";
   const content: any[] = imgs.map((data) => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data } }));
   content.push({ type: "text", text: texto ? pedido + "\n\nContenido del archivo:\n" + texto : pedido });
-  const r: any = await cliente().messages.create({
+  const r: any = await crear(cliente(), {
     model: modelo(), max_tokens: 16000,
     output_config: { effort: "low", format: { type: "json_schema", schema: esquemaResumen } },
     messages: [{ role: "user", content }],
@@ -254,7 +261,7 @@ async function pregunta(b: { pregunta?: string }, sb: any) {
     tabla("ORDENES DE COMPRA", "numero;fecha;empresa;proveedor;estado;total;moneda;orden_de_pago", oc.map((x: any) => [x.numero, x.fecha, emp[x.empresa_id], prov[x.proveedor_id], x.estado, x.total, x.moneda, x.op_numero ?? ""].map(L).join(";"))) +
     tabla("BANCOS Y CAJAS (saldo hoy)", "empresa;cuenta;tipo;moneda;saldo", ct.filter((x: any) => x.activa).map((x: any) => [emp[x.empresa_id], x.nombre, x.tipo, x.moneda, Math.round((Number(x.saldo_inicial) + (saldo[x.id] || 0)) * 100) / 100].map(L).join(";")));
   const hoy = new Date().toLocaleDateString("sv-SE", { timeZone: "America/Argentina/Buenos_Aires" });
-  const r: any = await cliente().messages.create({
+  const r: any = await crear(cliente(), {
     model: modelo(), max_tokens: 8000,
     output_config: { effort: "low" },
     system: "Sos Gasti, el asistente del sistema de un grupo de empresas argentinas: gastos de empleados, ventas, cobranzas, compras a proveedores, órdenes de compra y de pago, stock, bancos e IVA. " +
@@ -353,9 +360,9 @@ async function remito(b: { imagen?: string; tipo?: string; empresas?: string[]; 
   const tipo = ["image/jpeg", "image/png", "image/webp"].includes(b.tipo ?? "") ? b.tipo! : "image/jpeg";
   const empresas = (Array.isArray(b.empresas) ? b.empresas : []).map((x) => String(x).slice(0, 80)).slice(0, 20);
   const cuits = (Array.isArray(b.cuits) ? b.cuits : []).map((c) => String(c).replace(/[^\d-]/g, "")).filter(Boolean).slice(0, 20);
-  const r: any = await cliente().messages.create({
+  const r: any = await crear(cliente(), {
     model: modelo(), max_tokens: 8000,
-    output_config: { effort: "medium", format: { type: "json_schema", schema: esquemaRemito } },
+    output_config: { effort: "low", format: { type: "json_schema", schema: esquemaRemito } },
     messages: [{ role: "user", content: [
       { type: "image", source: { type: "base64", media_type: tipo, data: imagen } },
       { type: "text", text: "Leé este remito argentino completo. El EMISOR es quien lo hizo (membrete arriba, con su CUIT); el DESTINATARIO es el 'Señor/es' o cliente que recibe la mercadería. " +
@@ -391,7 +398,7 @@ async function cobro(b: { imagen?: string; tipo?: string; empresas?: string[] })
   if (!imagen || imagen.length > 8_000_000) return json({ error: "Falta la imagen o es muy grande" }, 400);
   const tipo = ["image/jpeg", "image/png", "image/webp"].includes(b.tipo ?? "") ? b.tipo! : "image/jpeg";
   const empresas = (Array.isArray(b.empresas) ? b.empresas : []).map((x) => String(x).slice(0, 80)).slice(0, 20);
-  const r: any = await cliente().messages.create({
+  const r: any = await crear(cliente(), {
     model: modelo(), max_tokens: 3000,
     output_config: { effort: "low", format: { type: "json_schema", schema: esquemaCobro } },
     messages: [{ role: "user", content: [
@@ -411,7 +418,7 @@ async function facturaProv(b: { imagen?: string; tipo?: string; empresas?: strin
   if (!imagen || imagen.length > 8_000_000) return json({ error: "Falta la imagen o es muy grande" }, 400);
   const tipo = ["image/jpeg", "image/png", "image/webp"].includes(b.tipo ?? "") ? b.tipo! : "image/jpeg";
   const empresas = (Array.isArray(b.empresas) ? b.empresas : []).map((x) => String(x).slice(0, 80)).slice(0, 20);
-  const r: any = await cliente().messages.create({
+  const r: any = await crear(cliente(), {
     model: modelo(), max_tokens: 8000,
     output_config: { effort: "low", format: { type: "json_schema", schema: esquemaFactura } },
     messages: [{ role: "user", content: [
@@ -446,7 +453,7 @@ async function constancia(b: { imagen?: string; tipo?: string }) {
   const imagen = b.imagen ?? "";
   if (!imagen || imagen.length > 8_000_000) return json({ error: "Falta la imagen o es muy grande" }, 400);
   const tipo = ["image/jpeg", "image/png", "image/webp"].includes(b.tipo ?? "") ? b.tipo! : "image/jpeg";
-  const r: any = await cliente().messages.create({
+  const r: any = await crear(cliente(), {
     model: modelo(), max_tokens: 3000,
     output_config: { effort: "low", format: { type: "json_schema", schema: esquemaConstancia } },
     messages: [{ role: "user", content: [
