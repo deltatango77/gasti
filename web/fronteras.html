@@ -56,6 +56,13 @@ body{overflow:hidden;background:#eef0f4}
 .panel .hd b{font-size:17px}.panel .hd button{margin-left:auto;background:none;border:1px solid rgba(255,255,255,.5);color:#fff;border-radius:10px;padding:4px 10px;cursor:pointer;font:600 13px "Instrument Sans"}
 .panel .cuerpo{overflow-y:auto;padding:14px 18px;font-size:15px;line-height:1.5}
 .hide{display:none!important}
+.chips{display:flex;flex-wrap:wrap;gap:6px;padding:0 4px 6px}
+.chip{display:flex;align-items:center;gap:6px;background:#fff;border-radius:16px;padding:4px 6px 4px 10px;font-size:13px;max-width:220px}
+.chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip img{width:28px;height:28px;object-fit:cover;border-radius:6px;margin-left:-6px}
+.chip button{border:0;padding:0;background:#eee;border-radius:50%;width:22px;height:22px;cursor:pointer;flex:none}
+.caja .col{flex:1;display:flex;flex-direction:column;min-width:0}
+.q .adj{display:block;font-weight:400;font-size:12px;color:#6b7280;margin-top:2px}
 @media (max-width:760px){
   .top{flex-wrap:wrap;gap:8px 12px}
   .top h1{font-size:20px}.top small{display:none}
@@ -126,7 +133,7 @@ const pintar = (id) => {
   const box = $("m-" + id); if (!box) return;
   const abajo = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
   const h = datos[id] || [];
-  box.innerHTML = h.length ? h.map((x) => `<div class="q">${esc(x.q)}</div><div class="r">${x.r ? md(x.r) : ""}${x.err ? `<span class="err">${esc(x.err)}</span>` : ""}${x.vivo && !x.r && !x.err ? '<span class="pens">Pensando</span>' : ""}</div>`).join("")
+  box.innerHTML = h.length ? h.map((x) => `<div class="q">${esc(x.q)}${x.adj?.length ? `<span class="adj">📎 ${x.adj.map((a) => esc(a.nombre)).join(", ")}</span>` : ""}</div><div class="r">${x.r ? md(x.r) : ""}${x.err ? `<span class="err">${esc(x.err)}</span>` : ""}${x.vivo && !x.r && !x.err ? '<span class="pens">Pensando</span>' : ""}</div>`).join("")
     : '<div class="vacio">Esperando tu pregunta</div>';
   const ult = h[h.length - 1];
   $("mod-" + id).textContent = vivos[id] ? "respondiendo…" : ult?.modelo || "";
@@ -174,25 +181,66 @@ async function pedir(cuerpo, alTexto) {
   return fin || {};
 }
 
-async function preguntar(id, q, rol) {
-  const x = { q, r: "", vivo: true };
+async function preguntar(id, q, rol, adj) {
+  const x = { q, r: "", vivo: true, adj };
   (datos[id] ||= []).push(x); vivos[id] = true; pintar(id);
   let raf = 0;
   try {
-    const fin = await pedir({ ia: id, texto: q, rol }, (t) => { x.r += t; if (!raf) raf = requestAnimationFrame(() => { raf = 0; pintar(id); }); });
+    const fin = await pedir({ ia: id, texto: q, rol, adjuntos: adj }, (t) => { x.r += t; if (!raf) raf = requestAnimationFrame(() => { raf = 0; pintar(id); }); });
     x.modelo = fin.modelo || "";
   } catch (e) { x.err = e.message || String(e); }
   x.vivo = false; vivos[id] = false; pintar(id);
 }
 
+let pendientes = [], uid = null;
+const ICONO = { xlsx: "📊", xls: "📊", csv: "📊", docx: "📄", pdf: "📕", txt: "📝" };
+const ext = (n) => (String(n).split(".").pop() || "").toLowerCase();
+function pintarChips() {
+  const c = $("chips"); if (!c) return;
+  c.classList.toggle("hide", !pendientes.length);
+  c.innerHTML = pendientes.map((p, i) => `<div class="chip">${p.previa ? `<img src="${p.previa}" alt="">` : ICONO[ext(p.nombre)] || "📎"}<span>${esc(p.nombre)}</span><button type="button" data-q="${i}" aria-label="Quitar">✕</button></div>`).join("");
+  c.querySelectorAll("[data-q]").forEach((b) => (b.onclick = () => { pendientes.splice(Number(b.dataset.q), 1); pintarChips(); }));
+}
+// Fotos: se achican a 1600 px para que suban rápido
+async function achicar(file) {
+  if (!/^image\/(jpeg|png|webp|heic|heif)/.test(file.type) && !/\.(heic|heif)$/i.test(file.name)) return file;
+  try {
+    const bmp = await createImageBitmap(file);
+    const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+    const cv = document.createElement("canvas"); cv.width = Math.round(bmp.width * k); cv.height = Math.round(bmp.height * k);
+    cv.getContext("2d").drawImage(bmp, 0, 0, cv.width, cv.height);
+    const blob = await new Promise((r) => cv.toBlob(r, "image/jpeg", 0.85));
+    return new File([blob], file.name.replace(/\.[^.]+$/, "") + ".jpg", { type: "image/jpeg" });
+  } catch { return file; }
+}
+async function sumar(fs) {
+  for (const f0 of fs.slice(0, 8 - pendientes.length)) {
+    if (f0.size > 20_000_000) { toast(f0.name + " es muy grande (máximo 20 MB)"); continue; }
+    const f = await achicar(f0);
+    pendientes.push({ file: f, nombre: f.name, tipo: f.type, previa: /^image\//.test(f.type) ? URL.createObjectURL(f) : "" });
+  }
+  pintarChips();
+}
+
 async function disparar() {
   const txt = $("txt"), q = txt.value.trim();
-  if (!q || Object.values(vivos).some(Boolean)) return;
+  if ((!q && !pendientes.length) || Object.values(vivos).some(Boolean)) return;
   if (dictado) dictado.stop();
+  const mios = pendientes; pendientes = []; pintarChips();
   txt.value = ""; txt.oninput();
   const rol = $("rol").value;
   $("env").disabled = true;
-  await Promise.all(IAS.map((a) => preguntar(a.id, q, rol)));
+  const adj = [];
+  try {
+    for (const p of mios) {
+      const path = `${uid}/adjuntos/${Date.now()}-${p.nombre.normalize("NFD").replace(/[^\w.\-]/g, "_")}`;
+      const { error } = await sb.storage.from("asesores").upload(path, p.file, { contentType: p.tipo || undefined });
+      if (error) throw new Error("No se pudo subir " + p.nombre + ": " + error.message);
+      adj.push({ path, nombre: p.nombre, tipo: p.tipo });
+    }
+  } catch (e) { toast(e.message, 6000); pendientes = mios; pintarChips(); txt.value = q; $("env").disabled = false; return; }
+  const pregunta = q || "Mirá lo que te mando y decime qué ves.";
+  await Promise.all(IAS.map((a) => preguntar(a.id, pregunta, rol, adj)));
   $("env").disabled = false;
 }
 
@@ -222,7 +270,7 @@ function armar() {
   $("tabs").innerHTML = IAS.map((a, i) => `<button type="button" data-t="${a.id}" class="${i ? "" : "on"}" style="--c:${a.c}"><span class="n"></span>${a.nombre}</button>`).join("");
   const panel = (a, i) => `<section class="ia${i ? "" : " on"}" id="p-${a.id}" style="--c:${a.c}"><div class="hd"><span class="dot">${a.ini}</span><b>${a.nombre}</b><small id="mod-${a.id}"></small></div><div class="msgs" id="m-${a.id}"></div></section>`;
   $("mesa").innerHTML = IAS.slice(0, 2).map(panel).join("") +
-    `<div class="centro"><div class="caja"><textarea id="txt" rows="1" placeholder="Disparale una pregunta a las 4" aria-label="Pregunta"></textarea><button class="ic" id="mic" type="button" aria-label="Dictar" title="Dictar">🎤</button><button id="env" type="button" aria-label="Preguntar a las 4">➤</button></div>
+    `<div class="centro"><div class="caja"><button class="ic" id="adj" type="button" aria-label="Adjuntar foto o documento" title="Adjuntar foto o documento">📎</button><input type="file" id="archivo" multiple accept="image/*,.pdf,.xlsx,.xls,.csv,.docx,.txt" class="hide"><div class="col"><div class="chips hide" id="chips"></div><textarea id="txt" rows="1" placeholder="Preguntale a las 4" aria-label="Pregunta"></textarea></div><button class="ic" id="mic" type="button" aria-label="Dictar" title="Dictar">🎤</button><button id="env" type="button" aria-label="Preguntar a las 4">➤</button></div>
      <button class="cruzar" id="cruzar" type="button" disabled>🔀 Cruzar respuestas</button></div>` +
     IAS.slice(2).map((a, i) => panel(a, i + 2)).join("");
   $("tabs").onclick = (e) => { const b = e.target.closest("[data-t]"); if (!b) return;
@@ -232,6 +280,9 @@ function armar() {
   txt.oninput = () => { txt.style.height = "auto"; txt.style.height = Math.min(txt.scrollHeight, 160) + "px"; };
   txt.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey && matchMedia("(min-width:761px)").matches) { e.preventDefault(); disparar(); } };
   $("env").onclick = disparar;
+  $("adj").onclick = () => $("archivo").click();
+  $("archivo").onchange = () => { sumar([...$("archivo").files]); $("archivo").value = ""; };
+  txt.onpaste = (e) => { const fs = [...(e.clipboardData?.files || [])]; if (fs.length) { e.preventDefault(); sumar(fs); } };
   $("cruzar").onclick = cruzar;
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) $("mic").classList.add("hide");
@@ -254,12 +305,12 @@ function armar() {
 }
 
 async function cargar() {
-  const { data } = await sb.from("asesores_mensajes").select("agente,rol,contenido,fuentes,id").in("agente", [...IAS.map((a) => "ia-" + a.id), "ia-cruce"]).order("id", { ascending: false }).limit(400);
+  const { data } = await sb.from("asesores_mensajes").select("agente,rol,contenido,fuentes,adjuntos,id").in("agente", [...IAS.map((a) => "ia-" + a.id), "ia-cruce"]).order("id", { ascending: false }).limit(400);
   for (const f of (data || []).reverse()) {
     const id = f.agente.slice(3);
     if (id === "cruce") { if (f.rol === "user") cruces.push({ q: f.contenido, r: "" }); else if (cruces.length) cruces[cruces.length - 1].r = f.contenido; continue; }
     const h = (datos[id] ||= []);
-    if (f.rol === "user") h.push({ q: f.contenido, r: "" });
+    if (f.rol === "user") h.push({ q: f.contenido, r: "", adj: f.adjuntos || [] });
     else if (h.length) { h[h.length - 1].r = f.contenido; h[h.length - 1].modelo = f.fuentes?.[0]?.titulo || ""; }
   }
   IAS.forEach((a) => { datos[a.id] = (datos[a.id] || []).slice(-30); pintar(a.id); });
@@ -270,6 +321,7 @@ async function iniciar() {
   if (!sb) return fuera('<div class="card"><p>Falta configurar la app.</p></div>');
   const { data: { session: ses } } = await sb.auth.getSession();
   if (!ses) { fuera(""); montarLogin($("lg"), () => location.reload()); return; }
+  uid = ses.user.id;
   const { data: ok, error } = await sb.rpc("es_dueno");
   if (error) return fuera('<div class="card"><h2>Falta un paso</h2><p>Hay que correr <b>asesores.sql</b> en Supabase.</p></div>');
   if (!ok) return fuera('<div class="card"><h2>Página privada</h2><p>Esta página es solo para el dueño.</p><p><a href="admin.html">Ir a la Central</a></p></div>');
