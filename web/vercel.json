@@ -1,6 +1,34 @@
 {
   "redirects": [
-    { "source": "/asesores", "destination": "/asesores.html", "permanent": false },
-    { "source": "/asesores/", "destination": "/asesores.html", "permanent": false }
+    {
+      "source": "/asesores",
+      "destination": "/asesores.html",
+      "permanent": false
+    },
+    {
+      "source": "/asesores/",
+      "destination": "/asesores.html",
+      "permanent": false
+    },
+    {
+      "source": "/forum",
+      "destination": "/fronteras.html",
+      "permanent": false
+    },
+    {
+      "source": "/forum/",
+      "destination": "/fronteras.html",
+      "permanent": false
+    },
+    {
+      "source": "/foro",
+      "destination": "/fronteras.html",
+      "permanent": false
+    },
+    {
+      "source": "/fronteras",
+      "destination": "/fronteras.html",
+      "permanent": false
+    }
   ]
 }
