@@ -168,7 +168,11 @@ Deno.serve(async (req) => {
         for (let i = 0; i < lista.length; i++) {
           modelo = lista[i];
           try { await LLAMAR[ia](clave, modelo, system, conv, t); break; }
-          catch (e) { if (e instanceof SinModelo && !respuesta && i < lista.length - 1) continue; throw e; }
+          catch (e: any) {
+            if (e instanceof SinModelo && !respuesta && i < lista.length - 1) continue;
+            if (e instanceof SinModelo && /429|quota|RESOURCE_EXHAUSTED/i.test(e.message)) throw new Error(e.message.slice(0, 250) + " (sin cuota: activá la facturación o cargá crédito en esa cuenta)");
+            throw e;
+          }
         }
         if (!respuesta.trim()) t("(no devolvió texto)");
         const { data: g } = await sb.from("asesores_mensajes").insert({ agente, rol: "assistant", contenido: respuesta, fuentes: [{ titulo: modelo, url: "" }] }).select("id").single();
@@ -203,6 +207,8 @@ async function fallo(r: Response, quien: string) {
   let msg = txt; try { const j = JSON.parse(txt); msg = j?.error?.message || j?.error || j?.message || txt; } catch { /* texto */ }
   msg = String(typeof msg === "string" ? msg : JSON.stringify(msg)).slice(0, 300);
   if (r.status === 404 || /model.*(not.*found|does not exist|invalid|not supported|unknown)|no such model|not_found/i.test(msg)) throw new SinModelo(`${quien}: ${msg}`);
+  // Sin cuota para ese modelo (por ejemplo Gemini Pro en cuenta gratis): se prueba el siguiente, más liviano
+  if (r.status === 429 || /RESOURCE_EXHAUSTED|quota/i.test(msg)) throw new SinModelo(`${quien} ${r.status}: ${msg}`);
   const ayuda = r.status === 401 || r.status === 403 ? " (revisá la clave)" : r.status === 429 ? " (sin crédito o demasiados pedidos: revisá el saldo de la cuenta)" : /credit|billing|quota|balance/i.test(msg) ? " (falta cargar crédito)" : "";
   throw new Error(`${quien} ${r.status}: ${msg}${ayuda}`);
 }
