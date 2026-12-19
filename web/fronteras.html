@@ -67,7 +67,7 @@ body{overflow:hidden;background:#eef0f4}
   .top{flex-wrap:wrap;gap:8px 12px}
   .top h1{font-size:20px}.top small{display:none}
   .top .sp{flex-basis:100%}
-  .top select{max-width:none;flex:1}
+  .top select{max-width:none;flex:1;min-width:0}
   .tabs{display:flex;background:#14161c;overflow-x:auto}
   .tabs button{flex:1;background:none;border:0;color:#aab0bb;padding:10px 6px;font:600 14px "Instrument Sans";border-bottom:3px solid transparent;white-space:nowrap;cursor:pointer}
   .tabs button.on{color:#fff;border-bottom-color:var(--c,#fff)}
@@ -83,6 +83,7 @@ body{overflow:hidden;background:#eef0f4}
 <body>
 <div id="app">
   <div class="top"><div class="sp"><h1>DELTA TANGO CREATIVE FORUM</h1><small>Una pregunta al centro · Claude, ChatGPT, Gemini y Grok · privado</small></div>
+    <select id="vel" aria-label="Velocidad" title="Rápido: contestan enseguida. A fondo: piensan más y tardan más."><option value="rapido">⚡ Rápido</option><option value="fondo">🧠 A fondo</option></select>
     <select id="rol" aria-label="Que respondan como"><option value="">Sin asesor</option><option value="chief">Como Chief of Staff</option><option value="leyes">Como abogado</option><option value="economia">Como economista</option><option value="ia">Como experto en IA</option><option value="robotica">Como experto en robótica</option><option value="turismo">Como experto en turismo</option><option value="moda">Como analista de moda</option></select>
     <button class="lnk" id="vaciar" type="button">Vaciar</button><a href="asesores.html">Asesores</a></div>
   <div class="tabs" id="tabs"></div>
@@ -186,7 +187,7 @@ async function preguntar(id, q, rol, adj) {
   (datos[id] ||= []).push(x); vivos[id] = true; pintar(id);
   let raf = 0;
   try {
-    const fin = await pedir({ ia: id, texto: q, rol, adjuntos: adj }, (t) => { x.r += t; if (!raf) raf = requestAnimationFrame(() => { raf = 0; pintar(id); }); });
+    const fin = await pedir({ ia: id, texto: q, rol, adjuntos: adj, velocidad: $("vel").value }, (t) => { x.r += t; if (!raf) raf = requestAnimationFrame(() => { raf = 0; pintar(id); }); });
     x.modelo = fin.modelo || "";
   } catch (e) { x.err = e.message || String(e); }
   x.vivo = false; vivos[id] = false; pintar(id);
@@ -259,7 +260,7 @@ async function cruzar() {
   const c = verCruce(`<div class="q">${esc(ronda.q)}</div><span class="pens">Comparando las respuestas</span>`);
   let txt = "";
   try {
-    await pedir({ modo: "cruzar", texto: ronda.q, respuestas: ronda.respuestas }, (t) => { txt += t; c.innerHTML = `<div class="q">${esc(ronda.q)}</div>` + md(txt); });
+    await pedir({ modo: "cruzar", texto: ronda.q, respuestas: ronda.respuestas, velocidad: $("vel").value }, (t) => { txt += t; c.innerHTML = `<div class="q">${esc(ronda.q)}</div>` + md(txt); });
     cruces.push({ q: ronda.q, r: txt });
   } catch (e) { c.innerHTML = `<div class="q">${esc(ronda.q)}</div>` + (txt ? md(txt) : "") + `<span class="err">${esc(e.message || e)}</span>`; }
   b.textContent = "🔀 Cruzar respuestas"; revisarCruce();
@@ -326,6 +327,8 @@ async function iniciar() {
   if (error) return fuera('<div class="card"><h2>Falta un paso</h2><p>Hay que correr <b>asesores.sql</b> en Supabase.</p></div>');
   if (!ok) return fuera('<div class="card"><h2>Página privada</h2><p>Esta página es solo para el dueño.</p><p><a href="admin.html">Ir a la Central</a></p></div>');
   armar();
+  $("vel").value = localStorage.getItem("forum-vel") || "rapido";
+  $("vel").onchange = () => localStorage.setItem("forum-vel", $("vel").value);
   await cargar();
 }
 iniciar();

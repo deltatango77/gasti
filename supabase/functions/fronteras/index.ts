@@ -28,6 +28,13 @@ const MODELOS: Record<IA, string[]> = {
   gemini: ["gemini-3.1-pro-preview", "gemini-3.8-flash", "gemini-flash-latest"],
   grok: ["grok-4.7", "grok-4"],
 };
+// Modo rápido (por defecto): modelos y esfuerzo más livianos. "A fondo" usa los de arriba con más razonamiento.
+const RAPIDOS: Record<IA, string[]> = {
+  claude: ["claude-sonnet-5-5", "claude-opus-5-5"],
+  chatgpt: MODELOS.chatgpt,
+  gemini: ["gemini-3.8-flash", "gemini-flash-latest"],
+  grok: MODELOS.grok,
+};
 const ENV_MODELO: Record<IA, string> = { claude: "MODELO_CLAUDE", chatgpt: "MODELO_OPENAI", gemini: "MODELO_GEMINI", grok: "MODELO_GROK" };
 
 const ROLES: Record<string, string> = {
@@ -98,7 +105,7 @@ Deno.serve(async (req) => {
   if (de) return json({ error: "Falta instalar asesores.sql en Supabase" }, 500);
   if (!dueno) return json({ error: "Esta página es privada" }, 403);
 
-  let body: { ia?: string; texto?: string; rol?: string; modo?: string; respuestas?: Record<string, string>; adjuntos?: Adj[] };
+  let body: { velocidad?: string; ia?: string; texto?: string; rol?: string; modo?: string; respuestas?: Record<string, string>; adjuntos?: Adj[] };
   try { body = await req.json(); } catch { return json({ error: "Pedido inválido" }, 400); }
 
   // Qué claves están cargadas (para que la página muestre cuáles faltan)
@@ -163,11 +170,12 @@ Deno.serve(async (req) => {
       try {
         if (!clave) throw new Error(`Falta la clave de ${NOMBRE[ia]}: cargala en Supabase > Edge Functions > Secrets con el nombre ${SECRETO[ia]}`);
         const fijo = (Deno.env.get(ENV_MODELO[ia]) || "").trim();
-        const lista = fijo ? [fijo] : MODELOS[ia];
+        const rapido = body.velocidad !== "fondo";
+        const lista = fijo ? [fijo] : (rapido && body.modo !== "cruzar" ? RAPIDOS : MODELOS)[ia];
         const t = (s: string) => { respuesta += s; enviar({ t: s }); };
         for (let i = 0; i < lista.length; i++) {
           modelo = lista[i];
-          try { await LLAMAR[ia](clave, modelo, system, conv, t); break; }
+          try { await LLAMAR[ia](clave, modelo, system, conv, t, rapido); break; }
           catch (e: any) {
             if (e instanceof SinModelo && !respuesta && i < lista.length - 1) continue;
             if (e instanceof SinModelo && /429|quota|RESOURCE_EXHAUSTED/i.test(e.message)) throw new Error(e.message.slice(0, 250) + " (sin cuota: activá la facturación o cargá crédito en esa cuenta)");
@@ -213,14 +221,16 @@ async function fallo(r: Response, quien: string) {
   throw new Error(`${quien} ${r.status}: ${msg}${ayuda}`);
 }
 
-const LLAMAR: Record<IA, (k: string, m: string, sys: string, conv: Msg[], t: (s: string) => void) => Promise<void>> = {
-  async claude(k, m, sys, conv, t) {
+const LLAMAR: Record<IA, (k: string, m: string, sys: string, conv: Msg[], t: (s: string) => void, rap: boolean) => Promise<void>> = {
+  async claude(k, m, sys, conv, t, rap) {
+    const sonnet = m.includes("sonnet");
     const client = new Anthropic({ apiKey: k });
     try {
       const st = client.beta.messages.stream({
         model: m, max_tokens: 16000, system: sys,
-        output_config: { effort: "medium" },
-        betas: ["server-side-fallback-2026-07-01"], fallbacks: "default",
+        output_config: { effort: rap ? "low" : "high" },
+        // Rápido con Sonnet: sin razonamiento previo, escribe de entrada
+        ...(rap && sonnet ? { thinking: { type: "between_tools" } } : { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" }),
         messages: conv.map((x) => ({ role: x.rol, content: x.arch?.length ? [
           ...x.arch.filter((a) => a.clase !== "texto").map((a) => a.clase === "img"
             ? { type: "image", source: { type: "base64", media_type: a.tipo, data: a.b64 } }
@@ -236,15 +246,18 @@ const LLAMAR: Record<IA, (k: string, m: string, sys: string, conv: Msg[], t: (s:
       throw new Error("Claude" + (e?.status ? " " + e.status : "") + ": " + msg.slice(0, 300) + (/credit|balance/i.test(msg) ? " (falta cargar crédito en console.anthropic.com)" : ""));
     }
   },
-  async chatgpt(k, m, sys, conv, t) {
-    const r = await fetch("https://api.openai.com/v1/responses", {
+  async chatgpt(k, m, sys, conv, t, rap) {
+    const pedir = (razon: boolean) => fetch("https://api.openai.com/v1/responses", {
       method: "POST", headers: { Authorization: "Bearer " + k, "Content-Type": "application/json" },
-      body: JSON.stringify({ model: m, instructions: sys, stream: true, input: conv.map((x) => ({ role: x.rol, content: x.arch?.length ? [
+      body: JSON.stringify({ model: m, instructions: sys, stream: true, ...(razon ? { reasoning: { effort: rap ? "low" : "high" } } : {}), input: conv.map((x) => ({ role: x.rol, content: x.arch?.length ? [
         ...x.arch.filter((a) => a.clase !== "texto").map((a) => a.clase === "img"
           ? { type: "input_image", image_url: `data:${a.tipo};base64,${a.b64}` }
           : { type: "input_file", filename: a.nombre, file_data: `data:application/pdf;base64,${a.b64}` }),
         { type: "input_text", text: conTextos(x) }] : x.contenido })) }),
     });
+    let r = await pedir(true);
+    // Si ese modelo no acepta el nivel de razonamiento, se pide sin él
+    if (r.status === 400 && /reasoning|effort/i.test(await r.clone().text())) r = await pedir(false);
     if (!r.ok) return fallo(r, "ChatGPT");
     let err = "";
     await sse(r, (d) => {
