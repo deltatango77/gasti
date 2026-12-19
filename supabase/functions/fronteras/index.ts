@@ -47,6 +47,10 @@ const ROLES: Record<string, string> = {
   moda: "Respondé como analista de tendencias de moda, marcas y consumo.",
 };
 
+// Contexto fijo sobre el dueño: lo edita él en la página (botón "👤 Mi contexto"); se guarda como agente "ia-contexto".
+// Ojo: se manda a las 4 IA (Anthropic, OpenAI, Google, xAI); no poner datos sensibles.
+const CONTEXTO_INICIAL = "Soy Damiano, dueño de un grupo argentino de 5 empresas: Grupo Cibus (alimentos), Domus Airways (aerolínea), Distribuidora Craso (distribución), Picta (comercializadora) y Viatana Travel (operadora turística). Uso Gasti, mi sistema propio de gestión (gastos, compras, proveedores, ventas, IVA, stock, tesorería, contabilidad). Equipo: Ariel (admin), una contadora para todas las empresas, Maxi (CTO). En Domus estoy armando un modelo OCOP (Open Cost Open Profit) con Avion Express: Domus toma un avión en temporada baja europea, paga personal, comercial y 50% de fijos; Avion Express el otro 50% y variables. No soy técnico: quiero respuestas prácticas, directas, en español rioplatense, con próximos pasos concretos.";
+
 class SinModelo extends Error {}
 // Archivo adjunto ya leído: foto o PDF van como archivo (b64); planillas, Word y textos como texto
 type Arch = { nombre: string; tipo: string; b64?: string; bytes?: Uint8Array; texto?: string; clase: "img" | "pdf" | "texto" };
@@ -111,6 +115,10 @@ Deno.serve(async (req) => {
   // Qué claves están cargadas (para que la página muestre cuáles faltan)
   if (body.modo === "estado") return json({ claves: Object.fromEntries(IAS.map((i) => [i, !!Deno.env.get(SECRETO[i])])) });
 
+  const { data: ctxFila } = await sb.from("asesores_mensajes").select("contenido").eq("agente", "ia-contexto").order("id", { ascending: false }).limit(1).maybeSingle();
+  const contexto = ((ctxFila?.contenido ?? CONTEXTO_INICIAL) as string).trim();
+  if (body.modo === "contexto") return json({ contexto, inicial: CONTEXTO_INICIAL });
+  const sobreMi = contexto ? `\n\nQuién te pregunta (contexto que escribió él mismo):\n${contexto.slice(0, 6000)}` : "";
   const hoy = new Date().toLocaleDateString("es-AR", { timeZone: "America/Argentina/Buenos_Aires", weekday: "long", day: "numeric", month: "long", year: "numeric" });
   const uid = u.user.id;
   const adjuntos: Adj[] = (Array.isArray(body.adjuntos) ? body.adjuntos : []).slice(0, 8)
@@ -129,7 +137,7 @@ Deno.serve(async (req) => {
     system = `Hoy es ${hoy}. Sos un analista imparcial. El dueño de un grupo de empresas argentino le hizo la misma pregunta a varias IA ` +
       `y querés ayudarlo a decidir. Escribí en español rioplatense, claro y sin relleno, con estas secciones en markdown: ` +
       `**En qué coinciden**, **En qué difieren** (quién dice qué), **Lo que aportó solo una**, **Ojo con** (datos dudosos, contradicciones o cosas a verificar) ` +
-      `y **Conclusión** (la mejor respuesta combinada, en pocas líneas, con el próximo paso). No favorezcas a ninguna IA por su nombre, incluida Claude.`;
+      `y **Conclusión** (la mejor respuesta combinada, en pocas líneas, con el próximo paso). No favorezcas a ninguna IA por su nombre, incluida Claude.` + sobreMi;
     conv = [{ rol: "user", contenido: `Pregunta: """${texto}"""\n\n${partes.join("\n\n")}` }];
     await sb.from("asesores_mensajes").insert({ agente, rol: "user", contenido: texto });
   } else {
@@ -139,7 +147,7 @@ Deno.serve(async (req) => {
     system = `Hoy es ${hoy}. Conversás con el dueño de un grupo de empresas argentino (aviación, turismo, distribución, alimentos). ` +
       `Respondé en español rioplatense, directo y útil, con el largo que pida la pregunta; usá markdown solo si ayuda a leer. ` +
       `Si te manda fotos o documentos, leelos con atención y respondé sobre su contenido concreto. ` +
-      `Si un dato puede haber cambiado hace poco, aclaralo. Si no sabés algo, decilo. ${rol}`;
+      `Si un dato puede haber cambiado hace poco, aclaralo. Si no sabés algo, decilo. ${rol}` + sobreMi;
     const { data: nuevo, error: ie } = await sb.from("asesores_mensajes").insert({ agente, rol: "user", contenido: texto, adjuntos }).select("id").single();
     if (ie) return json({ error: "No se pudo guardar: " + ie.message }, 500);
     const { data: filas } = await sb.from("asesores_mensajes").select("id,rol,contenido,adjuntos").eq("agente", agente).order("id", { ascending: false }).limit(20);

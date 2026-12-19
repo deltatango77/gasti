@@ -85,7 +85,7 @@ body{overflow:hidden;background:#eef0f4}
   <div class="top"><div class="sp"><h1>DELTA TANGO CREATIVE FORUM</h1><small>Una pregunta al centro · Claude, ChatGPT, Gemini y Grok · privado</small></div>
     <select id="vel" aria-label="Velocidad" title="Rápido: contestan enseguida. A fondo: piensan más y tardan más."><option value="rapido">⚡ Rápido</option><option value="fondo">🧠 A fondo</option></select>
     <select id="rol" aria-label="Que respondan como"><option value="">Sin asesor</option><option value="chief">Como Chief of Staff</option><option value="leyes">Como abogado</option><option value="economia">Como economista</option><option value="ia">Como experto en IA</option><option value="robotica">Como experto en robótica</option><option value="turismo">Como experto en turismo</option><option value="moda">Como analista de moda</option></select>
-    <button class="lnk" id="vaciar" type="button">Vaciar</button><a href="asesores.html">Asesores</a></div>
+    <button class="lnk" id="ctx" type="button" title="Lo que las 4 IA saben de vos">👤 Mi contexto</button><button class="lnk" id="vaciar" type="button">Vaciar</button><a href="asesores.html">Asesores</a></div>
   <div class="tabs" id="tabs"></div>
   <div class="mesa" id="mesa"></div>
 </div>
@@ -296,6 +296,7 @@ function armar() {
     dictado.onerror = (e) => { if (e.error === "not-allowed") toast("Permití el micrófono para dictar"); };
     $("mic").classList.add("on"); dictado.start();
   };
+  $("ctx").onclick = editarContexto;
   $("vaciar").onclick = async () => {
     if (!confirm("¿Vaciar el foro? Se borran las respuestas de las 4 IA y los cruces.")) return;
     const { error } = await sb.from("asesores_mensajes").delete().in("agente", [...IAS.map((a) => "ia-" + a.id), "ia-cruce"]);
@@ -303,6 +304,28 @@ function armar() {
     IAS.forEach((a) => { datos[a.id] = []; pintar(a.id); }); cruces = [];
   };
   if (matchMedia("(min-width:761px)").matches) txt.focus();
+}
+
+async function editarContexto() {
+  const c = verCruce('<span class="pens">Cargando</span>');
+  c.closest(".panel").querySelector(".hd b").textContent = "👤 Mi contexto";
+  let d = {};
+  try { const { data: { session } } = await sb.auth.getSession();
+    const r = await fetch(window.CONFIG.SUPABASE_URL + "/functions/v1/fronteras", { method: "POST",
+      headers: { "Content-Type": "application/json", apikey: window.CONFIG.SUPABASE_ANON_KEY, Authorization: "Bearer " + (session?.access_token || "") },
+      body: JSON.stringify({ modo: "contexto" }) });
+    d = await r.json(); if (!r.ok) throw new Error(d.error || "Error " + r.status);
+  } catch (e) { c.innerHTML = `<span class="err">${esc(e.message || e)}</span>`; return; }
+  c.innerHTML = `<p style="margin-top:0">Esto lo leen <b>las 4 IA</b> antes de cada pregunta, para que te conozcan y respondan pensando en tus empresas. No pongas claves, CUIT ni números sensibles: el texto va a Anthropic, OpenAI, Google y xAI.</p>
+    <textarea id="ctxTxt" rows="12" style="width:100%;box-sizing:border-box;border:1px solid #d0d4db;border-radius:10px;padding:10px;font:15px/1.45 'Instrument Sans'"></textarea>
+    <div style="display:flex;gap:10px;margin-top:10px;flex-wrap:wrap"><button class="btn dark" id="ctxOk" type="button">Guardar</button><button class="btn sec" id="ctxIni" type="button">Volver al texto inicial</button></div>`;
+  $("ctxTxt").value = d.contexto || "";
+  $("ctxIni").onclick = () => { $("ctxTxt").value = d.inicial || ""; };
+  $("ctxOk").onclick = async () => {
+    const { error } = await sb.from("asesores_mensajes").insert({ agente: "ia-contexto", rol: "user", contenido: $("ctxTxt").value.trim().slice(0, 6000) });
+    if (error) return toast("No se pudo guardar: " + error.message);
+    toast("Listo, las 4 IA ya lo tienen en cuenta"); c.closest(".velo").remove();
+  };
 }
 
 async function cargar() {
