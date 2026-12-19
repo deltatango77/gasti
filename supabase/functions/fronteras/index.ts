@@ -5,6 +5,10 @@
 // Opcionales para cambiar de modelo sin tocar el código: MODELO_CLAUDE, MODELO_OPENAI, MODELO_GEMINI, MODELO_GROK.
 import Anthropic from "npm:@anthropic-ai/sdk";
 import { createClient } from "npm:@supabase/supabase-js@2";
+import * as XLSX from "npm:xlsx@0.18.5";
+import mammoth from "npm:mammoth@1.8.0";
+import { extractText, getDocumentProxy } from "npm:unpdf@0.12.1";
+import { Buffer } from "node:buffer";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -37,7 +41,49 @@ const ROLES: Record<string, string> = {
 };
 
 class SinModelo extends Error {}
-type Msg = { rol: "user" | "assistant"; contenido: string };
+// Archivo adjunto ya leído: foto o PDF van como archivo (b64); planillas, Word y textos como texto
+type Arch = { nombre: string; tipo: string; b64?: string; bytes?: Uint8Array; texto?: string; clase: "img" | "pdf" | "texto" };
+type Msg = { rol: "user" | "assistant"; contenido: string; arch?: Arch[] };
+type Adj = { path: string; nombre: string; tipo: string };
+const IMAGENES = ["image/jpeg", "image/png", "image/webp", "image/gif"];
+
+async function leerAdjuntos(sb: any, adj: Adj[]): Promise<Arch[]> {
+  const out: Arch[] = [];
+  for (const a of adj) {
+    try {
+      const { data: blob, error } = await sb.storage.from("asesores").download(a.path);
+      if (error || !blob) continue;
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const ext = (a.nombre.split(".").pop() || "").toLowerCase();
+      const tipo = a.tipo || ({ jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", gif: "image/gif", pdf: "application/pdf" } as Record<string, string>)[ext] || "";
+      const corto = (t: string) => t.length > 60000 ? t.slice(0, 60000) + "\n[… sigue, recortado]" : t;
+      if (IMAGENES.includes(tipo) && bytes.length <= 5_000_000) out.push({ nombre: a.nombre, tipo, b64: b64(bytes), clase: "img" });
+      else if (tipo === "application/pdf" || ext === "pdf") { if (bytes.length <= 20_000_000) out.push({ nombre: a.nombre, tipo: "application/pdf", b64: b64(bytes), bytes, clase: "pdf" }); }
+      else if (["xlsx", "xls", "xlsm", "ods"].includes(ext)) {
+        const wb = XLSX.read(bytes, { type: "array" });
+        const t = wb.SheetNames.map((n: string) => `--- Hoja "${n}" ---\n` + XLSX.utils.sheet_to_csv(wb.Sheets[n])).join("\n\n");
+        out.push({ nombre: a.nombre, tipo, texto: corto(t), clase: "texto" });
+      } else if (ext === "docx") {
+        const r = await mammoth.extractRawText({ buffer: Buffer.from(bytes) });
+        out.push({ nombre: a.nombre, tipo, texto: corto(r.value || ""), clase: "texto" });
+      } else if (["csv", "txt", "md", "json", "tsv"].includes(ext) || tipo.startsWith("text/")) {
+        out.push({ nombre: a.nombre, tipo, texto: corto(new TextDecoder().decode(bytes)), clase: "texto" });
+      }
+    } catch (e) { console.error("adjunto", a.path, e); }
+  }
+  return out;
+}
+// El texto de cada archivo (planillas, Word, textos) se suma al mensaje
+const conTextos = (x: Msg) => x.contenido + (x.arch || []).filter((a) => a.clase === "texto").map((a) => `\n\n[Archivo adjunto: ${a.nombre}]\n${a.texto}`).join("");
+async function textoPdf(a: Arch) {
+  try { const { text } = await extractText(await getDocumentProxy(new Uint8Array(a.bytes!)), { mergePages: true }); return String(text).slice(0, 60000); }
+  catch { return "(no se pudo leer el texto de este PDF)"; }
+}
+function b64(bytes: Uint8Array) {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
@@ -52,14 +98,18 @@ Deno.serve(async (req) => {
   if (de) return json({ error: "Falta instalar asesores.sql en Supabase" }, 500);
   if (!dueno) return json({ error: "Esta página es privada" }, 403);
 
-  let body: { ia?: string; texto?: string; rol?: string; modo?: string; respuestas?: Record<string, string> };
+  let body: { ia?: string; texto?: string; rol?: string; modo?: string; respuestas?: Record<string, string>; adjuntos?: Adj[] };
   try { body = await req.json(); } catch { return json({ error: "Pedido inválido" }, 400); }
 
   // Qué claves están cargadas (para que la página muestre cuáles faltan)
   if (body.modo === "estado") return json({ claves: Object.fromEntries(IAS.map((i) => [i, !!Deno.env.get(SECRETO[i])])) });
 
   const hoy = new Date().toLocaleDateString("es-AR", { timeZone: "America/Argentina/Buenos_Aires", weekday: "long", day: "numeric", month: "long", year: "numeric" });
-  const texto = String(body.texto ?? "").slice(0, 20000).trim();
+  const uid = u.user.id;
+  const adjuntos: Adj[] = (Array.isArray(body.adjuntos) ? body.adjuntos : []).slice(0, 8)
+    .filter((a) => a && typeof a.path === "string" && a.path.startsWith(uid + "/") && !a.path.includes(".."))
+    .map((a) => ({ path: a.path, nombre: String(a.nombre || "archivo").slice(0, 120), tipo: String(a.tipo || "") }));
+  const texto = String(body.texto ?? "").slice(0, 20000).trim() || (adjuntos.length ? "Mirá lo que te mando y decime qué ves." : "");
   if (!texto) return json({ error: "Falta la pregunta" }, 400);
 
   let ia: IA, agente: string, system: string, conv: Msg[];
@@ -81,17 +131,26 @@ Deno.serve(async (req) => {
     const rol = ROLES[String(body.rol || "")] || "";
     system = `Hoy es ${hoy}. Conversás con el dueño de un grupo de empresas argentino (aviación, turismo, distribución, alimentos). ` +
       `Respondé en español rioplatense, directo y útil, con el largo que pida la pregunta; usá markdown solo si ayuda a leer. ` +
+      `Si te manda fotos o documentos, leelos con atención y respondé sobre su contenido concreto. ` +
       `Si un dato puede haber cambiado hace poco, aclaralo. Si no sabés algo, decilo. ${rol}`;
-    const { error: ie } = await sb.from("asesores_mensajes").insert({ agente, rol: "user", contenido: texto });
+    const { data: nuevo, error: ie } = await sb.from("asesores_mensajes").insert({ agente, rol: "user", contenido: texto, adjuntos }).select("id").single();
     if (ie) return json({ error: "No se pudo guardar: " + ie.message }, 500);
-    const { data: filas } = await sb.from("asesores_mensajes").select("rol,contenido").eq("agente", agente).order("id", { ascending: false }).limit(20);
+    const { data: filas } = await sb.from("asesores_mensajes").select("id,rol,contenido,adjuntos").eq("agente", agente).order("id", { ascending: false }).limit(20);
     conv = [];
-    for (const f of (filas || []).reverse() as Msg[]) {
+    for (const f0 of (filas || []).reverse() as any[]) {
+      const viejos = f0.id !== nuevo?.id && f0.adjuntos?.length ? `\n[Adjuntó: ${f0.adjuntos.map((x: Adj) => x.nombre).join(", ")}]` : "";
+      const f: Msg = { rol: f0.rol, contenido: (f0.contenido || "") + viejos };
       if (!f.contenido?.trim()) continue;
       const prev = conv[conv.length - 1];
       if (prev && prev.rol === f.rol) prev.contenido += "\n\n" + f.contenido; else conv.push({ rol: f.rol, contenido: f.contenido });
     }
     while (conv.length && conv[0].rol !== "user") conv.shift();
+    if (adjuntos.length && conv.length) {
+      const arch = await leerAdjuntos(sb, adjuntos);
+      conv[conv.length - 1].arch = arch;
+      const no = adjuntos.length - arch.length;
+      if (no > 0) conv[conv.length - 1].contenido += `\n[${no} archivo(s) no se pudieron leer]`;
+    }
   }
 
   const clave = Deno.env.get(SECRETO[ia]);
@@ -156,7 +215,11 @@ const LLAMAR: Record<IA, (k: string, m: string, sys: string, conv: Msg[], t: (s:
         model: m, max_tokens: 16000, system: sys,
         output_config: { effort: "medium" },
         betas: ["server-side-fallback-2026-07-01"], fallbacks: "default",
-        messages: conv.map((x) => ({ role: x.rol, content: x.contenido })),
+        messages: conv.map((x) => ({ role: x.rol, content: x.arch?.length ? [
+          ...x.arch.filter((a) => a.clase !== "texto").map((a) => a.clase === "img"
+            ? { type: "image", source: { type: "base64", media_type: a.tipo, data: a.b64 } }
+            : { type: "document", title: a.nombre, source: { type: "base64", media_type: "application/pdf", data: a.b64 } }),
+          { type: "text", text: conTextos(x) }] : x.contenido })),
       } as any);
       st.on("streamEvent", (ev: any) => { if (ev.type === "content_block_delta" && ev.delta?.type === "text_delta" && ev.delta.text) t(ev.delta.text); });
       const r: any = await st.finalMessage();
@@ -170,7 +233,11 @@ const LLAMAR: Record<IA, (k: string, m: string, sys: string, conv: Msg[], t: (s:
   async chatgpt(k, m, sys, conv, t) {
     const r = await fetch("https://api.openai.com/v1/responses", {
       method: "POST", headers: { Authorization: "Bearer " + k, "Content-Type": "application/json" },
-      body: JSON.stringify({ model: m, instructions: sys, stream: true, input: conv.map((x) => ({ role: x.rol, content: x.contenido })) }),
+      body: JSON.stringify({ model: m, instructions: sys, stream: true, input: conv.map((x) => ({ role: x.rol, content: x.arch?.length ? [
+        ...x.arch.filter((a) => a.clase !== "texto").map((a) => a.clase === "img"
+          ? { type: "input_image", image_url: `data:${a.tipo};base64,${a.b64}` }
+          : { type: "input_file", filename: a.nombre, file_data: `data:application/pdf;base64,${a.b64}` }),
+        { type: "input_text", text: conTextos(x) }] : x.contenido })) }),
     });
     if (!r.ok) return fallo(r, "ChatGPT");
     let err = "";
@@ -185,7 +252,9 @@ const LLAMAR: Record<IA, (k: string, m: string, sys: string, conv: Msg[], t: (s:
       method: "POST", headers: { "x-goog-api-key": k, "Content-Type": "application/json" },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: sys }] },
-        contents: conv.map((x) => ({ role: x.rol === "assistant" ? "model" : "user", parts: [{ text: x.contenido }] })),
+        contents: conv.map((x) => ({ role: x.rol === "assistant" ? "model" : "user", parts: [
+          ...(x.arch || []).filter((a) => a.clase !== "texto").map((a) => ({ inline_data: { mime_type: a.tipo, data: a.b64 } })),
+          { text: conTextos(x) }] })),
       }),
     });
     if (!r.ok) return fallo(r, "Gemini");
@@ -197,9 +266,17 @@ const LLAMAR: Record<IA, (k: string, m: string, sys: string, conv: Msg[], t: (s:
     if (bloqueo) t(`\n\n(Gemini no respondió: ${bloqueo})`);
   },
   async grok(k, m, sys, conv, t) {
+    // Grok ve fotos; los PDF le llegan como texto
+    const msgs: any[] = [];
+    for (const x of conv) {
+      if (!x.arch?.length) { msgs.push({ role: x.rol, content: x.contenido }); continue; }
+      let t = conTextos(x);
+      for (const a of x.arch.filter((a) => a.clase === "pdf")) t += `\n\n[PDF adjunto: ${a.nombre}]\n${await textoPdf(a)}`;
+      msgs.push({ role: x.rol, content: [...x.arch.filter((a) => a.clase === "img").map((a) => ({ type: "image_url", image_url: { url: `data:${a.tipo};base64,${a.b64}` } })), { type: "text", text: t }] });
+    }
     const r = await fetch("https://api.x.ai/v1/chat/completions", {
       method: "POST", headers: { Authorization: "Bearer " + k, "Content-Type": "application/json" },
-      body: JSON.stringify({ model: m, stream: true, messages: [{ role: "system", content: sys }, ...conv.map((x) => ({ role: x.rol, content: x.contenido }))] }),
+      body: JSON.stringify({ model: m, stream: true, messages: [{ role: "system", content: sys }, ...msgs] }),
     });
     if (!r.ok) return fallo(r, "Grok");
     await sse(r, (d) => { const c = d.choices?.[0]?.delta?.content; if (c) t(c); });
