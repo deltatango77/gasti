@@ -96,7 +96,7 @@ window.portalProveedor = async function ({ main, perfil, empresas, ses, comparti
     const abiertas = facts.filter((x) => ["pendiente", "aprobada"].includes(x.estado));
     const t = {}; abiertas.forEach((x) => (t[x.moneda] = (t[x.moneda] || 0) + saldo(x)));
     const nom = (perfil.nombre || "").split(" ")[0];
-    main.innerHTML = `<div class="hola">${GASTI_SVG}<div class="globo">¡Hola${nom ? " " + esc(nom) : ""}! Subí tus facturas para ${esc(misEmp.map((e) => e.nombre).join(", "))} y seguí acá su estado y los pagos.</div></div>
+    main.innerHTML = `<div class="hola">${GASTI_SVG}<div class="globo">¡Hola${nom ? " " + esc(nom) : ""}! Soy <b>Gasti McCoin</b>, el CFO del grupo. Subí tus facturas para ${esc(misEmp.map((e) => e.nombre).join(", "))} y seguí acá su estado y los pagos.</div></div>
      <div class="tot"><span>${esc(prov?.nombre || "Tu empresa")} · pendiente de cobro</span><b>${Object.keys(t).length ? esc(Object.entries(t).map(([m, v]) => fmt(v, m)).join(" + ")) : esc(fmt(0))}</b></div>
      <div class="hero"><button class="btn pri" id="vCam" type="button">📷 Escanear factura</button><button class="btn" id="vGal" type="button">Subir PDF o foto</button></div>
      ${htmlConstancia()}<div id="notis"></div>

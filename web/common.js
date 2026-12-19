@@ -12,7 +12,7 @@ const badge = (e) => `<span class="badge b-${esc(e)}">${esc(ESTADOS[e] || e)}</s
 const configurado = window.CONFIG && !String(window.CONFIG.SUPABASE_URL).startsWith("PEGAR");
 const sb = configurado ? window.supabase.createClient(window.CONFIG.SUPABASE_URL, window.CONFIG.SUPABASE_ANON_KEY) : null;
 
-function toast(t, ms = 2600) { const d = document.createElement("div"); d.className = "toast"; d.textContent = t; document.body.appendChild(d); setTimeout(() => d.remove(), ms); }
+function toast(t, ms = 2600) { try { const x = String(t); if (/^(no se pudo|no pude|error|⚠️|❌)/i.test(x)) gastiAnimo("enojo"); else if (/pagada|cerrad|aprobad|🎉/i.test(x)) gastiAnimo("fiesta", 4000); else if (/^(✅|guardad|listo|pago registrado|¡)/i.test(x)) gastiAnimo("risa"); } catch {} const d = document.createElement("div"); d.className = "toast"; d.textContent = t; document.body.appendChild(d); setTimeout(() => d.remove(), ms); }
 function zoom(url) { const z = document.createElement("div"); z.className = "zoom"; const i = document.createElement("img"); i.src = url; i.alt = "Ticket"; z.appendChild(i); z.onclick = () => z.remove(); document.body.appendChild(z); }
 
 /* Login: mail + contraseña. La primera vez (o si se olvidó la contraseña) entra con un link al mail
@@ -76,7 +76,35 @@ function crearClave(cont, listo) {
 }
 
 /* Gasti, el personaje */
-const GASTI_SVG = `<svg viewBox="0 0 200 200" aria-hidden="true"><style>.ojo{transform-box:fill-box;transform-origin:center;animation:parpadeo 4.5s infinite}@keyframes parpadeo{0%,93%,100%{transform:scaleY(1)}96%{transform:scaleY(.08)}}@media(prefers-reduced-motion:reduce){.ojo{animation:none}}</style><path d="M38 192c0-40 28-60 62-60s62 20 62 60z" fill="#1b2a4a"/><path d="M78 134l22 32 22-32z" fill="#fff"/><path d="M78 134l22 32-14-2-18-26z" fill="#24365e"/><path d="M122 134l-22 32 14-2 18-26z" fill="#24365e"/><path d="M95 138h10l-2 7h-6z" fill="#14713b"/><path d="M97 145h6l5 28-8 9-8-9z" fill="#1a8a4a"/><rect x="88" y="118" width="24" height="20" fill="#ebc3a9"/><ellipse cx="51" cy="92" rx="8" ry="12" fill="#f0c9b1"/><ellipse cx="149" cy="92" rx="8" ry="12" fill="#f0c9b1"/><rect x="52" y="34" width="96" height="104" rx="46" fill="#f6d7c3"/><path d="M50 84c-5-36 15-58 52-58 36 0 56 22 50 54-4-12-10-19-18-23-24 3-54 0-70-10-6 8-11 20-14 37z" fill="#c8602f"/><path d="M86 30q-12 10-16 26" stroke="#a84a22" stroke-width="2.5" fill="none" stroke-linecap="round"/><path d="M50 84c0 6 1 12 3 16l3-18zM150 84c0 6-1 12-3 16l-3-18z" fill="#c8602f"/><path d="M66 72q11-6 22 0M112 72q11-6 22 0" stroke="#b4532a" stroke-width="4" fill="none" stroke-linecap="round"/><g class="ojo"><ellipse cx="77" cy="88" rx="6" ry="7" fill="#2e6b4f"/><circle cx="79" cy="85.5" r="2.2" fill="#fff"/></g><g class="ojo"><ellipse cx="123" cy="88" rx="6" ry="7" fill="#2e6b4f"/><circle cx="125" cy="85.5" r="2.2" fill="#fff"/></g><g fill="#d9926b"><circle cx="66" cy="104" r="1.8"/><circle cx="72" cy="108" r="1.6"/><circle cx="62" cy="110" r="1.5"/><circle cx="134" cy="104" r="1.8"/><circle cx="128" cy="108" r="1.6"/><circle cx="138" cy="110" r="1.5"/><circle cx="96" cy="102" r="1.2"/><circle cx="104" cy="102" r="1.2"/></g><path d="M100 92q-5 12 0 14" stroke="#d6a88c" stroke-width="2.5" fill="none" stroke-linecap="round"/><path d="M84 116q16 12 32 0" stroke="#8a3b2a" stroke-width="3.5" fill="none" stroke-linecap="round"/><g fill="none" stroke="#1d1d1d" stroke-width="3.5"><rect x="62" y="77" width="30" height="23" rx="8"/><rect x="108" y="77" width="30" height="23" rx="8"/><path d="M92 86q8-5 16 0M62 84l-11-4M138 84l11-4"/></g></svg>`;
+// Gasti McCoin: la cara cambia según lo que pasa (g-risa, g-enojo, g-preoc, g-cafe, g-birra) y el momento del día (x-cafe, x-birra)
+function gastiMomento(d = new Date()) {
+  const h = d.getHours(), dia = d.getDay();
+  if (dia === 5 && h >= 16) return { x: "x-birra", txt: "¡Es viernes! En un rato me voy por una pinta al pub 🍺" };
+  if (dia === 5) return { x: "", txt: "Viernes: casual day, hoy sin corbata 😎" };
+  if (dia >= 1 && dia <= 5 && h >= 7 && h < 11) return { x: "x-cafe", txt: "Arranco con un café ☕ y los números." };
+  if (h >= 21 || h < 6) return { x: "", txt: "¿Todavía trabajando? Yo ya estaría en el pub 😴" };
+  if (h >= 19) return { x: "", txt: "Uf, largo el día… ya se me cierran los ojos 🥱" };
+  if (dia === 0 || dia === 6) return { x: "", txt: "Fin de semana… igual acá estoy, ¿eh?" };
+  return { x: "", txt: "" };
+}
+// Ropa de cada día (lunes azul, martes gris, miércoles tweed, jueves verde inglés, viernes casual day, finde buzo) y cansancio a la noche
+function gastiPinta(d = new Date()) { const dia = d.getDay(), h = d.getHours(); return ["d" + dia, dia === 5 || dia === 6 || dia === 0 ? "casual" : "", h >= 19 || h < 6 ? "cansado" : ""].filter(Boolean).join(" "); }
+const GASTI_MOM = gastiMomento();
+const GASTI_SVG = `<svg class="gasti ${GASTI_MOM.x} ${gastiPinta()}" viewBox="0 0 200 200" aria-hidden="true"><style>.ojo{transform-box:fill-box;transform-origin:center;animation:parpadeo 4.5s infinite}@keyframes parpadeo{0%,93%,100%{transform:scaleY(1)}96%{transform:scaleY(.08)}}
+.gasti .alt{display:none}.gasti.g-risa .m-r,.gasti.g-fiesta .m-r,.gasti.g-fiesta .confeti,.gasti.casual .casual,.gasti.cansado .ojeras,.gasti.cansado .m-c,.gasti.g-enojo .m-e,.gasti.g-enojo .c-e,.gasti.g-enojo .mej,.gasti.g-preoc .m-p,.gasti.g-preoc .c-p,.gasti.g-cafe .m-o,.gasti.g-cafe .x-cafe,.gasti.g-birra .x-birra,.gasti.x-cafe .x-cafe,.gasti.x-birra .x-birra{display:inline}
+.gasti.casual .formal,.gasti.g-fiesta .m-n,.gasti.cansado .m-n,.gasti.cansado.g-risa .m-c,.gasti.cansado.g-fiesta .m-c,.gasti.cansado.g-enojo .m-c,.gasti.cansado.g-preoc .m-c,.gasti.cansado.g-cafe .m-c,.gasti.g-cafe .x-birra,.gasti.g-birra .x-cafe,.gasti.g-risa .m-n,.gasti.g-enojo .m-n,.gasti.g-enojo .c-n,.gasti.g-preoc .m-n,.gasti.g-preoc .c-n,.gasti.g-cafe .m-n{display:none}
+.gasti{overflow:visible;cursor:pointer}.gasti.cansado:not(.g-risa):not(.g-fiesta) .ojo{animation:none;transform:scaleY(.45);transform-origin:center;transform-box:fill-box}.gasti.g-fiesta{animation:g-salta .4s 5}.gasti .confeti{animation:g-cae 1.6s 2}@keyframes g-cae{0%{transform:translateY(-20px);opacity:0}20%{opacity:1}100%{transform:translateY(60px);opacity:0}}.gasti.d1{--traje:#1b2a4a;--solapa:#24365e;--corbata:#1a8a4a;--nudo:#14713b}.gasti.d2{--traje:#3a3f47;--solapa:#4a515b;--corbata:#8b1e3f;--nudo:#6d1631}.gasti.d3{--traje:#5a4632;--solapa:#6e5840;--corbata:#d4772c;--nudo:#a85a1f}.gasti.d4{--traje:#1f4d3a;--solapa:#2a614a;--corbata:#c9a227;--nudo:#9c7d1c;--camisa:#eaf2ff}.gasti.d5{--traje:#e9dfc8;--camisa:#e9dfc8}.gasti.d6,.gasti.d0{--traje:#6b4f8a;--camisa:#6b4f8a}.gasti.g-risa{animation:g-salta .45s 3}.gasti.g-enojo{animation:g-sacude .12s 6}.gasti.g-preoc{animation:g-inclina 1.6s 1}.gasti.g-birra .x-birra,.gasti.x-birra .x-birra{transform-box:fill-box;transform-origin:bottom;animation:g-brinda 2.5s 1}
+.gasti .vap{animation:g-vapor 2s infinite}.gasti .burb{animation:g-vapor 1.6s infinite}
+@keyframes g-salta{50%{transform:translateY(-8px)}}@keyframes g-sacude{25%{transform:translateX(-3px)}75%{transform:translateX(3px)}}@keyframes g-inclina{30%,70%{transform:rotate(-4deg)}}@keyframes g-vapor{0%{opacity:0;transform:translateY(4px)}50%{opacity:1}100%{opacity:0;transform:translateY(-6px)}}@keyframes g-brinda{40%{transform:rotate(-12deg)}}
+@media(prefers-reduced-motion:reduce){.ojo,.gasti,.gasti *{animation:none!important}}</style><path d="M38 192c0-40 28-60 62-60s62 20 62 60z" style="fill:var(--traje,#1b2a4a)"/><path class="camisa" d="M78 134l22 32 22-32z" style="fill:var(--camisa,#fff)"/><g class="formal"><path d="M78 134l22 32-14-2-18-26z" style="fill:var(--solapa,#24365e)"/><path d="M122 134l-22 32 14-2 18-26z" style="fill:var(--solapa,#24365e)"/><path d="M95 138h10l-2 7h-6z" style="fill:var(--nudo,#14713b)"/><path d="M97 145h6l5 28-8 9-8-9z" style="fill:var(--corbata,#1a8a4a)"/></g><g class="alt casual"><path d="M80 134q20 14 40 0" stroke="#c9b994" stroke-width="4" fill="none"/><path d="M128 160c-3-5 4-8 6-3 2-5 9-2 6 3 5 1 4 8-1 7 3 4-3 8-6 4-1 5-8 4-6-1-5 0-5-7 1-10z" fill="#26A261"/><path d="M134 168l2 8" stroke="#26A261" stroke-width="2"/></g><rect x="88" y="118" width="24" height="20" fill="#ebc3a9"/><ellipse cx="51" cy="92" rx="8" ry="12" fill="#f0c9b1"/><ellipse cx="149" cy="92" rx="8" ry="12" fill="#f0c9b1"/><rect x="52" y="34" width="96" height="104" rx="46" fill="#f6d7c3"/><path d="M50 84c-5-36 15-58 52-58 36 0 56 22 50 54-4-12-10-19-18-23-24 3-54 0-70-10-6 8-11 20-14 37z" fill="#c8602f"/><path d="M86 30q-12 10-16 26" stroke="#a84a22" stroke-width="2.5" fill="none" stroke-linecap="round"/><path d="M50 84c0 6 1 12 3 16l3-18zM150 84c0 6-1 12-3 16l-3-18z" fill="#c8602f"/><g stroke="#b4532a" stroke-width="4" fill="none" stroke-linecap="round"><path class="c-n" d="M66 72q11-6 22 0M112 72q11-6 22 0"/><path class="alt c-e" d="M66 68l22 8M134 68l-22 8"/><path class="alt c-p" d="M66 76l22-8M134 76l-22-8"/></g><g class="ojo"><ellipse cx="77" cy="88" rx="6" ry="7" fill="#2e6b4f"/><circle cx="79" cy="85.5" r="2.2" fill="#fff"/></g><g class="ojo"><ellipse cx="123" cy="88" rx="6" ry="7" fill="#2e6b4f"/><circle cx="125" cy="85.5" r="2.2" fill="#fff"/></g><g fill="#d9926b"><circle cx="66" cy="104" r="1.8"/><circle cx="72" cy="108" r="1.6"/><circle cx="62" cy="110" r="1.5"/><circle cx="134" cy="104" r="1.8"/><circle cx="128" cy="108" r="1.6"/><circle cx="138" cy="110" r="1.5"/><circle cx="96" cy="102" r="1.2"/><circle cx="104" cy="102" r="1.2"/></g><path d="M100 92q-5 12 0 14" stroke="#d6a88c" stroke-width="2.5" fill="none" stroke-linecap="round"/><g class="boca"><path class="m-n" d="M84 116q16 12 32 0" stroke="#8a3b2a" stroke-width="3.5" fill="none" stroke-linecap="round"/><g class="alt m-r"><path d="M82 112q18 24 36 0z" fill="#7a2e22"/><path d="M85 113h30q-1 3-3 5h-24q-2-2-3-5z" fill="#fff"/></g><path class="alt m-e" d="M85 123q15-10 30 0" stroke="#8a3b2a" stroke-width="3.5" fill="none" stroke-linecap="round"/><path class="alt m-p" d="M86 120q7-5 14 0t14 0" stroke="#8a3b2a" stroke-width="3.5" fill="none" stroke-linecap="round"/><ellipse class="alt m-o" cx="100" cy="119" rx="5" ry="6" fill="#7a2e22"/></g><g class="alt ojeras" stroke="#b98a7a" stroke-width="2" fill="none" opacity=".7"><path d="M68 99q9 4 18 0M114 99q9 4 18 0"/></g><path class="alt m-c" d="M88 118h24" stroke="#8a3b2a" stroke-width="3.5" stroke-linecap="round"/><g class="alt mej" fill="#e0533a" opacity=".35"><ellipse cx="68" cy="106" rx="9" ry="5"/><ellipse cx="132" cy="106" rx="9" ry="5"/></g><g fill="none" stroke="#1d1d1d" stroke-width="3.5"><rect x="62" y="77" width="30" height="23" rx="8"/><rect x="108" y="77" width="30" height="23" rx="8"/><path d="M92 86q8-5 16 0M62 84l-11-4M138 84l11-4"/></g><g class="alt confeti"><rect x="30" y="20" width="6" height="10" fill="#26A261"/><rect x="60" y="6" width="6" height="10" fill="#e8a21a"/><rect x="150" y="14" width="6" height="10" fill="#c0260a"/><rect x="172" y="40" width="6" height="10" fill="#1f5fd6"/><rect x="20" y="60" width="6" height="10" fill="#7b3fbf"/><rect x="120" y="2" width="6" height="10" fill="#26A261"/><circle cx="96" cy="10" r="4" fill="#e8a21a"/><circle cx="180" cy="80" r="4" fill="#26A261"/></g><g class="alt x-cafe"><path class="vap" d="M150 142q-5-6 0-12t0-12M160 142q-5-6 0-12t0-12" stroke="#9aa" stroke-width="2.5" fill="none" stroke-linecap="round"/><path d="M142 146h28l-3 30q-1 5-6 5h-10q-5 0-6-5z" fill="#fff" stroke="#5a3a2a" stroke-width="2.5"/><rect x="143" y="156" width="26" height="7" fill="#1B7F4B"/><path d="M170 152q10 2 8 11-2 7-10 6" stroke="#5a3a2a" stroke-width="3" fill="none"/><ellipse cx="146" cy="176" rx="9" ry="7" fill="#f0c9b1"/></g>
+<g class="alt x-birra"><rect x="140" y="128" width="30" height="54" rx="4" fill="#e8a21a" stroke="#a0680a" stroke-width="2.5"/><path d="M138 132q4-10 12-6q5-8 12-2q8-3 10 8z" fill="#fffbe8" stroke="#ddd" stroke-width="1.5"/><g fill="#fff6c8" class="burb"><circle cx="150" cy="168" r="2"/><circle cx="160" cy="158" r="1.6"/><circle cx="154" cy="148" r="1.4"/></g><path d="M170 140q10 0 10 12t-10 12" stroke="#a0680a" stroke-width="3" fill="none"/><ellipse cx="144" cy="176" rx="9" ry="7" fill="#f0c9b1"/></g></svg>`;
+let gastiT = null;
+function gastiAnimo(m, ms = 3500) {
+  document.querySelectorAll("svg.gasti").forEach((s) => { s.classList.remove("g-risa", "g-enojo", "g-preoc", "g-cafe", "g-birra", "g-fiesta"); void s.getBoundingClientRect(); if (m) s.classList.add("g-" + m); });
+  clearTimeout(gastiT); if (m && ms) gastiT = setTimeout(() => gastiAnimo(null), ms);
+}
+document.addEventListener("click", (e) => { if (e.target.closest && e.target.closest("svg.gasti")) gastiAnimo(["risa", "risa", "cafe", GASTI_MOM.x === "x-birra" ? "birra" : "risa"][Math.floor(Math.random() * 4)]); });
+
 
 /* Cuando la persona entra con el link del mail, la sesión llega después de cargar */
 function alCambiarSesion(fn) { if (sb) sb.auth.onAuthStateChange((ev) => { if (ev === "SIGNED_IN") setTimeout(fn, 0); }); }
@@ -268,7 +296,8 @@ function empresaPorNombre(n, empresas) {
 }
 async function gxLeerRemito(jpg, empresas) {
   const { data, error } = await sb.functions.invoke("leer-ticket", { body: { modo: "remito", imagen: await gxB64(jpg), tipo: "image/jpeg", empresas: empresas.map((e) => e.nombre), cuits: empresas.map((e) => e.cuit).filter(Boolean) } });
-  if (error || !data?.datos) throw error || new Error("sin datos");
+  if (error) { let m = error.message; try { const j = await error.context.json(); if (j?.error) m = j.error; } catch {} throw new Error(m); }
+  if (!data?.datos) throw new Error(data?.error || "La lectura no devolvió datos");
   const r = data.datos, porCuit = (c) => { const d = soloDig(c); return d ? empresas.find((e) => soloDig(e.cuit) === d) || null : null; };
   let em = porCuit(r.emisor_cuit), de = porCuit(r.destinatario_cuit), por = "CUIT";
   if (!em && !de) { em = empresaPorNombre(r.emisor, empresas); de = empresaPorNombre(r.destinatario, empresas); por = "nombre"; }
@@ -487,10 +516,10 @@ async function crearVentaAuto(x, emp, jpg, yo) {
       if (rv) { const ri = (await sb.from("factura_items").select("cantidad,precio_unit,producto_id,productos(nombre,codigo)").eq("remito_venta_id", rv.id)).data || []; enStock = 0; const dif = gxComparar(its, ri.map((i) => ({ descripcion: i.productos?.nombre || "", codigo: i.productos?.codigo || "", cantidad: i.cantidad, precio_unit: i.precio_unit })), "la factura", "el remito"); ctl = `<div style="margin-top:8px">🔗 Es la factura de la entrega <b>R-${String(rv.numero).padStart(8, "0")}</b>: reemplaza lo que había quedado a cobrar (los cobros pasaron a esta factura y el stock no se descuenta dos veces).</div>` + htmlControl(dif, "La factura y el remito"); }
       if (v2?.control && !/^Coincide/.test(v2.control)) ctl += `<div style="margin-top:6px;padding:8px 10px;border-radius:8px;background:#fff4e0">⚠️ ${esc(v2.control)}</div>`;
     } catch {}
-    return { ok: true, id: fv.data.id, html: `<b>💰 ${nc ? "Nota de crédito EMITIDA" : "Factura EMITIDA"} — cargada sola en Ventas.</b> La hizo <b>${esc(emp.nombre)}</b> a <b>${esc(cli.nombre)}</b>${cliNuevo ? " (cliente nuevo, dado de alta)" : ""}: ${esc(tipo)} ${esc(x.numero || "")} por <b>${esc(fmt(total, fila.moneda))}</b>. ${nc ? "Resta de lo facturado y de lo que te deben." : "Quedó para cobrar."}${enStock ? ` ${enStock} producto${enStock === 1 ? (nc ? " volvió al" : " salió del") : (nc ? "s volvieron al" : "s salieron del")} stock.` : ""}${ctl}` };
+    return { ok: true, id: fv.data.id, html: `<b>💰 ${nc ? "Nota de crédito EMITIDA" : "Factura EMITIDA"} — cargada sola en Ventas.</b> La hizo <b>${esc(emp.nombre)}</b> a <b>${esc(cli.nombre)}</b>${cliNuevo ? " (cliente nuevo, dado de alta)" : ""}: ${esc(tipo)} ${esc(x.numero || "")} por <b>${esc(fmt(total, fila.moneda))}</b>. ${nc ? "Resta de lo facturado y de lo que te deben." : "Quedó para cobrar."}${enStock ? ` 📦 El stock no se toca con la factura: la mercadería ${nc ? "vuelve" : "sale"} con el remito.` : ""}${ctl}` };
   } catch (e) { return nada("Algo falló: " + String(e.message || e)); }
 }
-// Factura RECIBIDA de un proveedor → Proveedores (a pagar, con detalle que entra al stock)
+// Factura RECIBIDA de un proveedor → Proveedores (a pagar e IVA; el stock entra con el remito, no con la factura)
 async function crearCompraAuto(x, emp, jpg, yo) {
   const nada = (motivo) => ({ ok: false, motivo });
   if (!emp) return nada("No pude saber a cuál de nuestras empresas le facturaron.");
@@ -505,13 +534,13 @@ async function crearCompraAuto(x, emp, jpg, yo) {
     const fp = await sb.from("facturas_prov").insert({ proveedor_id: prov.id, empresa_id: emp.id, tipo: x.tipo || null, numero: x.numero || null, fecha: x.fecha || hoy(), vencimiento: x.vencimiento || null, monto: total, moneda: x.moneda || "ARS", iva: iva || null, concepto: x.concepto || null, foto_path: foto }).select().single();
     if (fp.error) return nada("No pude cargarla en Proveedores: " + fp.error.message.replace(/^.*?: /, ""));
     const its = (Array.isArray(x.items) ? x.items : []).filter((i) => Number(i.cantidad) > 0 && (i.descripcion || i.codigo));
-    let enStock = 0; if (its.length) { const e = await sb.from("factura_items").insert(its.map((i) => ({ factura_prov_id: fp.data.id, producto_id: null, descripcion: String(i.descripcion || i.codigo).slice(0, 200), codigo: i.codigo || null, unidad: i.unidad || null, cantidad: Number(i.cantidad), precio_unit: Number(i.precio_unit) || 0, nuevo: true }))); if (!e.error) enStock = its.length; }
+    let enStock = 0; if (its.length) { const e = await sb.from("factura_items").insert(its.map((i) => ({ factura_prov_id: fp.data.id, producto_id: null, descripcion: String(i.descripcion || i.codigo).slice(0, 200), codigo: i.codigo || null, unidad: i.unidad || null, cantidad: Number(i.cantidad), precio_unit: Number(i.precio_unit) || 0, nuevo: i.es_mercaderia !== false }))); if (!e.error) enStock = its.length; }
     const f2 = (await sb.from("facturas_prov").select("oc_id").eq("id", fp.data.id).maybeSingle()).data;
     const oc = f2?.oc_id ? (await sb.from("ordenes_compra").select("id,numero,items,remito_path,op_numero,op_aprobada,origen,condiciones").eq("id", f2.oc_id).maybeSingle()).data : null;
-    let ctl = "", stockTxt = enStock ? ` ${enStock} producto${enStock === 1 ? " entró" : "s entraron"} al stock.` : "";
+    let ctl = "", stockTxt = enStock ? ` 📦 El stock no se toca con la factura: ${enStock === 1 ? "el producto entra" : "los " + enStock + " productos entran"} cuando llegue el remito.` : "";
     if (oc) {
       const delRemito = oc.remito_path && oc.origen !== "factura";
-      if (delRemito && enStock) stockTxt = " La mercadería ya había entrado al stock con el remito (no se duplica).";
+      if (delRemito && enStock) stockTxt = " 📦 La mercadería ya había entrado al stock con el remito.";
       if (oc.origen !== "factura") { const dif = gxComparar(its, oc.items, "la factura", delRemito ? "el remito" : "la orden de compra"); ctl = htmlControl(dif, "La factura y " + (delRemito ? "el remito" : "la orden de compra")); await sb.from("ordenes_compra").update({ control: dif.length ? "Factura vs " + (delRemito ? "remito" : "OC") + ": " + dif.join(" · ") : "Factura coincide con " + (delRemito ? "el remito" : "la OC") }).eq("id", oc.id); }
     }
     const pago = oc?.op_numero ? `💸 Como la mercadería ya llegó, salió la <b>orden de pago ${esc(oc.op_numero)}</b>${oc.op_aprobada ? "" : " para aprobar"}.` : oc && its.length ? `🚚 Todavía no llegó la mercadería: <b>el pago se habilita cuando llegue el remito</b> (sale la orden de pago sola).` : "Quedó para pagar.";
@@ -582,6 +611,27 @@ function confirmarEliminar(titulo, tipo) {
   if (!/comprobantes\.html/.test(location.pathname)) { const a = document.createElement("a"); a.className = "bcomp"; a.href = "comprobantes.html"; a.innerHTML = '📂<span class="tx">&nbsp;Comprobantes</span>'; bar.insertBefore(a, ref); }
 })();
 
+/* Markdown simple de las respuestas de Gasti → HTML (tablas, negritas, listas, títulos). Todo el texto pasa por esc(). */
+function mdHtml(t) {
+  const inl = (x) => esc(x).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+  const out = [], L = String(t || "").replace(/\r/g, "").split("\n");
+  for (let i = 0; i < L.length; i++) {
+    const l = L[i];
+    if (/^\s*\|.*\|\s*$/.test(l) && /^\s*\|?\s*:?-{2,}/.test(L[i + 1] || "")) {
+      const celdas = (x) => x.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+      const cab = celdas(l); i += 2; const filas = [];
+      while (i < L.length && /^\s*\|.*\|\s*$/.test(L[i])) filas.push(celdas(L[i++])); i--;
+      const num = (c) => /^[−\-+]?\s*(US)?\$?\s*[\d.,]+\s*[a-z%]{0,6}$/i.test(c);
+      out.push(`<div style="overflow-x:auto"><table><thead><tr>${cab.map((c) => `<th>${inl(c)}</th>`).join("")}</tr></thead><tbody>${filas.map((f) => `<tr>${f.map((c) => `<td${num(c) ? ' class="n"' : ""}>${inl(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`);
+    } else if (/^\s*[-*•]\s+/.test(l)) {
+      const it = []; while (i < L.length && /^\s*[-*•]\s+/.test(L[i])) it.push(L[i++].replace(/^\s*[-*•]\s+/, "")); i--;
+      out.push(`<ul>${it.map((x) => `<li>${inl(x)}</li>`).join("")}</ul>`);
+    } else if (/^#{1,4}\s+/.test(l)) out.push(`<h3>${inl(l.replace(/^#+\s+/, ""))}</h3>`);
+    else if (l.trim()) out.push(`<p>${inl(l)}</p>`);
+  }
+  return out.join("");
+}
+
 /* Barra de preguntas rápidas: "¿cuánto stock tengo?", "¿cuánto nos deben?"… Gasti responde con los datos que esta persona puede ver */
 (function barraPreguntas() {
   const pag = location.pathname;
@@ -598,14 +648,21 @@ function confirmarEliminar(titulo, tipo) {
     st.textContent = `#gpreg{background:#fff;border-bottom:1px solid #e3e6ee;padding:10px max(4vw,16px);position:relative;z-index:30}
       #gpreg form{display:flex;gap:8px;max-width:900px;margin:0 auto}
       #gpreg input{flex:1;min-width:0;font-size:16px;padding:10px 14px;border:1.5px solid #c9cfdc;border-radius:12px;font-family:inherit}
-      #gpreg input:focus{outline:none;border-color:var(--red,#1f5fd6)}
+      #gpreg input:focus{outline:none;border-color:var(--red,#1B7F4B)}
       #gpreg button{white-space:nowrap}
       #gpreg .ej{max-width:900px;margin:8px auto 0;display:flex;gap:6px;flex-wrap:wrap}
-      #gpreg .ej button{background:#f1f3f8;border:1px solid #dde2ec;border-radius:999px;padding:5px 11px;font-size:13px;cursor:pointer;font-family:inherit;color:#333}
-      #gpreg .resp{max-width:900px;margin:10px auto 0;background:#f7f9fc;border:1px solid #dde2ec;border-radius:12px;padding:12px 40px 12px 14px;white-space:pre-wrap;line-height:1.45;position:relative;font-size:15px}
+      #gpreg .ej button{background:#f1f3f8;border:1px solid #BFE3CE;border-radius:999px;padding:5px 11px;font-size:13px;cursor:pointer;font-family:inherit;color:#333}
+      #gpreg .resp{max-width:900px;margin:10px auto 0;background:#f7f9fc;border:1px solid #BFE3CE;border-radius:12px;padding:12px 40px 12px 14px;white-space:pre-wrap;line-height:1.45;position:relative;font-size:15px}
       #gpreg .resp .x{position:absolute;top:6px;right:8px;background:none;border:0;font-size:20px;cursor:pointer;color:#666}
       #gpreg .resp .q{font-weight:700;margin-bottom:4px;color:#555;font-size:13px}
-      body.prov #gpreg{display:none}`;
+      body.prov #gpreg{display:none}
+      #gpreg .resp{white-space:normal;max-height:70vh;overflow:auto}
+      #gpreg .md p{margin:0 0 8px}#gpreg .md h3{font-size:16px;margin:10px 0 6px}#gpreg .md ul{margin:0 0 8px;padding-left:20px}
+      #gpreg .md table{border-collapse:collapse;margin:6px 0 12px;font-size:14px;background:#fff;width:100%}
+      #gpreg .md th{background:#E8F5EE;text-align:left;font-weight:700;padding:6px 8px;border:1px solid #BFE3CE;white-space:nowrap}
+      #gpreg .md td{padding:5px 8px;border:1px solid #e6e9f0;vertical-align:top}
+      #gpreg .md td.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+      #gpreg .md tr:nth-child(even) td{background:#fafbfd}`;
     document.head.appendChild(st);
     const box = document.createElement("div"); box.id = "gpreg";
     box.innerHTML = `<form autocomplete="off"><input id="gpregQ" placeholder="💬 Preguntale a Gasti lo que quieras" aria-label="Pregunta para Gasti" maxlength="500"><button class="btn pri" type="submit">Preguntar</button></form>
@@ -627,10 +684,90 @@ function confirmarEliminar(titulo, tipo) {
         if (error) { let m = ""; try { m = (await error.context.json()).error; } catch (_) {} throw new Error(m || "No pude responder ahora. Probá de nuevo en un rato."); }
         txt = data?.respuesta || "No encontré una respuesta.";
       } catch (x) { txt = "⚠️ " + (x.message || x); }
-      resp.innerHTML = `<button class="x" type="button" aria-label="Cerrar">×</button><div class="q">${esc(q)}</div>${esc(txt).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")}`;
+      resp.innerHTML = `<button class="x" type="button" aria-label="Cerrar">×</button><div class="q">${esc(q)}</div><div class="md">${mdHtml(txt)}</div>`;
       resp.querySelector(".x").onclick = () => { resp.classList.add("hide"); inp.value = ""; };
       ocupado = false;
     }
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", poner); else poner();
 })();
+
+/* Menú a la derecha (pantallas grandes): acciones de la barra azul + solapas de la pantalla, todo en una columna fija a la derecha */
+(function menuDerecha() {
+  if (!/(admin|proveedores|ventas|tesoreria|stock|contabilidad|empresa|comprobantes)\.html$/.test(location.pathname)) return;
+  const st = document.createElement("style");
+  st.textContent = `#gmenu{display:none}
+  @media (min-width:1000px){
+    body.gmenu-on{padding-right:250px}
+    #gmenu{display:block;position:fixed;top:0;right:0;bottom:0;width:250px;background:#fff;border-left:1px solid #e3e6ee;overflow-y:auto;padding:16px 14px 24px;z-index:40;box-shadow:-4px 0 18px rgba(0,0,0,.04)}
+    #gmenu h4{margin:14px 4px 6px;font:700 12px "Instrument Sans",sans-serif;text-transform:uppercase;letter-spacing:.06em;color:#7a8194}
+    #gmenu h4:first-child{margin-top:0}
+    #gmenu .acc{display:flex;flex-direction:column;gap:6px}
+    #gmenu .acc > a,#gmenu .acc > button,#gmenu .acc > label{display:flex;align-items:center;justify-content:flex-start;width:100%;box-sizing:border-box;color:#111!important;background:#f4f6fb!important;border:1px solid #BFE3CE!important;border-radius:10px!important;padding:9px 12px!important;min-height:40px;text-decoration:none;font:600 15px "Instrument Sans",sans-serif!important;cursor:pointer;white-space:normal}
+    #gmenu .acc > a:hover,#gmenu .acc > button:hover,#gmenu .acc > label:hover{background:#e8ecf6}
+    #gmenu .acc .tx{display:inline!important}
+    #gmenu .tabs{flex-direction:column;flex-wrap:nowrap;gap:4px;margin:0}
+    #gmenu .tabs button,#gmenu .tabs a.tablink{width:100%;justify-content:flex-start;text-align:left;border-radius:10px;min-height:40px;box-sizing:border-box}
+    #gmenu .tabs > span{margin:6px 4px 0!important}
+    #gmenu .hide{display:none!important}
+    #gmenu #salir{margin-top:14px;background:#fff!important;color:#b42318!important;border-color:#f0c9c4!important}
+  }`;
+  document.head.appendChild(st);
+  function armar() {
+    const bar = document.querySelector(".bar"); if (!bar) return setTimeout(armar, 200);
+    let m = document.getElementById("gmenu");
+    if (!m) {
+      m = document.createElement("aside"); m.id = "gmenu"; m.setAttribute("aria-label", "Menú");
+      m.innerHTML = '<h4>Acciones</h4><div class="acc" id="gmAcc"></div><h4 id="gmTabsT" class="hide">En esta pantalla</h4><div id="gmTabs"></div><div class="acc" id="gmFin"></div>';
+      document.body.appendChild(m);
+    }
+    const grande = matchMedia("(min-width:1000px)").matches;
+    document.body.classList.toggle("gmenu-on", grande);
+    if (!grande) return;
+    // Botones de la barra azul (Central, Subir comprobante, Comprobantes, Asesores…) → columna derecha; Salir al final
+    [...bar.children].forEach((el) => { if (el.matches("a, button, label")) (el.id === "salir" ? m.querySelector("#gmFin") : m.querySelector("#gmAcc")).appendChild(el); });
+    // Solapas de la pantalla: cada vez que la pantalla las vuelve a dibujar, se mudan a la derecha (conservan sus clics)
+    const t = [...document.querySelectorAll(".tabs")].find((x) => !m.contains(x));
+    if (t) { const box = m.querySelector("#gmTabs"); box.innerHTML = ""; box.appendChild(t); m.querySelector("#gmTabsT").classList.remove("hide"); }
+  }
+  const go = () => { armar(); new MutationObserver(() => { const bar = document.querySelector(".bar"); if ((bar && [...bar.children].some((el) => el.matches("a, button, label"))) || [...document.querySelectorAll(".tabs")].some((x) => !document.getElementById("gmenu")?.contains(x))) armar(); }).observe(document.body, { childList: true, subtree: true }); };
+  let ancho = matchMedia("(min-width:1000px)").matches;
+  addEventListener("resize", () => { const a = matchMedia("(min-width:1000px)").matches; if (a !== ancho) location.reload(); });
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", go); else go();
+})();
+
+// Gasti McCoin espontáneo: una vez por día tira algo del clima (Buenos Aires) y del dólar. Sin IA, gratis.
+async function gastiCharla() {
+  const hoyK = new Date().toISOString().slice(0, 10);
+  try { const c = JSON.parse(localStorage.getItem("gasti-charla") || "null"); if (c && c.d === hoyK) return c.txt; } catch {}
+  const partes = [];
+  const conTiempo = (p, ms = 5000) => Promise.race([p, new Promise((_, r) => setTimeout(() => r(new Error("tiempo")), ms))]);
+  try {
+    const w = await conTiempo(fetch("https://api.open-meteo.com/v1/forecast?latitude=-34.61&longitude=-58.38&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=America%2FArgentina%2FBuenos_Aires&forecast_days=1").then((r) => r.json()));
+    const t = Math.round(w.current.temperature_2m), mx = Math.round(w.daily.temperature_2m_max[0]), ll = w.daily.precipitation_probability_max[0], c = w.current.weather_code;
+    const cielo = c === 0 ? "despejado" : c <= 3 ? "algo nublado" : c <= 48 ? "con niebla" : c <= 67 || (c >= 80 && c <= 82) ? "lloviendo" : c >= 95 ? "con tormenta" : "raro";
+    let f = `En Buenos Aires hay ${t}° y está ${cielo} (máxima ${mx}°).`;
+    if (ll >= 60 && cielo !== "lloviendo") f += " Va a llover: llevá paraguas, que en Dublín lo aprendemos de chicos ☔.";
+    else if (mx >= 32) f += " Un calor que en Irlanda no conocemos 🥵.";
+    else if (mx <= 10) f += " Fresco como en casa, me gusta 🧥.";
+    partes.push(f);
+  } catch {}
+  try {
+    const d = await conTiempo(fetch("https://dolarapi.com/v1/dolares").then((r) => r.json()));
+    const of = d.find((x) => x.casa === "oficial"), bl = d.find((x) => x.casa === "blue"), mep = d.find((x) => x.casa === "bolsa");
+    const n = (v) => "$ " + Math.round(v).toLocaleString("es-AR");
+    if (of) partes.push(`Dólar oficial ${n(of.venta)}${mep ? `, MEP ${n(mep.venta)}` : ""}${bl ? ` y blue ${n(bl.venta)}` : ""}.`);
+  } catch {}
+  const txt = partes.join(" ");
+  if (txt) localStorage.setItem("gasti-charla", JSON.stringify({ d: hoyK, txt }));
+  return txt;
+}
+// En la Central y los módulos: la primera vez del día, Gasti saluda con el momento + clima y dólar
+async function gastiSaludoDelDia() {
+  const k = "gasti-saludo-" + new Date().toISOString().slice(0, 10); if (localStorage.getItem(k)) return;
+  const txt = [GASTI_MOM.txt, await gastiCharla()].filter(Boolean).join(" ");
+  if (!txt) return;
+  localStorage.setItem(k, "1");
+  gastiAnimo(GASTI_MOM.x === "x-birra" ? "birra" : GASTI_MOM.x === "x-cafe" ? "cafe" : "risa", 5000);
+  toast("🍀 Gasti McCoin: " + txt, 9000);
+}

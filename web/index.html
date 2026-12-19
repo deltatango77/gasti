@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Gasti</title>
-<meta name="theme-color" content="#1f5fd6">
+<meta name="theme-color" content="#1B7F4B">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon-192.png">
@@ -76,13 +76,14 @@ const IGAL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-
 
 async function inicio() {
   const nom = (perfil.nombre || "").split(" ")[0];
-  main.innerHTML = `<div class="hola">${GASTI_SVG}<div class="globo">¡Hola${nom ? " " + esc(nom) : ""}! ${esErp() ? "Subí <b>cualquier comprobante</b>: gasto, factura emitida o recibida, nota de crédito, remito, cheque o transferencia, recibo de sueldo. Yo me doy cuenta qué es y lo mando a su lugar." : "¿Qué gasto cargamos hoy? Sacale una foto al ticket o dictámelo."}</div></div>
+  main.innerHTML = `<div class="hola">${GASTI_SVG}<div class="globo">¡Hola${nom ? " " + esc(nom) : ""}! Soy <b>Gasti McCoin</b>, tu CFO. ${esErp() ? "Subí <b>cualquier comprobante</b>: gasto, factura emitida o recibida, nota de crédito, remito, cheque o transferencia, recibo de sueldo. Yo me doy cuenta qué es y lo mando a su lugar." : "¿Qué gasto cargamos hoy? Sacale una foto al ticket o dictámelo."}${GASTI_MOM.txt ? `<div style="margin-top:6px;font-weight:500">${esc(GASTI_MOM.txt)}</div>` : ""}<div id="gCharla" style="margin-top:6px;font-weight:500;font-size:14px"></div></div></div>
    <div class="tot"><span>Tus gastos de este mes</span><b id="tMes">…</b></div>
    <div class="hero"><button class="btn pri" id="bCam" type="button">${ICAM}${esErp() ? "Subir comprobante" : "Escanear ticket"}</button><button class="btn" id="bGal" type="button">${IGAL}Subir foto o PDF</button></div>
    <button class="btn voz" id="bVoz" type="button">🎤 Dictar un gasto</button>
    <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" id="bMan" type="button">Cargar un gasto sin foto</button><button class="btn sm" id="bKm" type="button">🚗 Cargar kilómetros</button>${esErp() ? '<a class="btn sm" href="comprobantes.html">📂 Comprobantes por tipo</a>' : ""}</div>
    <div id="saldo"></div><div id="notis"></div><div id="avisos"></div>
    <h2 style="margin-top:22px">Mis gastos</h2><div id="lista"><p class="mut">Cargando…</p></div>`;
+  gastiCharla().then((t) => { const c = document.getElementById("gCharla"); if (c && t) { c.textContent = "🍀 " + t; localStorage.setItem("gasti-saludo-" + new Date().toISOString().slice(0, 10), "1"); } }).catch(() => {});
   $("bCam").onclick = () => $("cam").click();
   $("bGal").onclick = () => $("gal").click();
   $("bMan").onclick = () => { foto = null; editando = null; formulario({}); };
@@ -175,7 +176,7 @@ const aBase64 = (b) => new Promise((r) => { const f = new FileReader(); f.onload
 async function nuevaFoto(f, esGasto = false) {
   if (!f) return;
   main.innerHTML = '<div class="leyendo"><span class="spin"></span>Preparando la foto…</div>';
-  try { foto = await escanear(/pdf$/i.test(f.type) || /\.pdf$/i.test(f.name) ? await pdfPagina(f) : await cargarImg(f)); } catch { toast("No pude abrir esa imagen."); return inicio(); }
+  try { const esPdf = /pdf$/i.test(f.type) || /\.pdf$/i.test(f.name); foto = esPdf ? await gxImagenJpeg(f, f.name || "doc.pdf") : await escanear(await cargarImg(f)); } catch { toast("No pude abrir esa imagen."); return inicio(); }
   const url = URL.createObjectURL(foto);
   main.innerHTML = `<img class="prev" src="${url}" alt="Ticket escaneado"><div class="leyendo" id="ley"><span class="spin"></span>Gasti está leyendo el ticket…</div>`;
   let datos = {}, aviso = "";
@@ -184,9 +185,10 @@ async function nuevaFoto(f, esGasto = false) {
     if (error || !data?.datos) throw error || new Error("sin datos");
     datos = conEmpresa(data.datos);
     const nuestra = (() => { const c = soloDig(data.datos.cuit); return (c && empresas.find((e) => soloDig(e.cuit) === c)) || empresaPorNombre(data.datos.comercio, empresas); })();
+    if (!esGasto && !editando && (data.datos.clase === "remito" || /remito/i.test(String(data.datos.tipo_comprobante || "")))) return remitoEnApp(foto);
     if (!editando && nuestra && !esGasto) return puedeArea(perfil, nuestra.id, "ventas") ? ventaEnApp(foto, nuestra) : esVentaNuestra(nuestra, datos, foto);
-    if (!esGasto && !editando && data.datos.clase === "remito") return remitoEnApp(foto);
-    if (!esGasto && !editando && data.datos.clase === "cobro") return cobroEnApp(foto);
+    if (!esGasto && !editando && (data.datos.oficial === false || (data.datos.es_comprobante && !soloDig(data.datos.cuit) && /recibo|carta|vale/i.test(String(data.datos.tipo_comprobante || ""))))) return noOficialEnApp(foto, datos, url);
+    if (!esGasto && !editando && data.datos.clase === "cobro") return chequeEnApp(foto, url);
     if (!esGasto && !editando && data.datos.clase === "factura_proveedor" && esErp()) return compraEnApp(foto);
     if (!esGasto && !editando && data.datos.clase === "factura_proveedor" && !(await esGastoIgual(data.datos.clase, datos, foto))) return;
     if (!datos.es_comprobante) aviso = "Esto no parece un comprobante. Revisá la foto o completá los datos a mano.";
@@ -203,6 +205,7 @@ async function nuevaFoto(f, esGasto = false) {
 const esErp = () => ["admin", "gerente", "compras", "ventas", "tesoreria"].includes(perfil.rol);
 // Tarjeta de resultado: qué era, dónde quedó, y la opción de deshacerlo si Gasti se equivocó
 function resultadoComp({ html, color = "#e3f5ea", link = null, borrar = null }) {
+  setTimeout(() => gastiAnimo(/fde5df|f2b8a8/i.test(color) ? "enojo" : /fff4e0/i.test(color) ? "preoc" : "risa"), 50);
   main.innerHTML = `<div class="hola">${GASTI_SVG}<div class="globo" style="background:${color}">${html}</div></div>
    <div class="hero"><button class="btn pri" id="rcOtro" type="button">📷 Subir otro comprobante</button>${link ? `<a class="btn" href="${esc(link[0])}">${esc(link[1])}</a>` : ""}</div>
    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">${borrar ? '<button class="btn sm" id="rcBorrar" type="button">🗑️ Me equivoqué: eliminarlo</button>' : ""}<a class="btn sm" href="comprobantes.html">📂 Ver todos los comprobantes</a><button class="btn sm" id="rcOk" type="button">Listo</button></div>`;
@@ -235,7 +238,74 @@ async function compraEnApp(img) {
   if (!a.ok) { toast(a.motivo + " Completala en Proveedores.", 7000); return pasarArchivo(img, "factura.jpg", "proveedores.html"); }
   resultadoComp({ html: a.html, color: a.dup ? "#fff4e0" : "#e3f5ea", link: ["proveedores.html", "🏭 Ver en Proveedores"], borrar: a.dup ? null : ["compra", { id: a.id, pagado: 0 }] });
 }
-// Cheque, e-cheq, transferencia o recibo de pago: va a Cobranzas con la foto ya leída
+// Papel NO oficial (recibo común, recibo X, carta de pago, vale): no tiene CUIT ni CAE. Gasti lo lee, pero se carga A MANO: la persona elige qué es y confirma los datos
+function noOficialEnApp(img, d, url) {
+  const teso = misEmp().filter((e) => puedeArea(perfil, e.id, "tesoreria"));
+  const falta = [!soloDig(d.cuit) && "CUIT", "CAE", !d.nro_comprobante && "número fiscal"].filter(Boolean).join(", ");
+  main.innerHTML = `<img class="prev" src="${url}" alt="Comprobante">
+   <div class="aviso">📝 <b>Comprobante no oficial</b>${d.tipo_comprobante ? " (" + esc(d.tipo_comprobante) + ")" : ""}: no tiene ${esc(falta)}. Gasti lo leyó, pero lo cargás vos a mano. No da crédito de IVA.</div>
+   <div class="card" style="margin-top:10px"><p style="margin:0">Firma: <b>${esc(d.comercio || "no se lee")}</b> · ${d.fecha ? esc(fechaLinda(d.fecha)) : "sin fecha"} · <b>${d.monto ? esc(fmt(d.monto, d.moneda || "ARS")) : "sin monto"}</b>${d.nota ? "<br>" + esc(d.nota) : ""}</p></div>
+   <h2 style="margin-top:16px">¿Qué es?</h2>
+   <div class="hero" style="flex-direction:column;align-items:stretch">
+    <button class="btn pri" id="noGasto" type="button">🧾 Un gasto que pagué yo (para rendir)</button>
+    ${teso.length ? '<button class="btn" id="noPago" type="button">🏭 Un pago que hicimos a un proveedor o a una persona</button><button class="btn" id="noCobro" type="button">💰 Un cobro que recibimos</button>' : ""}
+    <button class="btn" id="noNo" type="button">Cancelar</button></div>`;
+  $("noNo").onclick = () => { foto = null; inicio(); };
+  $("noGasto").onclick = () => formulario({ ...d, iva: null, cuit: d.cuit || "", tipo_comprobante: d.tipo_comprobante || "Recibo no oficial" }, "Comprobante no oficial: revisá y completá los datos a mano. Va sin IVA y administración lo revisa.", url);
+  if (!teso.length) return;
+  $("noCobro").onclick = () => pasarArchivo(img, "cobro.jpg", "ventas.html?tab=cobranzas&cobro=1");
+  $("noPago").onclick = () => pagoNoOficial(img, d, url, teso);
+}
+async function pagoNoOficial(img, d, url, teso, cheque = null) {
+  main.innerHTML = '<div class="leyendo"><span class="spin"></span>Buscando facturas pendientes…</div>';
+  const ids = teso.map((e) => e.id);
+  const [p, f] = await Promise.all([sb.from("proveedores").select("id,nombre,cuit").order("nombre"), sb.from("facturas_prov").select("id,proveedor_id,empresa_id,tipo,numero,fecha,monto,pagado,moneda,estado").in("empresa_id", ids).in("estado", ["pendiente", "aprobada"]).order("fecha")]);
+  const provs = p.data || [], facs = (f.data || []).filter((x) => Number(x.monto) - Number(x.pagado || 0) > 0.005);
+  const n = normCom(d.comercio), c = soloDig(d.cuit);
+  const prov = provs.find((x) => c && soloDig(x.cuit) === c) || provs.find((x) => n && (normCom(x.nombre).includes(n) || n.includes(normCom(x.nombre))));
+  const saldo = (x) => Math.round((Number(x.monto) - Number(x.pagado || 0)) * 100) / 100;
+  const opFac = (pid) => { const l = facs.filter((x) => x.proveedor_id === pid); const igual = l.find((x) => Math.abs(saldo(x) - Number(d.monto || 0)) <= Math.max(1, saldo(x) * 0.01));
+    return l.length ? l.map((x) => `<option value="${x.id}"${x === (igual || l[0]) ? " selected" : ""}>${esc([x.tipo, x.numero].filter(Boolean).join(" ") || "Factura")} · ${esc(fechaLinda(x.fecha))} · ${esc(empresas.find((e) => e.id === x.empresa_id)?.nombre || "")} · saldo ${esc(fmt(saldo(x), x.moneda))}</option>`).join("") : '<option value="">No tiene facturas pendientes</option>'; };
+  main.innerHTML = `<img class="prev" src="${url}" alt="Comprobante"><div class="aviso">${cheque ? `🏦 <b>${esc(cheque.medio || "Cheque")} que emitió ${esc(cheque.emisor)}</b>${cheque.numero ? " Nº " + esc(cheque.numero) : ""}: es un <b>pago a un proveedor</b>, no un cobro. Revisá a quién y qué factura paga.` : "📝 Pago con comprobante no oficial: elegí a quién y qué factura cancela. Se carga a mano."}</div>
+   <label for="npProv">Proveedor o persona</label><select id="npProv"><option value="">Elegí…</option>${provs.map((x) => `<option value="${x.id}"${x === prov ? " selected" : ""}>${esc(x.nombre)}</option>`).join("")}</select>
+   <label for="npFac">Factura que paga</label><select id="npFac">${prov ? opFac(prov.id) : '<option value="">Elegí el proveedor</option>'}</select>
+   <div class="grid2"><div><label for="npMonto">Monto pagado</label><input id="npMonto" inputmode="decimal" value="${d.monto ? esc(String(d.monto).replace(".", ",")) : ""}"></div><div><label for="npFecha">Fecha</label><input id="npFecha" type="date" value="${esc(/^\d{4}-\d{2}-\d{2}$/.test(d.fecha || "") ? d.fecha : hoy())}"></div></div>
+   <label for="npMed">Cómo se pagó</label><select id="npMed">${["Efectivo", "Transferencia", "Cheque", "E-cheq", "Otro"].map((m) => `<option${cheque && m === (cheque.medio === "E-cheq" ? "E-cheq" : cheque.medio === "Transferencia" ? "Transferencia" : "Cheque") ? " selected" : ""}>${m}</option>`).join("")}</select>
+   <label style="display:flex;gap:8px;align-items:center;font-size:15px;color:var(--ink)"><input id="npAnt" type="checkbox" style="width:auto;min-height:0"> Es un <b>anticipo</b> (la mercadería todavía no llegó)</label>
+   <p class="mut">Si no tiene factura cargada, guardalo como gasto o cargá primero la deuda en Proveedores.</p>
+   <div style="display:flex;gap:8px;margin-top:14px"><button class="btn pri" id="npOk" style="flex:1" type="button">Registrar el pago</button><button class="btn" id="npNo" type="button">Volver</button></div><p class="err" id="npErr"></p>`;
+  $("npProv").onchange = () => { $("npFac").innerHTML = $("npProv").value ? opFac(Number($("npProv").value)) : '<option value="">Elegí el proveedor</option>'; };
+  $("npNo").onclick = () => cheque ? inicio() : noOficialEnApp(img, d, url);
+  $("npOk").onclick = async () => {
+    const fac = facs.find((x) => x.id === $("npFac").value), monto = numero($("npMonto").value);
+    if (!fac) return ($("npErr").textContent = "Elegí la factura que se paga.");
+    if (!(monto > 0)) return ($("npErr").textContent = "Poné el monto pagado.");
+    if (monto > saldo(fac) + 0.01) return ($("npErr").textContent = "El monto es mayor que el saldo de esa factura (" + fmt(saldo(fac), fac.moneda) + ").");
+    $("npOk").disabled = true; $("npOk").textContent = "Guardando…";
+    const ref = cheque ? `${cheque.medio || "Cheque"}${cheque.numero ? " Nº " + cheque.numero : ""}${cheque.banco ? " " + cheque.banco : ""}${$("npAnt").checked ? " (anticipo)" : ""}` : "Comprobante no oficial" + (d.comercio ? " de " + d.comercio : "") + ($("npAnt").checked ? " (anticipo)" : "");
+    const { data: pg, error } = await sb.from("pagos_prov").insert({ factura_id: fac.id, empresa_id: fac.empresa_id, monto, fecha: $("npFecha").value || hoy(), medio: $("npMed").value, referencia: ref.slice(0, 120), anticipo: $("npAnt").checked }).select("id").single();
+    if (error) { $("npOk").disabled = false; $("npOk").textContent = "Registrar el pago"; return ($("npErr").textContent = "No se pudo registrar: " + error.message); }
+    let guardada = false;
+    try { const path = ses.user.id + "/carta-pago-" + crypto.randomUUID() + ".jpg"; const up = await sb.storage.from("tickets").upload(path, img, { contentType: "image/jpeg" });
+      if (!up.error) { const r = await sb.from("docs_proveedor").insert({ proveedor_id: fac.proveedor_id, nombre: (cheque ? (cheque.medio || "Cheque") + " emitido " : "Carta de pago / recibo no oficial ") + ($("npFecha").value || hoy()), path, archivo: "pago " + fmt(monto, fac.moneda) }); guardada = !r.error; if (r.error) sb.storage.from("tickets").remove([path]); } } catch (_) {}
+    foto = null;
+    resultadoComp({ html: `✅ Pago de <b>${esc(fmt(monto, fac.moneda))}</b> registrado en la factura ${esc(fac.numero || "")}${$("npAnt").checked ? " como <b>anticipo</b>" : ""}${cheque ? "" : " (no oficial)"}.${guardada ? " El papel quedó guardado en la ficha del proveedor." : " El papel no se pudo guardar en la ficha."}`, link: ["proveedores.html", "🏭 Ver en Proveedores"] });
+    if ($("rcBorrar")) $("rcBorrar").remove();
+    void pg;
+  };
+}
+// Cheque, e-cheq o transferencia: Gasti lee los dos CUIT. Si lo emitió una de nuestras empresas es un PAGO a proveedor; si no, un cobro.
+async function chequeEnApp(img, url) {
+  main.innerHTML = `<img class="prev" src="${url}" alt="Comprobante"><div class="leyendo"><span class="spin"></span>Es un cheque o transferencia: Gasti lee quién lo emitió y a quién…</div>`;
+  let x = null; try { const { data } = await sb.functions.invoke("leer-ticket", { body: { modo: "cobro", imagen: await aBase64(img), tipo: "image/jpeg", empresas: empresas.map((e) => e.nombre) } }); x = data?.datos || null; } catch {}
+  const nuestra = (c) => { const d = soloDig(c); return d ? empresas.find((e) => soloDig(e.cuit) === d) : null; };
+  const emisora = x && (nuestra(x.pagador_cuit) || (!soloDig(x.pagador_cuit) && empresaPorNombre(x.pagador, empresas)));
+  const receptora = x && nuestra(x.beneficiario_cuit);
+  const teso = misEmp().filter((e) => puedeArea(perfil, e.id, "tesoreria"));
+  if (emisora && !receptora && teso.length) return pagoNoOficial(img, { comercio: x.beneficiario || "", cuit: x.beneficiario_cuit || "", monto: Number(x.importe) || 0, fecha: x.fecha || "" }, url, teso, { medio: x.medio, numero: x.numero, banco: x.banco, emisor: emisora.nombre });
+  return cobroEnApp(img);
+}
+// Cobro (cheque, e-cheq o transferencia que recibimos): va a Cobranzas con la foto ya leída
 function cobroEnApp(img) {
   if (misEmp().some((e) => puedeArea(perfil, e.id, "tesoreria"))) return pasarArchivo(img, "cobro.jpg", "ventas.html?tab=cobranzas&cobro=1");
   main.innerHTML = `<div class="hola">${GASTI_SVG}<div class="globo" style="background:#fff4e0">Esto es un <b>cheque o comprobante de pago</b>, no un gasto. Los cobros los registra Tesorería.</div></div><div class="hero"><button class="btn pri" id="cbOk" type="button">Volver</button></div>`;
@@ -244,9 +314,9 @@ function cobroEnApp(img) {
 // Un remito nunca es un gasto: Gasti lo lee y mueve el stock solo (entrada si lo hizo un proveedor, salida si lo hicimos nosotros)
 async function remitoEnApp(img) {
   main.innerHTML = `<img class="prev" src="${URL.createObjectURL(img)}" alt="Remito"><div class="leyendo"><span class="spin"></span>Es un remito: Gasti lo está leyendo completo…</div>`;
-  let r = null; try { r = await gxLeerRemito(img, empresas); } catch {}
-  const fin = (html, color) => { main.innerHTML = `<div class="hola">${GASTI_SVG}<div class="globo" style="background:${color}">${html}</div></div>${r ? `<details style="margin:10px 0"><summary style="cursor:pointer">Ver todo lo que leyó Gasti</summary>${htmlRemitoLeido(r)}</details>` : ""}<div class="hero"><button class="btn pri" id="raOk" type="button">Listo</button></div>`; $("raOk").onclick = () => inicio(); };
-  if (!r) return fin("No pude leer el remito. Probá con otra foto, más derecha y con buena luz.", "#fff4e0");
+  let r = null, errLect = ""; try { r = await gxLeerRemito(img, empresas); } catch (e) { errLect = e?.message || ""; }
+  const fin = (html, color) => { setTimeout(() => gastiAnimo(/fff4e0|fde5df/i.test(color) ? "preoc" : "risa"), 50); main.innerHTML = `<div class="hola">${GASTI_SVG}<div class="globo" style="background:${color}">${html}</div></div>${r ? `<details style="margin:10px 0"><summary style="cursor:pointer">Ver todo lo que leyó Gasti</summary>${htmlRemitoLeido(r)}</details>` : ""}<div class="hero"><button class="btn pri" id="raOk" type="button">Listo</button></div>`; $("raOk").onclick = () => inicio(); };
+  if (!r) return fin(`No pude leer el remito. Probá con otra foto, más derecha y con buena luz.${errLect ? `<div class="mut" style="margin-top:6px">Motivo: ${esc(errLect)}</div>` : ""}`, "#fff4e0");
   const a = await procesarRemitoAuto(r, img, perfil);
   if (a.ok) return fin(a.html, r.sentido === "entrada" ? "#e3f5ea" : "#fde5df");
   const area = r.sentido === "salida" ? "ventas" : "compras", emp = r.nuestra;

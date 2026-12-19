@@ -1,6 +1,6 @@
 /* Gasti · Tesorería: cuentas de banco y caja, movimientos y conciliación con el extracto */
 {
-$("gs").innerHTML = GASTI_SVG;
+$("gs").innerHTML = GASTI_SVG; setTimeout(() => gastiSaludoDelDia().catch(() => {}), 1500);
 const main = $("main");
 let ses = null, yo = null, empresas = [], ctas = [], movs = [], extr = [], tab = new URLSearchParams(location.search).get("tab") || "cuentas";
 const F = { empresa: "", cuenta: "", desde: hoy().slice(0, 8) + "01", hasta: hoy() };

@@ -1,6 +1,6 @@
 /* Gasti · Empresa: todo lo de una empresa en una sola pantalla (o de todas juntas), con acceso directo a cada solapa ya filtrada */
 {
-$("gs").innerHTML = GASTI_SVG;
+$("gs").innerHTML = GASTI_SVG; setTimeout(() => gastiSaludoDelDia().catch(() => {}), 1500);
 const main = $("main");
 let ses = null, yo = null, empresas = [], emp = "", mes = new URLSearchParams(location.search).get("mes") || mesActual(), D = {};
 const misEmpresas = () => empresasVisibles(yo, empresas);
@@ -142,7 +142,7 @@ function render() {
    ${ve("prov") ? `<div class="mod"><h4>🏭 Compras y proveedores</h4>${L("proveedores.html", "facturas", "Facturas a pagar", nada(fp) ? "" : sumMon(aPag), venc(aPag).length)}${L("proveedores.html", "compras", "Órdenes de compra", ocAb ? ocAb + " abiertas" : "")}${L("proveedores.html", "proveedores", "Proveedores")}${L("proveedores.html", "iva", "🧾 Control de IVA", nada(fv) && nada(fp) ? "" : pesos(ivaSaldo))}</div>` : ""}
    ${ve("ventas") ? `<div class="mod"><h4>💰 Ventas</h4>${L("ventas.html", "facturas", "Facturas a cobrar", nada(fv) ? "" : sumMon(aCob), venc(aCob).length)}${L("ventas.html", "cobranzas", "Cobranzas", cob ? cob.length + " en el mes" : "")}${L("ventas.html", "remitos", "🚚 Remitos de entrega", rem ? rem.length + " en el mes" : "")}${L("ventas.html", "clientes", "Clientes")}${L("ventas.html", "arca", "🔌 Facturar con ARCA")}</div>` : ""}
    ${ve("tes") ? `<div class="mod"><h4>🏦 Tesorería</h4>${L("tesoreria.html", "cuentas", "Cuentas y saldos", saldos.length ? saldos.length + " cuentas" : "")}${L("tesoreria.html", "movs", "Movimientos")}${L("tesoreria.html", "conc", "Conciliación bancaria", (() => { const n = (mt || []).filter((m) => !m.conciliado).length; return n ? n + " sin conciliar" : ""; })())}</div>` : ""}
-   ${ve("stock") ? `<div class="mod"><h4>📦 Stock</h4>${L("stock.html", "productos", "Productos y stock", bajos.length ? bajos.length + " bajo mínimo" : activos.length ? activos.length + " productos" : "", bajos.length)}${L("stock.html", "movs", "Movimientos")}${L("stock.html", "remitos", "🚚 Ingresar remitos")}${L("stock.html", "inventario", "📋 Inventario")}${L("stock.html", "reporte", "📊 Unidades del período")}${L("stock.html", "viejas", "📥 Facturas ya cargadas")}</div>` : ""}
+   ${ve("stock") ? `<div class="mod"><h4>📦 Stock</h4>${L("stock.html", "productos", "Productos y stock", bajos.length ? bajos.length + " bajo mínimo" : activos.length ? activos.length + " productos" : "", bajos.length)}${L("stock.html", "movs", "Movimientos")}${L("stock.html", "remitos", "🚚 Ingresar remitos")}${L("stock.html", "inventario", "📋 Inventario")}${L("stock.html", "reporte", "📊 Unidades del período")}</div>` : ""}
    ${ve("cont") ? `<div class="mod"><h4>📒 Contabilidad</h4>${L("contabilidad.html", "diario", "Libro diario", asi ? asi.length + " asientos en el mes" : "", sinAsiento)}${L("contabilidad.html", "sumas", "Sumas y saldos")}${L("contabilidad.html", "resultados", "Estado de resultados")}${L("contabilidad.html", "balance", "Balance")}${L("contabilidad.html", "plan", "Plan de cuentas")}</div>` : ""}
   </div></div>
 

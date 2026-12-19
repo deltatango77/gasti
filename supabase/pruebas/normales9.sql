@@ -18,19 +18,19 @@ do $$ declare r1 uuid; r2 uuid; r3 uuid; f uuid; f2 uuid; base int := (select co
   -- factura primero, remito después
   insert into facturas_venta(empresa_id,cliente_id,tipo,punto_venta,numero,neto,iva,total) values(1,700,'Factura B',12,2,60,0,60) returning id into f2;
   insert into factura_items(factura_venta_id,producto_id,cantidad,precio_unit) values(f2,900,3,20);
-  perform pg_temp.r('Factura sin remito resta 3', pg_temp.st()=12);
+  perform pg_temp.r('Factura sin remito no resta (sale con el remito)', pg_temp.st()=15);
   insert into remitos_venta(empresa_id,cliente_id,factura_id) values(1,700,f2) returning id into r2;
   insert into factura_items(remito_venta_id,producto_id,cantidad) values(r2,900,3);
-  perform pg_temp.r('El remito de esa factura no duplica', pg_temp.st()=12);
+  perform pg_temp.r('El remito de esa factura resta 3, una vez', pg_temp.st()=12);
   perform pg_temp.r('El siguiente remito sigue la numeración', (select numero from remitos_venta where id=r2)=base+2);
   update remitos_venta set estado='anulado' where id=r2;
-  perform pg_temp.r('Anular el remito: la factura vuelve a restar (no se pierde la venta)', pg_temp.st()=12);
+  perform pg_temp.r('Anular el remito devuelve la mercadería', pg_temp.st()=15);
   update remitos_venta set estado='anulado' where id=r1;
-  perform pg_temp.r('Anular el primer remito: resta la factura', pg_temp.st()=12);
+  perform pg_temp.r('Anular el primer remito devuelve sus 5', pg_temp.st()=20);
   insert into remitos_venta(empresa_id,cliente_id) values(1,700) returning id into r3;
   insert into factura_items(remito_venta_id,producto_id,cantidad) values(r3,900,2);
   update remitos_venta set estado='anulado' where id=r3;
-  perform pg_temp.r('Anular un remito sin factura devuelve el stock', pg_temp.st()=12);
+  perform pg_temp.r('Anular un remito sin factura devuelve el stock', pg_temp.st()=20);
 exception when others then perform pg_temp.r('Remitos de entrega: '||sqlerrm, false);
 end $$;
 rollback;

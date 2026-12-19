@@ -18,14 +18,15 @@ const CATEGORIAS = ["Comida", "Supermercado", "Transporte", "Alojamiento", "Comb
 const esquema = {
   type: "object",
   additionalProperties: false,
-  required: ["es_comprobante", "clase", "fecha", "comercio", "cuit", "tipo_comprobante", "nro_comprobante", "iva", "categoria", "monto", "moneda", "empresa", "nota", "legible", "observaciones"],
+  required: ["es_comprobante", "oficial", "clase", "fecha", "comercio", "cuit", "tipo_comprobante", "nro_comprobante", "iva", "categoria", "monto", "moneda", "empresa", "nota", "legible", "observaciones"],
   properties: {
-    es_comprobante: { type: "boolean", description: "true si la imagen es un ticket, factura o comprobante de pago" },
-    clase: { type: "string", enum: ["gasto", "factura_proveedor", "remito", "cobro", "otro"], description: "gasto: consumo de una persona para rendir (comida, café, taxi, Uber, combustible, peaje, estacionamiento, hotel, pasaje, insumos chicos pagados por el empleado); también una compra de SUPERMERCADO o COMBUSTIBLE pagada en el comercio, aunque sea Factura A a nombre de la empresa). factura_proveedor: factura de un proveedor a la empresa por mercadería, materiales en cantidad, servicios o alquileres, a pagar en cuenta corriente (suele ser Factura A a nombre de la empresa, con vencimiento o CBU). remito: remito o nota de entrega de mercadería (dice REMITO, letra R o código 91, o 'no válido como factura'; es remito aunque tenga precios). cobro: cheque, e-cheq, comprobante de transferencia o depósito bancario, o recibo de un pago recibido (no es factura ni ticket de consumo). otro: no es un comprobante." },
+    es_comprobante: { type: "boolean", description: "true si la imagen es un ticket, factura o comprobante de pago, INCLUIDOS los no oficiales: recibo común o recibo X, carta de pago, vale, nota firmada de que se pagó o se cobró" },
+    oficial: { type: "boolean", description: "true si es un comprobante fiscal válido (factura o ticket con CAE/CAI, controlador fiscal o tique electrónico). false si es un recibo no oficial, recibo X, carta de pago, vale o papel firmado sin datos fiscales" },
+    clase: { type: "string", enum: ["gasto", "factura_proveedor", "remito", "cobro", "pago_hecho", "otro"], description: "pago_hecho: recibo o carta de pago firmada por un proveedor o una persona que dice que RECIBIÓ plata de una empresa del grupo (la empresa pagó una deuda, un servicio, un alquiler, un honorario), oficial o no. gasto: consumo de una persona para rendir (comida, café, taxi, Uber, combustible, peaje, estacionamiento, hotel, pasaje, insumos chicos pagados por el empleado); también una compra de SUPERMERCADO o COMBUSTIBLE pagada en el comercio, aunque sea Factura A a nombre de la empresa). factura_proveedor: factura de un proveedor a la empresa por mercadería, materiales en cantidad, servicios o alquileres, a pagar en cuenta corriente (suele ser Factura A a nombre de la empresa, con vencimiento o CBU). remito: remito o nota de entrega de mercadería (dice REMITO, letra R o código 91, o 'no válido como factura'; es remito aunque tenga precios). cobro: cheque, e-cheq, comprobante de transferencia o depósito bancario, o recibo de un pago recibido (no es factura ni ticket de consumo). otro: no es un comprobante." },
     fecha: { type: "string", description: "Fecha del comprobante en formato AAAA-MM-DD, o vacío si no se lee" },
     comercio: { type: "string", description: "Nombre del comercio o razón social" },
     cuit: { type: "string", description: "CUIT del emisor si aparece, o vacío" },
-    tipo_comprobante: { type: "string", description: "Uno de: Factura A, Factura B, Factura C, Ticket, Ticket factura A, Ticket factura B, Recibo, o vacío" },
+    tipo_comprobante: { type: "string", description: "Uno de: Factura A, Factura B, Factura C, Ticket, Ticket factura A, Ticket factura B, Recibo, Recibo no oficial, Carta de pago, o vacío. Recibo no oficial = recibo común o recibo X sin CAE" },
     nro_comprobante: { type: "string", description: "Punto de venta y número, formato 0001-00012345, o vacío" },
     iva: { type: "number", description: "Monto total de IVA discriminado (sumando todas las alícuotas). 0 si no está discriminado (Factura B/C o ticket común)" },
     categoria: { type: "string", enum: CATEGORIAS },
@@ -87,12 +88,12 @@ Deno.serve(async (req) => {
           `Leé este comprobante argentino de un gasto de un empleado (hoy es ${hoy}). ` +
           `Extraé los datos pedidos. El monto es el TOTAL final. Si la fecha tiene formato DD/MM/AA, convertila a AAAA-MM-DD. ` +
           `Datos fiscales: el CUIT es el del EMISOR (11 dígitos, formato 30-12345678-9), no el del cliente. La letra (A, B o C) suele estar en un recuadro arriba al centro. ` +
-          `El IVA solo se informa si está discriminado en el comprobante. ${listaEmp}` +
+          `El IVA solo se informa si está discriminado en el comprobante. Los papeles NO oficiales (recibo común, recibo X, carta de pago, vale firmado) también son comprobantes: leelos igual (quién firma, a quién, monto, fecha, concepto), con oficial = false, IVA 0 y el que firma como comercio. ${listaEmp}` +
           `Si la factura está a nombre de una de esas empresas, ponela en empresa; si no, vacío. Nota vacía. ` +
           `Categorías: ${CATEGORIAS.join(", ")}. Si no estás seguro de un dato, dejalo vacío y avisalo en observaciones.` },
       ];
   try {
-    const r = await client.messages.create({
+    const r = await crear(client, {
       model: (Deno.env.get("MODELO") || "claude-opus-5-5").trim(),
       max_tokens: 4000,
       output_config: { effort: "low", format: { type: "json_schema", schema: esquema } },
@@ -153,6 +154,13 @@ async function cotizacion(b: { moneda?: string; fecha?: string; casa?: string })
 
 /* ---------------- Ayudas para Claude ---------------- */
 const modelo = () => (Deno.env.get("MODELO") || "claude-opus-5-5").trim();
+// Modo rápido (speed "fast": el mismo modelo, respuestas más rápidas, cuesta el doble). Se apaga con el secreto RAPIDO=no.
+// Si el modo rápido no está disponible (límite o error), repite la lectura en modo normal.
+async function crear(c: any, params: any) {
+  if ((Deno.env.get("RAPIDO") || "").trim().toLowerCase() === "no") return c.messages.create(params);
+  try { return await c.messages.create({ ...params, speed: "fast" }); }
+  catch (e: any) { if (e?.status === 400 || e?.status === 429 || e?.status === 529) return c.messages.create(params); throw e; }
+}
 const cliente = () => new Anthropic({ apiKey: Deno.env.get("ANTHROPIC_API_KEY") });
 async function conClaude(f: () => Promise<Response>) {
   try { return await f(); } catch (e: any) {
@@ -188,7 +196,7 @@ async function resumen(b: { imagenes?: string[]; texto?: string }) {
     "Fechas en AAAA-MM-DD (si el año no figura, deducilo del período del resumen).";
   const content: any[] = imgs.map((data) => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data } }));
   content.push({ type: "text", text: texto ? pedido + "\n\nContenido del archivo:\n" + texto : pedido });
-  const r: any = await cliente().messages.create({
+  const r: any = await crear(cliente(), {
     model: modelo(), max_tokens: 16000,
     output_config: { effort: "low", format: { type: "json_schema", schema: esquemaResumen } },
     messages: [{ role: "user", content }],
@@ -205,36 +213,46 @@ async function pregunta(b: { pregunta?: string }, sb: any) {
   const desde = new Date(Date.now() - 400 * 864e5).toISOString().slice(0, 10);
   // Todo se lee con la sesión de la persona: cada uno ve solo lo que ya puede ver (RLS). Lo que no puede leer, no viene.
   const leer = async (p: any) => { try { const r = await p; return r.error ? [] : r.data || []; } catch (_) { return []; } };
-  const [g, p, e, v, m, pr, st, fv, cl, fp, pv, oc, ct, mt, co, pp, rv] = await Promise.all([
+  const [g, p, e, v, m, pr, st, fv, cl, fp, pv, oc, ct, mt, co, pp, rv, ms] = await Promise.all([
     leer(sb.from("gastos").select("fecha,empresa_id,usuario_id,comercio,categoria,monto,moneda,monto_ars,estado,km,viaje_id,medio_pago,beneficio").gte("fecha", desde).order("fecha").limit(5000)),
     leer(sb.from("perfiles").select("id,nombre,cargo")),
     leer(sb.from("empresas").select("id,nombre")),
     leer(sb.from("viajes").select("id,nombre")),
     leer(sb.from("movimientos").select("usuario_id,tipo,fecha,monto")),
-    leer(sb.from("productos").select("id,empresa_id,codigo,nombre,unidad,costo,precio,moneda,stock_min,activo").limit(3000)),
+    leer(sb.from("productos").select("*").limit(3000)),
     leer(sb.from("stock_actual").select("producto_id,cantidad").limit(3000)),
     leer(sb.from("facturas_venta").select("id,fecha,vencimiento,empresa_id,cliente_id,tipo,punto_venta,numero,moneda,neto,iva,total,cobrado,estado").gte("fecha", desde).order("fecha").limit(3000)),
     leer(sb.from("clientes").select("id,nombre").limit(3000)),
-    leer(sb.from("facturas_prov").select("fecha,vencimiento,empresa_id,proveedor_id,tipo,numero,moneda,monto,iva,pagado,estado").gte("fecha", desde).order("fecha").limit(3000)),
+    leer(sb.from("facturas_prov").select("id,fecha,vencimiento,empresa_id,proveedor_id,tipo,numero,moneda,monto,iva,pagado,estado").gte("fecha", desde).order("fecha").limit(3000)),
     leer(sb.from("proveedores").select("id,nombre").limit(3000)),
-    leer(sb.from("ordenes_compra").select("numero,fecha,empresa_id,proveedor_id,estado,total,moneda,op_numero").gte("fecha", desde).order("fecha").limit(2000)),
+    leer(sb.from("ordenes_compra").select("id,numero,fecha,empresa_id,proveedor_id,estado,total,moneda,op_numero").gte("fecha", desde).order("fecha").limit(2000)),
     leer(sb.from("cuentas_tes").select("id,empresa_id,nombre,tipo,moneda,saldo_inicial,activa")),
     leer(sb.from("mov_tes").select("cuenta_id,fecha,tipo,monto").limit(20000)),
     leer(sb.from("cobranzas").select("fecha,empresa_id,factura_id,monto,medio").gte("fecha", desde).order("fecha").limit(3000)),
     leer(sb.from("pagos_prov").select("fecha,empresa_id,monto,medio").gte("fecha", desde).order("fecha").limit(3000)),
-    leer(sb.from("remitos_venta").select("numero,fecha,empresa_id,cliente_id,estado").gte("fecha", desde).order("fecha").limit(2000)),
+    leer(sb.from("remitos_venta").select("id,numero,fecha,empresa_id,cliente_id,estado").gte("fecha", desde).order("fecha").limit(2000)),
+    leer(sb.from("mov_stock").select("fecha,producto_id,tipo,cantidad,nota,oc_id,factura_venta_id,factura_prov_id,remito_venta_id").gte("fecha", desde).order("fecha").order("id").limit(6000)),
   ]);
   const mapa = (l: any[], k = "nombre") => Object.fromEntries(l.map((x: any) => [x.id, x[k]]));
   const per = mapa(p), emp = mapa(e), via = mapa(v), cli = mapa(cl), prov = mapa(pv), cliFac = mapa(fv, "cliente_id");
   const L = (x: unknown) => String(x ?? "").replace(/[;\n]/g, " ");
   const tabla = (nombre: string, cols: string, filas: string[]) => filas.length ? `${nombre} (${cols}):\n${filas.join("\n")}\n\n` : "";
   const stock = Object.fromEntries(st.map((x: any) => [x.producto_id, x.cantidad]));
+  const merc = pr.filter((x: any) => x.contable !== false), nomProd = Object.fromEntries(merc.map((x: any) => [x.id, x.nombre]));
+  const porId = (l: any[]) => Object.fromEntries(l.map((x: any) => [x.id, x]));
+  const ocI = porId(oc), fvI = porId(fv), fpI = porId(fp), rvI = porId(rv);
+  const origen = (x: any) => [ocI[x.oc_id] && "Remito de compra " + ocI[x.oc_id].numero + " " + (prov[ocI[x.oc_id].proveedor_id] || ""),
+    fpI[x.factura_prov_id] && "Factura de compra " + (fpI[x.factura_prov_id].numero || "") + " " + (prov[fpI[x.factura_prov_id].proveedor_id] || ""),
+    rvI[x.remito_venta_id] && "Remito de entrega " + rvI[x.remito_venta_id].numero + " " + (cli[rvI[x.remito_venta_id].cliente_id] || ""),
+    fvI[x.factura_venta_id] && fvI[x.factura_venta_id].tipo + " " + (fvI[x.factura_venta_id].numero ?? "") + " " + (cli[fvI[x.factura_venta_id].cliente_id] || ""),
+    x.nota].filter(Boolean).join(" / ");
   const saldo: Record<string, number> = {};
   for (const x of mt) saldo[x.cuenta_id] = (saldo[x.cuenta_id] || 0) + (x.tipo === "ingreso" ? 1 : -1) * Number(x.monto);
   const datos =
     tabla("GASTOS DE EMPLEADOS", "fecha;empresa;empleado;comercio;categoria;monto;moneda;monto_ars;estado;medio_pago;km;viaje;mitad_iva_al_empleado", g.map((x: any) => [x.fecha, emp[x.empresa_id], per[x.usuario_id], L(x.comercio), x.categoria, x.monto, x.moneda, x.monto_ars ?? "", x.estado, x.medio_pago, x.km ?? "", via[x.viaje_id], x.beneficio ?? ""].map(L).join(";"))) +
     tabla("ANTICIPOS Y REINTEGROS A EMPLEADOS", "fecha;empleado;tipo;monto", m.map((x: any) => [x.fecha, per[x.usuario_id], x.tipo, x.monto].map(L).join(";"))) +
-    tabla("STOCK ACTUAL POR PRODUCTO", "empresa;codigo;producto;cantidad;unidad;stock_minimo;costo;precio_venta;moneda;activo", pr.map((x: any) => [emp[x.empresa_id], x.codigo, x.nombre, stock[x.id] ?? 0, x.unidad, x.stock_min, x.costo, x.precio ?? "", x.moneda, x.activo ? "si" : "no"].map(L).join(";"))) +
+    tabla("MOVIMIENTOS DE STOCK (en orden; cantidad positiva = entra, negativa = sale)", "fecha;producto;tipo;cantidad;detalle", ms.filter((x: any) => nomProd[x.producto_id]).map((x: any) => [x.fecha, nomProd[x.producto_id], x.tipo, (x.tipo === "salida" ? -1 : 1) * Number(x.cantidad), origen(x)].map(L).join(";"))) +
+    tabla("STOCK ACTUAL POR PRODUCTO (solo mercadería; los servicios no se cuentan)", "empresa;codigo;producto;cantidad;unidad;stock_minimo;costo;precio_venta;moneda;activo", merc.map((x: any) => [emp[x.empresa_id], x.codigo, x.nombre, stock[x.id] ?? 0, x.unidad, x.stock_min, x.costo, x.precio ?? "", x.moneda, x.activo ? "si" : "no"].map(L).join(";"))) +
     tabla("FACTURAS DE VENTA (tipo Remito = entrega todavía sin facturar)", "fecha;vence;empresa;cliente;tipo;numero;moneda;neto;iva;total;cobrado;estado", fv.map((x: any) => [x.fecha, x.vencimiento ?? "", emp[x.empresa_id], cli[x.cliente_id], x.tipo, [x.punto_venta, x.numero].filter((y) => y != null).join("-"), x.moneda, x.neto, x.iva, x.total, x.cobrado, x.estado].map(L).join(";"))) +
     tabla("COBRANZAS", "fecha;empresa;cliente;monto;medio", co.map((x: any) => [x.fecha, emp[x.empresa_id], cli[cliFac[x.factura_id]], x.monto, x.medio ?? ""].map(L).join(";"))) +
     tabla("REMITOS DE ENTREGA", "numero;fecha;empresa;cliente;estado", rv.map((x: any) => [x.numero, x.fecha, emp[x.empresa_id], cli[x.cliente_id], x.estado].map(L).join(";"))) +
@@ -243,15 +261,15 @@ async function pregunta(b: { pregunta?: string }, sb: any) {
     tabla("ORDENES DE COMPRA", "numero;fecha;empresa;proveedor;estado;total;moneda;orden_de_pago", oc.map((x: any) => [x.numero, x.fecha, emp[x.empresa_id], prov[x.proveedor_id], x.estado, x.total, x.moneda, x.op_numero ?? ""].map(L).join(";"))) +
     tabla("BANCOS Y CAJAS (saldo hoy)", "empresa;cuenta;tipo;moneda;saldo", ct.filter((x: any) => x.activa).map((x: any) => [emp[x.empresa_id], x.nombre, x.tipo, x.moneda, Math.round((Number(x.saldo_inicial) + (saldo[x.id] || 0)) * 100) / 100].map(L).join(";")));
   const hoy = new Date().toLocaleDateString("sv-SE", { timeZone: "America/Argentina/Buenos_Aires" });
-  const r: any = await cliente().messages.create({
-    model: modelo(), max_tokens: 3000,
+  const r: any = await crear(cliente(), {
+    model: modelo(), max_tokens: 8000,
     output_config: { effort: "low" },
     system: "Sos Gasti, el asistente del sistema de un grupo de empresas argentinas: gastos de empleados, ventas, cobranzas, compras a proveedores, órdenes de compra y de pago, stock, bancos e IVA. " +
       "Respondés en español rioplatense, corto y directo (es una barra de preguntas rápidas): primero el dato, después, si hace falta, un detalle breve o una lista corta. Montos en formato $ 1.234.567. " +
       "Usá SOLO los datos que te paso: son los que esta persona tiene permiso de ver. Si algo no está en los datos, decí que no lo tenés a la vista (puede ser que no tenga permiso o que no esté cargado). No inventes. " +
       "Reglas: lo anulado o rechazado no cuenta salvo que pregunten por eso. A cobrar = total − cobrado de las facturas de venta emitidas; a pagar = total − pagado de las facturas de proveedores no rechazadas. " +
       "IVA débito = IVA de facturas de venta (no las de tipo Remito; las notas de crédito restan); IVA crédito = IVA de facturas de proveedores y de gastos. " +
-      "Stock: cantidad por producto; avisá si alguno está por debajo del stock mínimo. Si no dicen empresa ni período, respondé por todas las empresas y aclaralo; 'este mes' = mes de hoy.",
+      "Stock: cantidad por producto; avisá si alguno está por debajo del stock mínimo. Si preguntan por stock o por movimientos, respondé PROLIJO con una tabla markdown con columnas Producto | Detalle | Fecha | Entrada | Salida | Saldo (una fila por movimiento, ordenada por producto y fecha, el saldo va acumulando) y al final una tabla corta Producto | Queda. Cuando la respuesta tenga varios datos, usá tablas markdown en vez de párrafos. Si no dicen empresa ni período, respondé por todas las empresas y aclaralo; 'este mes' = mes de hoy.",
     messages: [{ role: "user", content: `Hoy es ${hoy}. Pregunta: ${q}\n\n${datos || "(no hay datos que esta persona pueda ver)"}` }],
   } as any);
   if (r.stop_reason === "refusal") return json({ error: "No puedo responder eso" }, 422);
@@ -302,9 +320,10 @@ const esquemaFactura = {
       type: "array", description: "Renglones del detalle de la factura (productos o servicios), en el orden en que aparecen. Vacío si la factura no tiene detalle.",
       items: {
         type: "object", additionalProperties: false,
-        required: ["descripcion", "codigo", "cantidad", "unidad", "precio_unit"],
+        required: ["descripcion", "codigo", "cantidad", "unidad", "precio_unit", "es_mercaderia"],
         properties: {
           descripcion: { type: "string", description: "Descripción del producto o servicio, tal como figura" },
+          es_mercaderia: { type: "boolean", description: "true si es una cosa física que se puede CONTAR y guardar en un depósito (mercadería, repuestos, insumos, materiales). false si es un servicio o algo que no se cuenta: flete, envío, mano de obra, instalación, reparación, mantenimiento, honorarios, alquiler, abono, suscripción, licencia, seguro, comisión, intereses, impuestos, percepciones, bonificaciones o descuentos" },
           codigo: { type: "string", description: "Código o SKU del producto si figura, o vacío" },
           cantidad: { type: "number", description: "Cantidad facturada" },
           unidad: { type: "string", description: "Unidad de medida (unidad, kg, litro, caja, m, etc.); 'unidad' si no figura" },
@@ -330,8 +349,8 @@ const esquemaRemito = {
     transporte: { type: "string" },
     firmado: { type: "boolean", description: "true si tiene firma o aclaración de quien recibió" },
     sentido: { type: "string", enum: ["salida", "entrada", "no_se"], description: "salida = lo hizo una empresa del grupo para entregar a un cliente; entrada = lo hizo un proveedor y la mercadería la recibe una empresa del grupo" },
-    items: { type: "array", items: { type: "object", additionalProperties: false, required: ["descripcion", "codigo", "cantidad", "unidad", "precio_unit"], properties: {
-      descripcion: { type: "string" }, codigo: { type: "string" }, cantidad: { type: "number" }, unidad: { type: "string" }, precio_unit: { type: "number", description: "Precio unitario si el remito lo muestra (sin IVA); 0 si no tiene precios" } } } },
+    items: { type: "array", items: { type: "object", additionalProperties: false, required: ["descripcion", "codigo", "cantidad", "unidad", "precio_unit", "es_mercaderia"], properties: {
+      es_mercaderia: { type: "boolean", description: "true si es una cosa física que se puede CONTAR y guardar en un depósito (mercadería, repuestos, insumos, materiales). false si es un servicio o algo que no se cuenta: flete, envío, mano de obra, instalación, reparación, mantenimiento, honorarios, alquiler, abono, suscripción, licencia, seguro, comisión, intereses, impuestos, percepciones, bonificaciones o descuentos" }, descripcion: { type: "string" }, codigo: { type: "string" }, cantidad: { type: "number" }, unidad: { type: "string" }, precio_unit: { type: "number", description: "Precio unitario si el remito lo muestra (sin IVA); 0 si no tiene precios" } } } },
     observaciones: { type: "string" },
   },
 };
@@ -341,9 +360,9 @@ async function remito(b: { imagen?: string; tipo?: string; empresas?: string[]; 
   const tipo = ["image/jpeg", "image/png", "image/webp"].includes(b.tipo ?? "") ? b.tipo! : "image/jpeg";
   const empresas = (Array.isArray(b.empresas) ? b.empresas : []).map((x) => String(x).slice(0, 80)).slice(0, 20);
   const cuits = (Array.isArray(b.cuits) ? b.cuits : []).map((c) => String(c).replace(/[^\d-]/g, "")).filter(Boolean).slice(0, 20);
-  const r: any = await cliente().messages.create({
+  const r: any = await crear(cliente(), {
     model: modelo(), max_tokens: 8000,
-    output_config: { effort: "medium", format: { type: "json_schema", schema: esquemaRemito } },
+    output_config: { effort: "low", format: { type: "json_schema", schema: esquemaRemito } },
     messages: [{ role: "user", content: [
       { type: "image", source: { type: "base64", media_type: tipo, data: imagen } },
       { type: "text", text: "Leé este remito argentino completo. El EMISOR es quien lo hizo (membrete arriba, con su CUIT); el DESTINATARIO es el 'Señor/es' o cliente que recibe la mercadería. " +
@@ -359,7 +378,7 @@ async function remito(b: { imagen?: string; tipo?: string; empresas?: string[]; 
 /* ---------------- Comprobante de cobro: cheque, e-cheq o transferencia ---------------- */
 const esquemaCobro = {
   type: "object", additionalProperties: false,
-  required: ["medio", "banco", "numero", "importe", "moneda", "fecha", "fecha_cobro", "pagador", "pagador_cuit", "beneficiario", "observaciones"],
+  required: ["medio", "banco", "numero", "importe", "moneda", "fecha", "fecha_cobro", "pagador", "pagador_cuit", "beneficiario", "beneficiario_cuit", "observaciones"],
   properties: {
     medio: { type: "string", enum: ["Cheque", "E-cheq", "Transferencia", "Otro"], description: "Cheque = cheque de papel; E-cheq = cheque electrónico (captura o comprobante del banco); Transferencia = comprobante de transferencia, depósito o pago" },
     banco: { type: "string", description: "Banco del cheque, o banco/billetera desde donde se transfirió" },
@@ -371,6 +390,7 @@ const esquemaCobro = {
     pagador: { type: "string", description: "Librador del cheque u ordenante de la transferencia (quien paga)" },
     pagador_cuit: { type: "string" },
     beneficiario: { type: "string", description: "A la orden de / destinatario" },
+    beneficiario_cuit: { type: "string", description: "CUIT/CUIL del beneficiario (a la orden de / destinatario), 11 dígitos" },
     observaciones: { type: "string" },
   },
 };
@@ -379,12 +399,14 @@ async function cobro(b: { imagen?: string; tipo?: string; empresas?: string[] })
   if (!imagen || imagen.length > 8_000_000) return json({ error: "Falta la imagen o es muy grande" }, 400);
   const tipo = ["image/jpeg", "image/png", "image/webp"].includes(b.tipo ?? "") ? b.tipo! : "image/jpeg";
   const empresas = (Array.isArray(b.empresas) ? b.empresas : []).map((x) => String(x).slice(0, 80)).slice(0, 20);
-  const r: any = await cliente().messages.create({
+  const r: any = await crear(cliente(), {
     model: modelo(), max_tokens: 3000,
     output_config: { effort: "low", format: { type: "json_schema", schema: esquemaCobro } },
     messages: [{ role: "user", content: [
       { type: "image", source: { type: "base64", media_type: tipo, data: imagen } },
-      { type: "text", text: "Es un comprobante de un COBRO que recibió una empresa argentina: un cheque de papel, un e-cheq (cheque electrónico) o un comprobante de transferencia/pago. " +
+      { type: "text", text: "Es un comprobante de un cheque de papel, un e-cheq (cheque electrónico) o una transferencia/pago de una empresa argentina: puede ser algo que la empresa COBRÓ o que PAGÓ. " +
+        "E-cheq: dice ECHEQ, cheque electrónico, CMC o es un comprobante del home banking con número de cheque, CUIT del librador/emisor y CUIT del beneficiario. " +
+        "Leé SIEMPRE los dos CUIT (11 dígitos, formato 30-12345678-9): pagador_cuit = librador/emisor/ordenante y beneficiario_cuit = a la orden de/destinatario. " +
         (empresas.length ? `Empresas del grupo (las que cobran): ${empresas.join(", ")}. ` : "") +
         "Importe como número (sin puntos de miles). Fechas en AAAA-MM-DD. Si algo no se lee, dejalo vacío y avisalo en observaciones." },
     ] }],
@@ -399,7 +421,7 @@ async function facturaProv(b: { imagen?: string; tipo?: string; empresas?: strin
   if (!imagen || imagen.length > 8_000_000) return json({ error: "Falta la imagen o es muy grande" }, 400);
   const tipo = ["image/jpeg", "image/png", "image/webp"].includes(b.tipo ?? "") ? b.tipo! : "image/jpeg";
   const empresas = (Array.isArray(b.empresas) ? b.empresas : []).map((x) => String(x).slice(0, 80)).slice(0, 20);
-  const r: any = await cliente().messages.create({
+  const r: any = await crear(cliente(), {
     model: modelo(), max_tokens: 8000,
     output_config: { effort: "low", format: { type: "json_schema", schema: esquemaFactura } },
     messages: [{ role: "user", content: [
@@ -434,7 +456,7 @@ async function constancia(b: { imagen?: string; tipo?: string }) {
   const imagen = b.imagen ?? "";
   if (!imagen || imagen.length > 8_000_000) return json({ error: "Falta la imagen o es muy grande" }, 400);
   const tipo = ["image/jpeg", "image/png", "image/webp"].includes(b.tipo ?? "") ? b.tipo! : "image/jpeg";
-  const r: any = await cliente().messages.create({
+  const r: any = await crear(cliente(), {
     model: modelo(), max_tokens: 3000,
     output_config: { effort: "low", format: { type: "json_schema", schema: esquemaConstancia } },
     messages: [{ role: "user", content: [

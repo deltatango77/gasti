@@ -10,8 +10,7 @@ select set_config('gasti.sistema','',false);
 begin; set local role authenticated; select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-0000000000a1',true);
 do $$ begin
   insert into factura_items(factura_prov_id,descripcion,codigo,cantidad,precio_unit,nuevo) values('8a000000-0000-0000-0000-000000000001','Cable viejo','CV1',4,10,true),('8a000000-0000-0000-0000-000000000001','Enchufe viejo',null,2,5,true);
-  perform pg_temp.r('Factura pagada vieja: el detalle entra al stock (2 líneas)', pg_temp.st('Cable viejo')=4 and pg_temp.st('Enchufe viejo')=2);
-  perform pg_temp.r('Entra con la fecha de la factura', exists(select 1 from mov_stock where factura_prov_id='8a000000-0000-0000-0000-000000000001' and fecha='2026-10-01'));
+  perform pg_temp.r('Factura pagada vieja: guarda el detalle (2 líneas) sin mover stock', (select count(*) from factura_items where factura_prov_id='8a000000-0000-0000-0000-000000000001')=2 and pg_temp.st('Cable viejo')=0);
 exception when others then perform pg_temp.r('Factura pagada vieja: el detalle entra al stock ('||sqlerrm||')', false); end $$;
 commit;
 -- 2) después ya no se cambia
@@ -20,4 +19,4 @@ do $$ begin insert into factura_items(factura_prov_id,descripcion,cantidad,nuevo
 do $$ declare n int; begin delete from factura_items where factura_prov_id='8a000000-0000-0000-0000-000000000001'; get diagnostics n=row_count; perform pg_temp.r('Pagada con detalle: no se borran líneas', n=0); exception when others then perform pg_temp.r('Pagada con detalle: no se borran líneas', true); end $$;
 do $$ begin insert into factura_items(factura_prov_id,descripcion,cantidad,nuevo,creado) values('8a000000-0000-0000-0000-000000000001','Cable viejo',1,true,'2099-01-01'); perform pg_temp.r('No se esquiva con una fecha falsa', false); exception when others then perform pg_temp.r('No se esquiva con una fecha falsa', true); end $$;
 rollback;
-do $$ begin perform pg_temp.r('El stock quedó igual', pg_temp.st('Cable viejo')=4); end $$;
+do $$ begin perform pg_temp.r('El stock quedó igual', pg_temp.st('Cable viejo')=0); end $$;

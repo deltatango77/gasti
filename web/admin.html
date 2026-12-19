@@ -48,7 +48,7 @@ td input[type=checkbox]{width:20px;height:20px;min-height:0}
 <script src="common.js"></script>
 <script>
 {
-$("gs").innerHTML = GASTI_SVG;
+$("gs").innerHTML = GASTI_SVG; setTimeout(() => gastiSaludoDelDia().catch(() => {}), 1500);
 const main = $("main");
 let ses = null, yo = null, empresas = [], perfiles = [], gastos = [], urls = {}, tab = "gastos", sel = new Set();
 const gastosTodos = () => gastos;
@@ -337,7 +337,7 @@ async function autoRevisar() {
         if (!pv2) { const n = await sb.from("proveedores").insert({ nombre: x.proveedor || g.comercio || "Proveedor", cuit: x.cuit || g.cuit || null, condicion_iva: x.condicion_iva || null }).select().single(); if (n.error) throw n.error; pv2 = n.data; provsL.push(pv2); }
         const fp = await sb.from("facturas_prov").insert({ proveedor_id: pv2.id, empresa_id: g.empresa_id, tipo: x.tipo || g.tipo_comprobante || null, numero: x.numero || g.nro_comprobante || null, fecha: x.fecha || g.fecha, vencimiento: x.vencimiento || null, monto: total, moneda: x.moneda || g.moneda || "ARS", iva: iva || null, concepto: x.concepto || null, foto_path: g.foto_path }).select().single();
         if (fp.error) throw fp.error;
-        if (items.length) await sb.from("factura_items").insert(items.map((i) => ({ factura_prov_id: fp.data.id, producto_id: null, descripcion: String(i.descripcion || i.codigo).slice(0, 200), codigo: i.codigo || null, unidad: i.unidad || null, cantidad: Number(i.cantidad), precio_unit: Number(i.precio_unit) || 0, nuevo: true })));
+        if (items.length) await sb.from("factura_items").insert(items.map((i) => ({ factura_prov_id: fp.data.id, producto_id: null, descripcion: String(i.descripcion || i.codigo).slice(0, 200), codigo: i.codigo || null, unidad: i.unidad || null, cantidad: Number(i.cantidad), precio_unit: Number(i.precio_unit) || 0, nuevo: i.es_mercaderia !== false })));
         { const u = await sb.from("gastos").update({ estado: "rechazado", motivo: "No es un gasto: Gasti lo pasó a Proveedores (" + pv2.nombre + ")", revisado_por: ses.user.id, revisado_en: new Date().toISOString() }).eq("id", g.id).select("id"); if (u.error || !u.data?.length) r.err = u.error?.message || "no se pudo anular el gasto"; }
         r.compras++;
       }
