@@ -1,0 +1,6 @@
+{
+  "redirects": [
+    { "source": "/asesores", "destination": "/asesores.html", "permanent": false },
+    { "source": "/asesores/", "destination": "/asesores.html", "permanent": false }
+  ]
+}
