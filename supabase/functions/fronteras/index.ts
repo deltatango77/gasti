@@ -28,6 +28,13 @@ const MODELOS: Record<IA, string[]> = {
   gemini: ["gemini-3.1-pro-preview", "gemini-3.8-flash", "gemini-flash-latest"],
   grok: ["grok-4.7", "grok-4"],
 };
+// Modo rápido (por defecto): modelos y esfuerzo más livianos. "A fondo" usa los de arriba con más razonamiento.
+const RAPIDOS: Record<IA, string[]> = {
+  claude: ["claude-sonnet-5-5", "claude-opus-5-5"],
+  chatgpt: MODELOS.chatgpt,
+  gemini: ["gemini-3.8-flash", "gemini-flash-latest"],
+  grok: MODELOS.grok,
+};
 const ENV_MODELO: Record<IA, string> = { claude: "MODELO_CLAUDE", chatgpt: "MODELO_OPENAI", gemini: "MODELO_GEMINI", grok: "MODELO_GROK" };
 
 const ROLES: Record<string, string> = {
@@ -39,6 +46,10 @@ const ROLES: Record<string, string> = {
   turismo: "Respondé como experto en turismo, aviación, hotelería y experiencias.",
   moda: "Respondé como analista de tendencias de moda, marcas y consumo.",
 };
+
+// Contexto fijo sobre el dueño: lo edita él en la página (botón "👤 Mi contexto"); se guarda como agente "ia-contexto".
+// Ojo: se manda a las 4 IA (Anthropic, OpenAI, Google, xAI); no poner datos sensibles.
+const CONTEXTO_INICIAL = "Soy Damiano, dueño de un grupo argentino de 5 empresas: Grupo Cibus (alimentos), Domus Airways (aerolínea), Distribuidora Craso (distribución), Picta (comercializadora) y Viatana Travel (operadora turística). Uso Gasti, mi sistema propio de gestión (gastos, compras, proveedores, ventas, IVA, stock, tesorería, contabilidad). Equipo: Ariel (admin), una contadora para todas las empresas, Maxi (CTO). En Domus estoy armando un modelo OCOP (Open Cost Open Profit) con Avion Express: Domus toma un avión en temporada baja europea, paga personal, comercial y 50% de fijos; Avion Express el otro 50% y variables. No soy técnico: quiero respuestas prácticas, directas, en español rioplatense, con próximos pasos concretos.";
 
 class SinModelo extends Error {}
 // Archivo adjunto ya leído: foto o PDF van como archivo (b64); planillas, Word y textos como texto
@@ -98,12 +109,16 @@ Deno.serve(async (req) => {
   if (de) return json({ error: "Falta instalar asesores.sql en Supabase" }, 500);
   if (!dueno) return json({ error: "Esta página es privada" }, 403);
 
-  let body: { ia?: string; texto?: string; rol?: string; modo?: string; respuestas?: Record<string, string>; adjuntos?: Adj[] };
+  let body: { velocidad?: string; ia?: string; texto?: string; rol?: string; modo?: string; respuestas?: Record<string, string>; participantes?: string[]; transcript?: { quien: string; texto: string }[]; ronda?: number; rondas?: number; adjuntos?: Adj[] };
   try { body = await req.json(); } catch { return json({ error: "Pedido inválido" }, 400); }
 
   // Qué claves están cargadas (para que la página muestre cuáles faltan)
   if (body.modo === "estado") return json({ claves: Object.fromEntries(IAS.map((i) => [i, !!Deno.env.get(SECRETO[i])])) });
 
+  const { data: ctxFila } = await sb.from("asesores_mensajes").select("contenido").eq("agente", "ia-contexto").order("id", { ascending: false }).limit(1).maybeSingle();
+  const contexto = ((ctxFila?.contenido ?? CONTEXTO_INICIAL) as string).trim();
+  if (body.modo === "contexto") return json({ contexto, inicial: CONTEXTO_INICIAL });
+  const sobreMi = contexto ? `\n\nQuién te pregunta (contexto que escribió él mismo):\n${contexto.slice(0, 6000)}` : "";
   const hoy = new Date().toLocaleDateString("es-AR", { timeZone: "America/Argentina/Buenos_Aires", weekday: "long", day: "numeric", month: "long", year: "numeric" });
   const uid = u.user.id;
   const adjuntos: Adj[] = (Array.isArray(body.adjuntos) ? body.adjuntos : []).slice(0, 8)
@@ -113,7 +128,29 @@ Deno.serve(async (req) => {
   if (!texto) return json({ error: "Falta la pregunta" }, 400);
 
   let ia: IA, agente: string, system: string, conv: Msg[];
-  if (body.modo === "cruzar") {
+  const parts = (Array.isArray(body.participantes) ? body.participantes : []).filter((x) => IAS.includes(x as IA)) as IA[];
+  const charla = (Array.isArray(body.transcript) ? body.transcript : []).slice(-40)
+    .map((x) => `**${NOMBRE[x.quien as IA] || "?"}:** ${String(x.texto || "").slice(0, 6000)}`).join("\n\n");
+  if (body.modo === "debate") {
+    // Un turno del debate: la IA ve el tema y lo que dijeron las otras, y responde
+    if (!IAS.includes(body.ia as IA)) return json({ error: "IA desconocida" }, 400);
+    ia = body.ia as IA; agente = "";
+    const otras = parts.filter((x) => x !== ia).map((x) => NOMBRE[x]).join(", ");
+    system = `Hoy es ${hoy}. Sos ${NOMBRE[ia]} y estás en una mesa de debate con ${otras || "otras IA"}, moderada por el dueño de un grupo de empresas argentino. ` +
+      `Hablá en español rioplatense, como en una reunión: directo, con argumentos y ejemplos concretos. Respondé a lo que dijeron los demás ` +
+      `(nombralos: coincidí, refutá o sumá algo nuevo); no repitas lo ya dicho. Máximo 180 palabras, sin títulos.` + sobreMi;
+    const r = Number(body.ronda) || 1, n = Number(body.rondas) || 2;
+    conv = [{ rol: "user", contenido: `Tema del debate: """${texto}"""\n\n${charla ? "Lo que se dijo hasta ahora:\n\n" + charla + "\n\n" : ""}` +
+      `Tu turno (ronda ${r} de ${n})${r === n ? ", es la última: cerrá con tu postura final" : ""}.` }];
+  } else if (body.modo === "debate_fin") {
+    ia = "claude"; agente = "ia-debate";
+    if (!charla) return json({ error: "Falta el debate" }, 400);
+    system = `Hoy es ${hoy}. Sos el moderador imparcial de un debate entre IA. Escribí en español rioplatense, claro, en markdown, con: ` +
+      `**Acuerdos**, **Desacuerdos** (quién sostiene qué), **Mejores ideas**, **Recomendación** y **Próximos pasos** (concretos, con responsables si se puede). ` +
+      `No favorezcas a ninguna IA por su nombre, incluida Claude.` + sobreMi;
+    conv = [{ rol: "user", contenido: `Tema: """${texto}"""\n\nDebate:\n\n${charla}` }];
+    await sb.from("asesores_mensajes").insert({ agente, rol: "user", contenido: `${texto}\n\n---\n\n${charla}` });
+  } else if (body.modo === "cruzar") {
     // Claude compara las respuestas de las 4 IA a la misma pregunta
     ia = "claude"; agente = "ia-cruce";
     const r = body.respuestas || {};
@@ -122,7 +159,7 @@ Deno.serve(async (req) => {
     system = `Hoy es ${hoy}. Sos un analista imparcial. El dueño de un grupo de empresas argentino le hizo la misma pregunta a varias IA ` +
       `y querés ayudarlo a decidir. Escribí en español rioplatense, claro y sin relleno, con estas secciones en markdown: ` +
       `**En qué coinciden**, **En qué difieren** (quién dice qué), **Lo que aportó solo una**, **Ojo con** (datos dudosos, contradicciones o cosas a verificar) ` +
-      `y **Conclusión** (la mejor respuesta combinada, en pocas líneas, con el próximo paso). No favorezcas a ninguna IA por su nombre, incluida Claude.`;
+      `y **Conclusión** (la mejor respuesta combinada, en pocas líneas, con el próximo paso). No favorezcas a ninguna IA por su nombre, incluida Claude.` + sobreMi;
     conv = [{ rol: "user", contenido: `Pregunta: """${texto}"""\n\n${partes.join("\n\n")}` }];
     await sb.from("asesores_mensajes").insert({ agente, rol: "user", contenido: texto });
   } else {
@@ -132,7 +169,7 @@ Deno.serve(async (req) => {
     system = `Hoy es ${hoy}. Conversás con el dueño de un grupo de empresas argentino (aviación, turismo, distribución, alimentos). ` +
       `Respondé en español rioplatense, directo y útil, con el largo que pida la pregunta; usá markdown solo si ayuda a leer. ` +
       `Si te manda fotos o documentos, leelos con atención y respondé sobre su contenido concreto. ` +
-      `Si un dato puede haber cambiado hace poco, aclaralo. Si no sabés algo, decilo. ${rol}`;
+      `Si un dato puede haber cambiado hace poco, aclaralo. Si no sabés algo, decilo. ${rol}` + sobreMi;
     const { data: nuevo, error: ie } = await sb.from("asesores_mensajes").insert({ agente, rol: "user", contenido: texto, adjuntos }).select("id").single();
     if (ie) return json({ error: "No se pudo guardar: " + ie.message }, 500);
     const { data: filas } = await sb.from("asesores_mensajes").select("id,rol,contenido,adjuntos").eq("agente", agente).order("id", { ascending: false }).limit(20);
@@ -163,11 +200,12 @@ Deno.serve(async (req) => {
       try {
         if (!clave) throw new Error(`Falta la clave de ${NOMBRE[ia]}: cargala en Supabase > Edge Functions > Secrets con el nombre ${SECRETO[ia]}`);
         const fijo = (Deno.env.get(ENV_MODELO[ia]) || "").trim();
-        const lista = fijo ? [fijo] : MODELOS[ia];
+        const rapido = body.velocidad !== "fondo";
+        const lista = fijo ? [fijo] : (rapido && body.modo !== "cruzar" && body.modo !== "debate_fin" ? RAPIDOS : MODELOS)[ia];
         const t = (s: string) => { respuesta += s; enviar({ t: s }); };
         for (let i = 0; i < lista.length; i++) {
           modelo = lista[i];
-          try { await LLAMAR[ia](clave, modelo, system, conv, t); break; }
+          try { await LLAMAR[ia](clave, modelo, system, conv, t, rapido); break; }
           catch (e: any) {
             if (e instanceof SinModelo && !respuesta && i < lista.length - 1) continue;
             if (e instanceof SinModelo && /429|quota|RESOURCE_EXHAUSTED/i.test(e.message)) throw new Error(e.message.slice(0, 250) + " (sin cuota: activá la facturación o cargá crédito en esa cuenta)");
@@ -175,11 +213,11 @@ Deno.serve(async (req) => {
           }
         }
         if (!respuesta.trim()) t("(no devolvió texto)");
-        const { data: g } = await sb.from("asesores_mensajes").insert({ agente, rol: "assistant", contenido: respuesta, fuentes: [{ titulo: modelo, url: "" }] }).select("id").single();
+        const { data: g } = agente ? await sb.from("asesores_mensajes").insert({ agente, rol: "assistant", contenido: respuesta, fuentes: [{ titulo: modelo, url: "" }] }).select("id").single() : { data: null };
         enviar({ fin: true, id: g?.id, modelo });
       } catch (e: any) {
         console.error(ia, e);
-        if (respuesta) await sb.from("asesores_mensajes").insert({ agente, rol: "assistant", contenido: respuesta + "\n\n(la respuesta se cortó)" });
+        if (respuesta && agente) await sb.from("asesores_mensajes").insert({ agente, rol: "assistant", contenido: respuesta + "\n\n(la respuesta se cortó)" });
         enviar({ error: String(e?.message || e).slice(0, 400), modelo });
       }
       try { ctrl.close(); } catch { /* ya cerrado */ }
@@ -213,14 +251,16 @@ async function fallo(r: Response, quien: string) {
   throw new Error(`${quien} ${r.status}: ${msg}${ayuda}`);
 }
 
-const LLAMAR: Record<IA, (k: string, m: string, sys: string, conv: Msg[], t: (s: string) => void) => Promise<void>> = {
-  async claude(k, m, sys, conv, t) {
+const LLAMAR: Record<IA, (k: string, m: string, sys: string, conv: Msg[], t: (s: string) => void, rap: boolean) => Promise<void>> = {
+  async claude(k, m, sys, conv, t, rap) {
+    const sonnet = m.includes("sonnet");
     const client = new Anthropic({ apiKey: k });
     try {
       const st = client.beta.messages.stream({
         model: m, max_tokens: 16000, system: sys,
-        output_config: { effort: "medium" },
-        betas: ["server-side-fallback-2026-07-01"], fallbacks: "default",
+        output_config: { effort: rap ? "low" : "high" },
+        // Rápido con Sonnet: sin razonamiento previo, escribe de entrada
+        ...(rap && sonnet ? { thinking: { type: "between_tools" } } : { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" }),
         messages: conv.map((x) => ({ role: x.rol, content: x.arch?.length ? [
           ...x.arch.filter((a) => a.clase !== "texto").map((a) => a.clase === "img"
             ? { type: "image", source: { type: "base64", media_type: a.tipo, data: a.b64 } }
@@ -236,15 +276,18 @@ const LLAMAR: Record<IA, (k: string, m: string, sys: string, conv: Msg[], t: (s:
       throw new Error("Claude" + (e?.status ? " " + e.status : "") + ": " + msg.slice(0, 300) + (/credit|balance/i.test(msg) ? " (falta cargar crédito en console.anthropic.com)" : ""));
     }
   },
-  async chatgpt(k, m, sys, conv, t) {
-    const r = await fetch("https://api.openai.com/v1/responses", {
+  async chatgpt(k, m, sys, conv, t, rap) {
+    const pedir = (razon: boolean) => fetch("https://api.openai.com/v1/responses", {
       method: "POST", headers: { Authorization: "Bearer " + k, "Content-Type": "application/json" },
-      body: JSON.stringify({ model: m, instructions: sys, stream: true, input: conv.map((x) => ({ role: x.rol, content: x.arch?.length ? [
+      body: JSON.stringify({ model: m, instructions: sys, stream: true, ...(razon ? { reasoning: { effort: rap ? "low" : "high" } } : {}), input: conv.map((x) => ({ role: x.rol, content: x.arch?.length ? [
         ...x.arch.filter((a) => a.clase !== "texto").map((a) => a.clase === "img"
           ? { type: "input_image", image_url: `data:${a.tipo};base64,${a.b64}` }
           : { type: "input_file", filename: a.nombre, file_data: `data:application/pdf;base64,${a.b64}` }),
         { type: "input_text", text: conTextos(x) }] : x.contenido })) }),
     });
+    let r = await pedir(true);
+    // Si ese modelo no acepta el nivel de razonamiento, se pide sin él
+    if (r.status === 400 && /reasoning|effort/i.test(await r.clone().text())) r = await pedir(false);
     if (!r.ok) return fallo(r, "ChatGPT");
     let err = "";
     await sse(r, (d) => {
