@@ -61,6 +61,8 @@ body{overflow:hidden;background:#eef0f4}
 .ia.grande{position:fixed;inset:0;z-index:35;border-radius:0;display:flex!important}
 .ia.grande .hd{cursor:zoom-out;padding:12px 20px}
 .ia.grande .hd .x{display:inline-block}
+.ia .hd .abrir{margin-left:10px;background:var(--c);color:#fff;border:0;border-radius:14px;padding:5px 12px;cursor:pointer;font:600 13px "Instrument Sans";white-space:nowrap;flex:none}
+.ia.grande .hd .abrir{display:none}
 .ia.grande .msgs{font-size:18px;line-height:1.6;padding:20px max(20px,calc(50% - 440px))}
 .ia.grande .q{font-size:17px}
 .ia .dot,.ia .hd b{cursor:pointer}
@@ -387,7 +389,7 @@ async function correrDebate(c, tema, quienes, n) {
 let dictado = null;
 function armar() {
   $("tabs").innerHTML = IAS.map((a, i) => `<button type="button" data-t="${a.id}" class="${i ? "" : "on"}" style="--c:${a.c}"><span class="n"></span>${a.nombre}</button>`).join("");
-  const panel = (a, i) => `<section class="ia${i ? "" : " on"}" id="p-${a.id}" style="--c:${a.c}"><div class="hd"><span class="dot">${a.ini}</span><b>${a.nombre}</b><small id="mod-${a.id}"></small><button class="x" type="button" data-doc="${a.id}" title="Descargar en Word">📄 Word</button><button class="x" type="button" data-cerrar>✕ Cerrar</button></div><div class="msgs" id="m-${a.id}"></div><form class="solo" data-solo="${a.id}"><button type="button" class="clip" title="Adjuntar foto o documento">📎</button><input type="file" multiple accept="image/*,.pdf,.xlsx,.xls,.csv,.docx,.txt" class="hide"><span class="sadj"></span><textarea rows="1" placeholder="Escribile solo a ${a.nombre}" aria-label="Mensaje para ${a.nombre}"></textarea><button type="submit" aria-label="Enviar a ${a.nombre}">➤</button></form></section>`;
+  const panel = (a, i) => `<section class="ia${i ? "" : " on"}" id="p-${a.id}" style="--c:${a.c}"><div class="hd"><span class="dot">${a.ini}</span><b>${a.nombre}</b><small id="mod-${a.id}"></small><button class="abrir" type="button" title="Abrir en grande y hablarle solo a esta IA">💬 Hablar solo</button><button class="x" type="button" data-doc="${a.id}" title="Descargar en Word">📄 Word</button><button class="x" type="button" data-cerrar>✕ Cerrar</button></div><div class="msgs" id="m-${a.id}"></div><form class="solo" data-solo="${a.id}"><button type="button" class="clip" title="Adjuntar foto o documento">📎</button><input type="file" multiple accept="image/*,.pdf,.xlsx,.xls,.csv,.docx,.txt" class="hide"><span class="sadj"></span><textarea rows="1" placeholder="Escribile solo a ${a.nombre}" aria-label="Mensaje para ${a.nombre}"></textarea><button type="submit" aria-label="Enviar a ${a.nombre}">➤</button></form></section>`;
   $("mesa").innerHTML = IAS.slice(0, 2).map(panel).join("") +
     `<div class="centro"><div class="caja"><button class="ic" id="adj" type="button" aria-label="Adjuntar foto o documento" title="Adjuntar foto o documento">📎</button><input type="file" id="archivo" multiple accept="image/*,.pdf,.xlsx,.xls,.csv,.docx,.txt" class="hide"><div class="col"><div class="chips hide" id="chips"></div><textarea id="txt" rows="1" placeholder="Preguntale a las 4" aria-label="Pregunta"></textarea></div><button class="ic" id="mic" type="button" aria-label="Dictar" title="Dictar">🎤</button><button id="env" type="button" aria-label="Preguntar a las 4">➤</button></div>
      <div class="botones" style="display:flex;gap:8px"><button class="cruzar" id="cruzar" type="button" disabled>🔀 Cruzar respuestas</button><button class="debate" id="debate" type="button">💬 Debate</button></div></div>` +
