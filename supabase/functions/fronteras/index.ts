@@ -109,7 +109,7 @@ Deno.serve(async (req) => {
   if (de) return json({ error: "Falta instalar asesores.sql en Supabase" }, 500);
   if (!dueno) return json({ error: "Esta página es privada" }, 403);
 
-  let body: { velocidad?: string; ia?: string; texto?: string; rol?: string; modo?: string; respuestas?: Record<string, string>; adjuntos?: Adj[] };
+  let body: { velocidad?: string; ia?: string; texto?: string; rol?: string; modo?: string; respuestas?: Record<string, string>; participantes?: string[]; transcript?: { quien: string; texto: string }[]; ronda?: number; rondas?: number; adjuntos?: Adj[] };
   try { body = await req.json(); } catch { return json({ error: "Pedido inválido" }, 400); }
 
   // Qué claves están cargadas (para que la página muestre cuáles faltan)
@@ -128,7 +128,29 @@ Deno.serve(async (req) => {
   if (!texto) return json({ error: "Falta la pregunta" }, 400);
 
   let ia: IA, agente: string, system: string, conv: Msg[];
-  if (body.modo === "cruzar") {
+  const parts = (Array.isArray(body.participantes) ? body.participantes : []).filter((x) => IAS.includes(x as IA)) as IA[];
+  const charla = (Array.isArray(body.transcript) ? body.transcript : []).slice(-40)
+    .map((x) => `**${NOMBRE[x.quien as IA] || "?"}:** ${String(x.texto || "").slice(0, 6000)}`).join("\n\n");
+  if (body.modo === "debate") {
+    // Un turno del debate: la IA ve el tema y lo que dijeron las otras, y responde
+    if (!IAS.includes(body.ia as IA)) return json({ error: "IA desconocida" }, 400);
+    ia = body.ia as IA; agente = "";
+    const otras = parts.filter((x) => x !== ia).map((x) => NOMBRE[x]).join(", ");
+    system = `Hoy es ${hoy}. Sos ${NOMBRE[ia]} y estás en una mesa de debate con ${otras || "otras IA"}, moderada por el dueño de un grupo de empresas argentino. ` +
+      `Hablá en español rioplatense, como en una reunión: directo, con argumentos y ejemplos concretos. Respondé a lo que dijeron los demás ` +
+      `(nombralos: coincidí, refutá o sumá algo nuevo); no repitas lo ya dicho. Máximo 180 palabras, sin títulos.` + sobreMi;
+    const r = Number(body.ronda) || 1, n = Number(body.rondas) || 2;
+    conv = [{ rol: "user", contenido: `Tema del debate: """${texto}"""\n\n${charla ? "Lo que se dijo hasta ahora:\n\n" + charla + "\n\n" : ""}` +
+      `Tu turno (ronda ${r} de ${n})${r === n ? ", es la última: cerrá con tu postura final" : ""}.` }];
+  } else if (body.modo === "debate_fin") {
+    ia = "claude"; agente = "ia-debate";
+    if (!charla) return json({ error: "Falta el debate" }, 400);
+    system = `Hoy es ${hoy}. Sos el moderador imparcial de un debate entre IA. Escribí en español rioplatense, claro, en markdown, con: ` +
+      `**Acuerdos**, **Desacuerdos** (quién sostiene qué), **Mejores ideas**, **Recomendación** y **Próximos pasos** (concretos, con responsables si se puede). ` +
+      `No favorezcas a ninguna IA por su nombre, incluida Claude.` + sobreMi;
+    conv = [{ rol: "user", contenido: `Tema: """${texto}"""\n\nDebate:\n\n${charla}` }];
+    await sb.from("asesores_mensajes").insert({ agente, rol: "user", contenido: `${texto}\n\n---\n\n${charla}` });
+  } else if (body.modo === "cruzar") {
     // Claude compara las respuestas de las 4 IA a la misma pregunta
     ia = "claude"; agente = "ia-cruce";
     const r = body.respuestas || {};
@@ -179,7 +201,7 @@ Deno.serve(async (req) => {
         if (!clave) throw new Error(`Falta la clave de ${NOMBRE[ia]}: cargala en Supabase > Edge Functions > Secrets con el nombre ${SECRETO[ia]}`);
         const fijo = (Deno.env.get(ENV_MODELO[ia]) || "").trim();
         const rapido = body.velocidad !== "fondo";
-        const lista = fijo ? [fijo] : (rapido && body.modo !== "cruzar" ? RAPIDOS : MODELOS)[ia];
+        const lista = fijo ? [fijo] : (rapido && body.modo !== "cruzar" && body.modo !== "debate_fin" ? RAPIDOS : MODELOS)[ia];
         const t = (s: string) => { respuesta += s; enviar({ t: s }); };
         for (let i = 0; i < lista.length; i++) {
           modelo = lista[i];
@@ -191,11 +213,11 @@ Deno.serve(async (req) => {
           }
         }
         if (!respuesta.trim()) t("(no devolvió texto)");
-        const { data: g } = await sb.from("asesores_mensajes").insert({ agente, rol: "assistant", contenido: respuesta, fuentes: [{ titulo: modelo, url: "" }] }).select("id").single();
+        const { data: g } = agente ? await sb.from("asesores_mensajes").insert({ agente, rol: "assistant", contenido: respuesta, fuentes: [{ titulo: modelo, url: "" }] }).select("id").single() : { data: null };
         enviar({ fin: true, id: g?.id, modelo });
       } catch (e: any) {
         console.error(ia, e);
-        if (respuesta) await sb.from("asesores_mensajes").insert({ agente, rol: "assistant", contenido: respuesta + "\n\n(la respuesta se cortó)" });
+        if (respuesta && agente) await sb.from("asesores_mensajes").insert({ agente, rol: "assistant", contenido: respuesta + "\n\n(la respuesta se cortó)" });
         enviar({ error: String(e?.message || e).slice(0, 400), modelo });
       }
       try { ctrl.close(); } catch { /* ya cerrado */ }

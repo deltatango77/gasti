@@ -26,7 +26,7 @@ body{overflow:hidden;background:#eef0f4}
 .ia .dot{width:28px;height:28px;border-radius:50%;background:var(--c);color:#fff;display:grid;place-items:center;font:700 13px "Instrument Sans";flex:none}
 .ia .hd b{font-size:16px}.ia .hd small{color:#7a818c;font-size:12px;margin-left:auto;text-align:right}
 .ia .msgs{flex:1;overflow-y:auto;padding:10px 12px;font-size:15px;line-height:1.45}
-.q{font-weight:600;color:#3b4250;background:#f3f4f7;border-radius:10px;padding:6px 10px;margin:10px 0 6px;font-size:14px}
+.q{font-weight:600;color:#14325f;background:#e3edff;border-left:4px solid #1f5fd6;border-radius:8px;padding:7px 10px;margin:14px 0 6px;font-size:14px}
 .q:first-child{margin-top:0}
 .r{margin-bottom:6px;word-wrap:break-word}
 .r p{margin:0 0 8px}
@@ -56,6 +56,21 @@ body{overflow:hidden;background:#eef0f4}
 .panel .hd b{font-size:17px}.panel .hd button{margin-left:auto;background:none;border:1px solid rgba(255,255,255,.5);color:#fff;border-radius:10px;padding:4px 10px;cursor:pointer;font:600 13px "Instrument Sans"}
 .panel .cuerpo{overflow-y:auto;padding:14px 18px;font-size:15px;line-height:1.5}
 .hide{display:none!important}
+.ia .hd{cursor:zoom-in}
+.ia .hd .x{display:none;margin-left:10px;background:none;border:1px solid #d0d4db;border-radius:10px;padding:4px 10px;cursor:pointer;font:600 13px "Instrument Sans"}
+.ia.grande{position:fixed;inset:0;z-index:35;border-radius:0;display:flex!important}
+.ia.grande .hd{cursor:zoom-out;padding:12px 20px}
+.ia.grande .hd .x{display:inline-block}
+.ia.grande .msgs{font-size:18px;line-height:1.6;padding:20px max(20px,calc(50% - 440px))}
+.ia.grande .q{font-size:17px}
+.debate{height:56px;border-radius:28px;border:0;background:#14161c;color:#fff;font:600 15px "Instrument Sans";padding:0 18px;cursor:pointer;white-space:nowrap;box-shadow:0 6px 24px rgba(20,22,28,.2)}
+.turno{border-left:4px solid var(--c);padding:4px 0 4px 12px;margin:12px 0}
+.turno .quien{font-weight:700;color:var(--c);font-size:14px}
+.turno .quien small{color:#7a818c;font-weight:400}
+.docs{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.docs button{border:1px solid #d0d4db;background:#fff;border-radius:10px;padding:8px 12px;cursor:pointer;font:600 14px "Instrument Sans"}
+.elige{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0}
+.elige label{display:flex;align-items:center;gap:6px;border:1px solid #d0d4db;border-radius:20px;padding:6px 12px;cursor:pointer}
 .chips{display:flex;flex-wrap:wrap;gap:6px;padding:0 4px 6px}
 .chip{display:flex;align-items:center;gap:6px;background:#fff;border-radius:16px;padding:4px 6px 4px 10px;font-size:13px;max-width:220px}
 .chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -76,7 +91,8 @@ body{overflow:hidden;background:#eef0f4}
   .ia{flex:1;display:none}.ia.on{display:flex}
   .centro{order:9;flex-direction:column;align-items:stretch;padding-bottom:env(safe-area-inset-bottom)}
   .caja{max-width:none}
-  .cruzar{height:44px}
+  .cruzar,.debate{height:44px}
+  .botones{display:flex;gap:8px}.botones button{flex:1}
 }
 </style>
 </head>
@@ -262,17 +278,86 @@ async function cruzar() {
   try {
     await pedir({ modo: "cruzar", texto: ronda.q, respuestas: ronda.respuestas, velocidad: $("vel").value }, (t) => { txt += t; c.innerHTML = `<div class="q">${esc(ronda.q)}</div>` + md(txt); });
     cruces.push({ q: ronda.q, r: txt });
+    const cuerpo = `<h2>Pregunta</h2><p>${esc(ronda.q)}</p>` + IAS.filter((a) => ronda.respuestas[a.id]).map((a) => `<h2>${a.nombre}</h2>${md(ronda.respuestas[a.id])}`).join("") + `<h2>Cruce de respuestas</h2>${md(txt)}`;
+    botonesDoc(c, "Cruce - " + ronda.q.slice(0, 40), cuerpo);
   } catch (e) { c.innerHTML = `<div class="q">${esc(ronda.q)}</div>` + (txt ? md(txt) : "") + `<span class="err">${esc(e.message || e)}</span>`; }
   b.textContent = "🔀 Cruzar respuestas"; revisarCruce();
+}
+
+// ---------- Documentos: Word (.doc que abre Word/Pages) y PDF (ventana de impresión → Guardar como PDF) ----------
+const docHtml = (titulo, cuerpo) => `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word"><head><meta charset="utf-8"><title>${esc(titulo)}</title>
+<style>body{font-family:Calibri,Arial,sans-serif;font-size:11pt;line-height:1.4;color:#111;max-width:760px;margin:24px auto}h1{font-size:20pt;margin:0 0 2px}h2{font-size:14pt;color:#1b2a4a;border-bottom:1px solid #ccc;padding-bottom:2px;margin-top:18px}h3{font-size:12pt;color:#14325f}table{border-collapse:collapse}td,th{border:1px solid #bbb;padding:3px 6px}.sub{color:#666;font-size:9pt}</style></head>
+<body><h1>${esc(titulo)}</h1><div class="sub">Delta Tango Creative Forum · ${new Date().toLocaleString("es-AR")}</div>${cuerpo}</body></html>`;
+const nombreArch = (t) => t.normalize("NFD").replace(/[^\w\- ]/g, "").trim().slice(0, 60) || "documento";
+function bajarWord(titulo, cuerpo) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["\ufeff" + docHtml(titulo, cuerpo)], { type: "application/msword" }));
+  a.download = nombreArch(titulo) + ".doc"; document.body.appendChild(a); a.click(); a.remove();
+}
+function bajarPdf(titulo, cuerpo) {
+  const w = window.open("", "_blank"); if (!w) return toast("Permití las ventanas emergentes para sacar el PDF");
+  w.document.write(docHtml(titulo, cuerpo)); w.document.close(); w.focus(); setTimeout(() => w.print(), 300);
+}
+function botonesDoc(c, titulo, cuerpo) {
+  const d = document.createElement("div"); d.className = "docs";
+  d.innerHTML = '<button type="button">📄 Descargar Word</button><button type="button">🖨️ Guardar PDF</button>';
+  const [w, p] = d.querySelectorAll("button"); w.onclick = () => bajarWord(titulo, cuerpo); p.onclick = () => bajarPdf(titulo, cuerpo);
+  c.appendChild(d);
+}
+
+// ---------- Debate: las IA elegidas discuten por rondas y un moderador saca la conclusión ----------
+function debate() {
+  const c = verCruce("");
+  c.closest(".panel").querySelector(".hd b").textContent = "💬 Debate";
+  const ult = ultimaRonda();
+  c.innerHTML = `<p style="margin-top:0">Elegí el tema y quiénes debaten. Cada una lee lo que dijeron las otras y responde; al final, un moderador saca la conclusión.</p>
+    <textarea id="dTema" rows="3" style="width:100%;box-sizing:border-box;border:1px solid #d0d4db;border-radius:10px;padding:10px;font:15px 'Instrument Sans'" placeholder="Tema del debate"></textarea>
+    <div class="elige">${IAS.map((a) => `<label style="--c:${a.c}"><input type="checkbox" value="${a.id}" checked> <b style="color:${a.c}">${a.nombre}</b></label>`).join("")}</div>
+    <label>Rondas: <select id="dRondas"><option>1</option><option selected>2</option><option>3</option></select></label>
+    <div class="docs"><button type="button" id="dEmpezar" style="background:#14161c;color:#fff;border-color:#14161c">Empezar el debate</button></div>`;
+  $("dTema").value = ult?.q || $("txt").value.trim();
+  $("dEmpezar").onclick = () => {
+    const tema = $("dTema").value.trim(), quienes = [...c.querySelectorAll(".elige input:checked")].map((x) => x.value), n = Number($("dRondas").value);
+    if (!tema) return toast("Escribí el tema");
+    if (quienes.length < 2) return toast("Elegí al menos 2");
+    correrDebate(c, tema, quienes, n);
+  };
+}
+async function correrDebate(c, tema, quienes, n) {
+  const vel = $("vel").value, transcript = [];
+  c.innerHTML = `<div class="q">${esc(tema)}</div><div id="dLog"></div>`;
+  const log = c.querySelector("#dLog");
+  const bloque = (html) => { const d = document.createElement("div"); d.innerHTML = html; log.appendChild(d.firstElementChild); return log.lastElementChild; };
+  for (let r = 1; r <= n; r++) {
+    for (const id of quienes) {
+      if (!c.isConnected) return;
+      const a = IAS.find((x) => x.id === id);
+      const b = bloque(`<div class="turno" style="--c:${a.c}"><div class="quien">${a.nombre} <small>· ronda ${r}</small></div><div class="t"><span class="pens">Pensando</span></div></div>`);
+      const t = b.querySelector(".t"); let txt = "";
+      try {
+        await pedir({ modo: "debate", ia: id, texto: tema, participantes: quienes, transcript, ronda: r, rondas: n, velocidad: vel }, (s) => { txt += s; t.innerHTML = md(txt); });
+        transcript.push({ quien: id, texto: txt });
+      } catch (e) { t.innerHTML = (txt ? md(txt) : "") + `<span class="err">${esc(e.message || e)}</span>`; if (txt) transcript.push({ quien: id, texto: txt }); }
+      b.scrollIntoView({ block: "end", behavior: "smooth" });
+    }
+  }
+  if (transcript.length < 2) return;
+  const f = bloque(`<div class="turno" style="--c:#14161c"><div class="quien">🧑‍⚖️ Conclusión del moderador</div><div class="t"><span class="pens">Sacando conclusiones</span></div></div>`);
+  const t = f.querySelector(".t"); let txt = "";
+  try { await pedir({ modo: "debate_fin", texto: tema, participantes: quienes, transcript, velocidad: vel }, (s) => { txt += s; t.innerHTML = md(txt); }); }
+  catch (e) { t.innerHTML = (txt ? md(txt) : "") + `<span class="err">${esc(e.message || e)}</span>`; }
+  const nom = (id) => IAS.find((x) => x.id === id).nombre;
+  const cuerpo = `<h2>Tema</h2><p>${esc(tema)}</p><h2>Debate</h2>` + transcript.map((x) => `<h3>${nom(x.quien)}</h3>${md(x.texto)}`).join("") + (txt ? `<h2>Conclusión</h2>${md(txt)}` : "");
+  botonesDoc(c, "Debate - " + tema.slice(0, 40), cuerpo);
 }
 
 let dictado = null;
 function armar() {
   $("tabs").innerHTML = IAS.map((a, i) => `<button type="button" data-t="${a.id}" class="${i ? "" : "on"}" style="--c:${a.c}"><span class="n"></span>${a.nombre}</button>`).join("");
-  const panel = (a, i) => `<section class="ia${i ? "" : " on"}" id="p-${a.id}" style="--c:${a.c}"><div class="hd"><span class="dot">${a.ini}</span><b>${a.nombre}</b><small id="mod-${a.id}"></small></div><div class="msgs" id="m-${a.id}"></div></section>`;
+  const panel = (a, i) => `<section class="ia${i ? "" : " on"}" id="p-${a.id}" style="--c:${a.c}"><div class="hd"><span class="dot">${a.ini}</span><b>${a.nombre}</b><small id="mod-${a.id}"></small><button class="x" type="button" data-doc="${a.id}" title="Descargar en Word">📄 Word</button><button class="x" type="button" data-cerrar>✕ Cerrar</button></div><div class="msgs" id="m-${a.id}"></div></section>`;
   $("mesa").innerHTML = IAS.slice(0, 2).map(panel).join("") +
     `<div class="centro"><div class="caja"><button class="ic" id="adj" type="button" aria-label="Adjuntar foto o documento" title="Adjuntar foto o documento">📎</button><input type="file" id="archivo" multiple accept="image/*,.pdf,.xlsx,.xls,.csv,.docx,.txt" class="hide"><div class="col"><div class="chips hide" id="chips"></div><textarea id="txt" rows="1" placeholder="Preguntale a las 4" aria-label="Pregunta"></textarea></div><button class="ic" id="mic" type="button" aria-label="Dictar" title="Dictar">🎤</button><button id="env" type="button" aria-label="Preguntar a las 4">➤</button></div>
-     <button class="cruzar" id="cruzar" type="button" disabled>🔀 Cruzar respuestas</button></div>` +
+     <div class="botones" style="display:flex;gap:8px"><button class="cruzar" id="cruzar" type="button" disabled>🔀 Cruzar respuestas</button><button class="debate" id="debate" type="button">💬 Debate</button></div></div>` +
     IAS.slice(2).map((a, i) => panel(a, i + 2)).join("");
   $("tabs").onclick = (e) => { const b = e.target.closest("[data-t]"); if (!b) return;
     document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x === b));
@@ -285,6 +370,15 @@ function armar() {
   $("archivo").onchange = () => { sumar([...$("archivo").files]); $("archivo").value = ""; };
   txt.onpaste = (e) => { const fs = [...(e.clipboardData?.files || [])]; if (fs.length) { e.preventDefault(); sumar(fs); } };
   $("cruzar").onclick = cruzar;
+  $("debate").onclick = debate;
+  // Tocar el avatar o el nombre de una IA la abre en grande para leer cómodo
+  document.querySelectorAll(".ia .hd").forEach((h) => (h.onclick = (e) => {
+    const sec = h.closest(".ia");
+    const d = e.target.closest("[data-doc]");
+    if (d) { const a = IAS.find((x) => x.id === d.dataset.doc); return bajarWord(a.nombre, (datos[a.id] || []).map((x) => `<h3>${esc(x.q)}</h3>${md(x.r || "")}`).join("")); }
+    sec.classList.toggle("grande");
+  }));
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") document.querySelectorAll(".ia.grande").forEach((x) => x.classList.remove("grande")); });
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) $("mic").classList.add("hide");
   else $("mic").onclick = () => {
