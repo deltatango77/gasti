@@ -61,8 +61,18 @@ body{overflow:hidden;background:#eef0f4}
 .ia.grande{position:fixed;inset:0;z-index:35;border-radius:0;display:flex!important}
 .ia.grande .hd{cursor:zoom-out;padding:12px 20px}
 .ia.grande .hd .x{display:inline-block}
+.ia .hd .abrir{margin-left:10px;background:var(--c);color:#fff;border:0;border-radius:14px;padding:5px 12px;cursor:pointer;font:600 13px "Instrument Sans";white-space:nowrap;flex:none}
+.ia.grande .hd .abrir{display:none}
 .ia.grande .msgs{font-size:18px;line-height:1.6;padding:20px max(20px,calc(50% - 440px))}
 .ia.grande .q{font-size:17px}
+.ia .dot,.ia .hd b{cursor:pointer}
+.solo{display:none;gap:8px;align-items:flex-end;padding:10px max(14px,calc(50% - 440px)) 14px;border-top:1px solid #eef0f4;background:#fafbfc}
+.ia.grande .solo{display:flex}
+.solo textarea{flex:1;min-height:46px;max-height:160px;border-radius:22px;border:2px solid var(--c);padding:11px 16px;resize:none;font-size:17px}
+.solo button{width:46px;height:46px;border-radius:50%;border:0;background:var(--c);color:#fff;font-size:20px;cursor:pointer;flex:none}
+.solo button.clip{background:#e9ebef;color:#14161c}
+.solo button:disabled{opacity:.45}
+.solo .sadj{font-size:13px;color:#5b616b;align-self:center;max-width:30%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .debate{height:56px;border-radius:28px;border:0;background:#14161c;color:#fff;font:600 15px "Instrument Sans";padding:0 18px;cursor:pointer;white-space:nowrap;box-shadow:0 6px 24px rgba(20,22,28,.2)}
 .turno{border-left:4px solid var(--c);padding:4px 0 4px 12px;margin:12px 0}
 .turno .quien{font-weight:700;color:var(--c);font-size:14px}
@@ -239,6 +249,38 @@ async function sumar(fs) {
   pintarChips();
 }
 
+async function subir(lista) {
+  const adj = [];
+  for (const p of lista) {
+    const path = `${uid}/adjuntos/${Date.now()}-${p.nombre.normalize("NFD").replace(/[^\w.\-]/g, "_")}`;
+    const { error } = await sb.storage.from("asesores").upload(path, p.file, { contentType: p.tipo || undefined });
+    if (error) throw new Error("No se pudo subir " + p.nombre + ": " + error.message);
+    adj.push({ path, nombre: p.nombre, tipo: p.tipo });
+  }
+  return adj;
+}
+// Chat individual: desde el panel grande le escribís solo a esa IA
+function armarSolo(f) {
+  const id = f.dataset.solo, ta = f.querySelector("textarea"), inp = f.querySelector("input"), info = f.querySelector(".sadj");
+  let mios = [];
+  const verAdj = () => { info.textContent = mios.length ? "📎 " + mios.map((p) => p.nombre).join(", ") : ""; };
+  f.querySelector(".clip").onclick = () => inp.click();
+  inp.onchange = async () => { for (const f0 of [...inp.files].slice(0, 8)) { if (f0.size > 20_000_000) { toast(f0.name + " es muy grande (máximo 20 MB)"); continue; } const x = await achicar(f0); mios.push({ file: x, nombre: x.name, tipo: x.type }); } inp.value = ""; verAdj(); };
+  ta.oninput = () => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, 160) + "px"; };
+  ta.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey && matchMedia("(min-width:761px)").matches) { e.preventDefault(); f.requestSubmit(); } };
+  f.onclick = (e) => e.stopPropagation();
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const q = ta.value.trim(); if ((!q && !mios.length) || vivos[id]) return;
+    const envio = f.querySelector("[type=submit]"); envio.disabled = true;
+    const lista = mios; mios = []; verAdj(); ta.value = ""; ta.oninput();
+    let adj = [];
+    try { adj = await subir(lista); } catch (err) { toast(err.message, 6000); mios = lista; verAdj(); ta.value = q; envio.disabled = false; return; }
+    await preguntar(id, q || "Mirá lo que te mando y decime qué ves.", $("rol").value, adj);
+    envio.disabled = false; ta.focus();
+  };
+}
+
 async function disparar() {
   const txt = $("txt"), q = txt.value.trim();
   if ((!q && !pendientes.length) || Object.values(vivos).some(Boolean)) return;
@@ -247,15 +289,8 @@ async function disparar() {
   txt.value = ""; txt.oninput();
   const rol = $("rol").value;
   $("env").disabled = true;
-  const adj = [];
-  try {
-    for (const p of mios) {
-      const path = `${uid}/adjuntos/${Date.now()}-${p.nombre.normalize("NFD").replace(/[^\w.\-]/g, "_")}`;
-      const { error } = await sb.storage.from("asesores").upload(path, p.file, { contentType: p.tipo || undefined });
-      if (error) throw new Error("No se pudo subir " + p.nombre + ": " + error.message);
-      adj.push({ path, nombre: p.nombre, tipo: p.tipo });
-    }
-  } catch (e) { toast(e.message, 6000); pendientes = mios; pintarChips(); txt.value = q; $("env").disabled = false; return; }
+  let adj = [];
+  try { adj = await subir(mios); } catch (e) { toast(e.message, 6000); pendientes = mios; pintarChips(); txt.value = q; $("env").disabled = false; return; }
   const pregunta = q || "Mirá lo que te mando y decime qué ves.";
   await Promise.all(IAS.map((a) => preguntar(a.id, pregunta, rol, adj)));
   $("env").disabled = false;
@@ -354,7 +389,7 @@ async function correrDebate(c, tema, quienes, n) {
 let dictado = null;
 function armar() {
   $("tabs").innerHTML = IAS.map((a, i) => `<button type="button" data-t="${a.id}" class="${i ? "" : "on"}" style="--c:${a.c}"><span class="n"></span>${a.nombre}</button>`).join("");
-  const panel = (a, i) => `<section class="ia${i ? "" : " on"}" id="p-${a.id}" style="--c:${a.c}"><div class="hd"><span class="dot">${a.ini}</span><b>${a.nombre}</b><small id="mod-${a.id}"></small><button class="x" type="button" data-doc="${a.id}" title="Descargar en Word">📄 Word</button><button class="x" type="button" data-cerrar>✕ Cerrar</button></div><div class="msgs" id="m-${a.id}"></div></section>`;
+  const panel = (a, i) => `<section class="ia${i ? "" : " on"}" id="p-${a.id}" style="--c:${a.c}"><div class="hd"><span class="dot">${a.ini}</span><b>${a.nombre}</b><small id="mod-${a.id}"></small><button class="abrir" type="button" title="Abrir en grande y hablarle solo a esta IA">💬 Hablar solo</button><button class="x" type="button" data-doc="${a.id}" title="Descargar en Word">📄 Word</button><button class="x" type="button" data-cerrar>✕ Cerrar</button></div><div class="msgs" id="m-${a.id}"></div><form class="solo" data-solo="${a.id}"><button type="button" class="clip" title="Adjuntar foto o documento">📎</button><input type="file" multiple accept="image/*,.pdf,.xlsx,.xls,.csv,.docx,.txt" class="hide"><span class="sadj"></span><textarea rows="1" placeholder="Escribile solo a ${a.nombre}" aria-label="Mensaje para ${a.nombre}"></textarea><button type="submit" aria-label="Enviar a ${a.nombre}">➤</button></form></section>`;
   $("mesa").innerHTML = IAS.slice(0, 2).map(panel).join("") +
     `<div class="centro"><div class="caja"><button class="ic" id="adj" type="button" aria-label="Adjuntar foto o documento" title="Adjuntar foto o documento">📎</button><input type="file" id="archivo" multiple accept="image/*,.pdf,.xlsx,.xls,.csv,.docx,.txt" class="hide"><div class="col"><div class="chips hide" id="chips"></div><textarea id="txt" rows="1" placeholder="Preguntale a las 4" aria-label="Pregunta"></textarea></div><button class="ic" id="mic" type="button" aria-label="Dictar" title="Dictar">🎤</button><button id="env" type="button" aria-label="Preguntar a las 4">➤</button></div>
      <div class="botones" style="display:flex;gap:8px"><button class="cruzar" id="cruzar" type="button" disabled>🔀 Cruzar respuestas</button><button class="debate" id="debate" type="button">💬 Debate</button></div></div>` +
@@ -376,8 +411,11 @@ function armar() {
     const sec = h.closest(".ia");
     const d = e.target.closest("[data-doc]");
     if (d) { const a = IAS.find((x) => x.id === d.dataset.doc); return bajarWord(a.nombre, (datos[a.id] || []).map((x) => `<h3>${esc(x.q)}</h3>${md(x.r || "")}`).join("")); }
+    if (e.target.closest("[data-cerrar]")) { sec.classList.remove("grande"); return; }
     sec.classList.toggle("grande");
+    if (sec.classList.contains("grande") && matchMedia("(min-width:761px)").matches) sec.querySelector(".solo textarea").focus();
   }));
+  document.querySelectorAll("form.solo").forEach(armarSolo);
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") document.querySelectorAll(".ia.grande").forEach((x) => x.classList.remove("grande")); });
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) $("mic").classList.add("hide");

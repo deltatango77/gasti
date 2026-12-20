@@ -182,10 +182,19 @@ Deno.serve(async (req) => {
       if (prev && prev.rol === f.rol) prev.contenido += "\n\n" + f.contenido; else conv.push({ rol: f.rol, contenido: f.contenido });
     }
     while (conv.length && conv[0].rol !== "user") conv.shift();
-    if (adjuntos.length && conv.length) {
-      const arch = await leerAdjuntos(sb, adjuntos);
+    // Archivos que mandó antes en esta charla: se vuelven a mandar (los 4 más recientes) para que la IA los siga viendo
+    const vistos = new Set(adjuntos.map((a) => a.path));
+    const antes: Adj[] = [];
+    for (const f0 of (filas || []) as any[]) {
+      if (f0.rol !== "user" || f0.id === nuevo?.id) continue;
+      for (const a of (f0.adjuntos || []) as Adj[]) if (a?.path && !vistos.has(a.path) && antes.length < 4) { vistos.add(a.path); antes.push(a); }
+    }
+    const todos = [...adjuntos, ...antes];
+    if (todos.length && conv.length) {
+      const arch = await leerAdjuntos(sb, todos);
       conv[conv.length - 1].arch = arch;
-      const no = adjuntos.length - arch.length;
+      if (antes.length) conv[conv.length - 1].contenido += `\n[Te vuelvo a pasar archivos que te mandé antes en esta charla: ${antes.map((a) => a.nombre).join(", ")}]`;
+      const no = todos.length - arch.length;
       if (no > 0) conv[conv.length - 1].contenido += `\n[${no} archivo(s) no se pudieron leer]`;
     }
   }
